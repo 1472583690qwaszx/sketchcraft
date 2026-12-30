@@ -1,0 +1,784 @@
+//! Paint tools: selection masks, flood fill, gradient, shape rasterization, layer move.
+
+use crate::doc::Layer;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Brush,
+    Eraser,
+    Smudge,
+    Pick,
+    Bucket,
+    Gradient,
+    Line,
+    Rect,
+    Ellipse,
+    SelectRect,
+    SelectEllipse,
+    Lasso,
+    MagicWand,
+    Move,
+    Crop,
+    Text,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 16] = [
+        Tool::Crop,
+        Tool::SelectRect,
+        Tool::SelectEllipse,
+        Tool::Lasso,
+        Tool::MagicWand,
+        Tool::Move,
+        Tool::Text,
+        Tool::Brush,
+        Tool::Eraser,
+        Tool::Smudge,
+        Tool::Bucket,
+        Tool::Gradient,
+        Tool::Line,
+        Tool::Rect,
+        Tool::Ellipse,
+        Tool::Pick,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::Crop => "Crop",
+            Tool::SelectRect => "Rectangular Marquee",
+            Tool::SelectEllipse => "Elliptical Marquee",
+            Tool::Lasso => "Lasso",
+            Tool::MagicWand => "Magic Wand",
+            Tool::Move => "Move Layer",
+            Tool::Text => "Text",
+            Tool::Brush => "Brush",
+            Tool::Eraser => "Eraser",
+            Tool::Smudge => "Smudge",
+            Tool::Bucket => "Flood Fill",
+            Tool::Gradient => "Gradient",
+            Tool::Line => "Line",
+            Tool::Rect => "Rectangle",
+            Tool::Ellipse => "Ellipse",
+            Tool::Pick => "Color Picker",
+        }
+    }
+    pub fn hint(self) -> &'static str {
+        match self {
+            Tool::Crop => "Drag a rectangle, then press Enter or the Crop button to apply; Esc cancels",
+            Tool::SelectRect => "Drag to select; Shift adds, Alt subtracts is not needed — Ctrl+D deselects",
+            Tool::SelectEllipse => "Drag to make an elliptical selection",
+            Tool::Lasso => "Drag a freehand loop to select",
+            Tool::MagicWand => "Click a colour region to select it",
+            Tool::Move => "Drag to move the current layer's pixels",
+            Tool::Text => "Click the canvas to place text",
+            Tool::Brush | Tool::Eraser | Tool::Smudge => "Drag to paint; hold Shift for straight lines, [ ] change size",
+            Tool::Bucket => "Click to flood fill a region (tolerance in Edit > Preferences)",
+            Tool::Gradient => "Drag from start to end; uses foreground → transparent",
+            Tool::Line | Tool::Rect | Tool::Ellipse => "Drag to draw the shape into the active layer",
+            Tool::Pick => "Click to pick a colour from the canvas",
+        }
+    }
+    pub fn shortcut(self) -> &'static str {
+        match self {
+            Tool::Crop => "C",
+            Tool::Brush => "B",
+            Tool::Eraser => "E",
+            Tool::Smudge => "S",
+            Tool::Pick => "I",
+            Tool::Bucket => "F",
+            Tool::Gradient => "G",
+            Tool::Line => "L",
+            Tool::Rect => "R",
+            Tool::Ellipse => "O",
+            Tool::SelectRect => "M",
+            Tool::SelectEllipse => "N",
+            Tool::Lasso => "Q",
+            Tool::MagicWand => "W",
+            Tool::Move => "V",
+            Tool::Text => "T",
+        }
+    }
+}
+
+pub type BBox = (usize, usize, usize, usize);
+
+#[inline]
+pub fn pixel_at(px: &[u8], w: usize, x: usize, y: usize) -> [u8; 4] {
+    let i = (y * w + x) * 4;
+    [px[i], px[i + 1], px[i + 2], px[i + 3]]
+}
+
+#[inline]
+pub fn write_pixel(px: &mut [u8], w: usize, x: usize, y: usize, c: [u8; 4]) {
+    let i = (y * w + x) * 4;
+    px[i] = c[0];
+    px[i + 1] = c[1];
+    px[i + 2] = c[2];
+    px[i + 3] = c[3];
+}
+
+/// Blend `rgb` with coverage `a` over the pixel at index `i` (straight RGBA).
+#[inline]
+pub fn blend_over(px: &mut [u8], i: usize, rgb: [f32; 3], a: f32) {
+    if a <= 0.0005 {
+        return;
+    }
+    let da = px[i + 3] as f32 / 255.0;
+    let dr = px[i] as f32 / 255.0;
+    let dg = px[i + 1] as f32 / 255.0;
+    let db = px[i + 2] as f32 / 255.0;
+    let oa = a + da * (1.0 - a);
+    if oa <= 0.0 {
+        return;
+    }
+    let rr = ((rgb[0] * a + dr * da * (1.0 - a)) / oa).clamp(0.0, 1.0);
+    let gg = ((rgb[1] * a + dg * da * (1.0 - a)) / oa).clamp(0.0, 1.0);
+    let bb = ((rgb[2] * a + db * da * (1.0 - a)) / oa).clamp(0.0, 1.0);
+    px[i] = (rr * 255.0 + 0.5) as u8;
+    px[i + 1] = (gg * 255.0 + 0.5) as u8;
+    px[i + 2] = (bb * 255.0 + 0.5) as u8;
+    px[i + 3] = (oa.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+}
+
+#[inline]
+fn allowed(selection: Option<&[u8]>, w: usize, x: usize, y: usize) -> bool {
+    match selection {
+        Some(m) => m.get(y * w + x).map_or(false, |v| *v > 127),
+        None => true,
+    }
+}
+
+#[derive(Clone)]
+pub struct Selection {
+    pub mask: Vec<u8>,
+    pub bounds: BBox,
+    pub label: &'static str,
+}
+
+impl Selection {
+    pub fn is_active(&self) -> bool {
+        !self.mask.is_empty()
+    }
+
+    /// Recompute `bounds` after the mask was translated; drop the selection if it became empty.
+    pub fn recompute_bounds(&mut self, w: usize, h: usize) {
+        let n = w * h;
+        if self.mask.len() != n {
+            self.mask.clear();
+            self.bounds = (0, 0, 0, 0);
+            return;
+        }
+        let mut b: Option<(usize, usize, usize, usize)> = None;
+        for y in 0..h {
+            for x in 0..w {
+                if self.mask[y * w + x] > 127 {
+                    match &mut b {
+                        None => b = Some((x, y, x + 1, y + 1)),
+                        Some(o) => {
+                            o.0 = o.0.min(x);
+                            o.1 = o.1.min(y);
+                            o.2 = o.2.max(x + 1);
+                            o.3 = o.3.max(y + 1);
+                        }
+                    }
+                }
+            }
+        }
+        match b {
+            Some(bb) => self.bounds = bb,
+            None => {
+                self.mask.clear();
+                self.bounds = (0, 0, 0, 0);
+            }
+        }
+    }
+}
+
+pub fn rect_selection(w: usize, h: usize, x0: f32, y0: f32, x1: f32, y1: f32) -> Option<Selection> {
+    let ax = x0.min(x1).floor().clamp(0.0, w as f32) as usize;
+    let ay = y0.min(y1).floor().clamp(0.0, h as f32) as usize;
+    let bx = x0.max(x1).ceil().clamp(0.0, w as f32) as usize;
+    let by = y0.max(y1).ceil().clamp(0.0, h as f32) as usize;
+    if bx <= ax || by <= ay {
+        return None;
+    }
+    let mut mask = vec![0u8; w * h];
+    for y in ay..by {
+        for x in ax..bx {
+            mask[y * w + x] = 255;
+        }
+    }
+    Some(Selection { mask, bounds: (ax, ay, bx, by), label: "Rectangular" })
+}
+
+pub fn ellipse_selection(w: usize, h: usize, x0: f32, y0: f32, x1: f32, y1: f32) -> Option<Selection> {
+    let ax = x0.min(x1).floor().clamp(0.0, w as f32) as usize;
+    let ay = y0.min(y1).floor().clamp(0.0, h as f32) as usize;
+    let bx = x0.max(x1).ceil().clamp(0.0, w as f32) as usize;
+    let by = y0.max(y1).ceil().clamp(0.0, h as f32) as usize;
+    if bx <= ax + 1 || by <= ay + 1 {
+        return None;
+    }
+    let cx = (ax + bx) as f32 * 0.5;
+    let cy = (ay + by) as f32 * 0.5;
+    let rx = (bx - ax) as f32 * 0.5;
+    let ry = (by - ay) as f32 * 0.5;
+    let mut mask = vec![0u8; w * h];
+    for y in ay..by {
+        for x in ax..bx {
+            let dx = (x as f32 + 0.5 - cx) / rx;
+            let dy = (y as f32 + 0.5 - cy) / ry;
+            if dx * dx + dy * dy <= 1.0 {
+                mask[y * w + x] = 255;
+            }
+        }
+    }
+    Some(Selection { mask, bounds: (ax, ay, bx, by), label: "Elliptical" })
+}
+
+pub fn polygon_selection(w: usize, h: usize, pts: &[(f32, f32)]) -> Option<Selection> {
+    if pts.len() < 3 {
+        return None;
+    }
+    let mut minx = f32::MAX;
+    let mut maxx = f32::MIN;
+    let mut miny = f32::MAX;
+    let mut maxy = f32::MIN;
+    for &(x, y) in pts {
+        minx = minx.min(x);
+        maxx = maxx.max(x);
+        miny = miny.min(y);
+        maxy = maxy.max(y);
+    }
+    let ax = minx.floor().clamp(0.0, w as f32) as usize;
+    let ay = miny.floor().clamp(0.0, h as f32) as usize;
+    let bx = (maxx.ceil() as usize).min(w);
+    let by = (maxy.ceil() as usize).min(h);
+    if bx <= ax || by <= ay {
+        return None;
+    }
+    let mut mask = vec![0u8; w * h];
+    let n = pts.len();
+    for y in ay..by {
+        let sy = y as f32 + 0.5;
+        let mut xs: Vec<f32> = Vec::new();
+        for i in 0..n {
+            let (x0, y0) = pts[i];
+            let (x1, y1) = pts[(i + 1) % n];
+            if (y0 <= sy && y1 > sy) || (y1 <= sy && y0 > sy) {
+                let t = (sy - y0) / (y1 - y0);
+                xs.push(x0 + t * (x1 - x0));
+            }
+        }
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let mut k = 0;
+        while k + 1 < xs.len() {
+            let s = xs[k].ceil().max(0.0) as usize;
+            let e = (xs[k + 1].floor().max(0.0) as usize).min(w);
+            for x in s..e {
+                mask[y * w + x] = 255;
+            }
+            k += 2;
+        }
+    }
+    Some(Selection { mask, bounds: (ax, ay, bx, by), label: "Lasso" })
+}
+
+fn color_diff(a: [u8; 4], b: [u8; 4]) -> u32 {
+    let d0 = (a[0] as i32 - b[0] as i32).abs();
+    let d1 = (a[1] as i32 - b[1] as i32).abs();
+    let d2 = (a[2] as i32 - b[2] as i32).abs();
+    let d3 = (a[3] as i32 - b[3] as i32).abs();
+    (d0.max(d1).max(d2).max(d3)) as u32
+}
+
+/// Contiguous or global magic-wand mask from `src` (RGBA buffer).
+pub fn magic_wand_mask(src: &[u8], w: usize, h: usize, x: usize, y: usize, tolerance: u32, contiguous: bool) -> Option<Selection> {
+    if x >= w || y >= h {
+        return None;
+    }
+    let target = pixel_at(src, w, x, y);
+    let mut mask = vec![0u8; w * h];
+    let mut minx = x;
+    let mut maxx = x;
+    let mut miny = y;
+    let mut maxy = y;
+    if !contiguous {
+        for yy in 0..h {
+            for xx in 0..w {
+                if color_diff(pixel_at(src, w, xx, yy), target) <= tolerance {
+                    mask[yy * w + xx] = 255;
+                    minx = minx.min(xx);
+                    maxx = maxx.max(xx);
+                    miny = miny.min(yy);
+                    maxy = maxy.max(yy);
+                }
+            }
+        }
+    } else {
+        let mut stack = vec![(x, y)];
+        let mut seen = vec![false; w * h];
+        seen[y * w + x] = true;
+        while let Some((cx, cy)) = stack.pop() {
+            mask[cy * w + cx] = 255;
+            minx = minx.min(cx);
+            maxx = maxx.max(cx);
+            miny = miny.min(cy);
+            maxy = maxy.max(cy);
+            let mut push = |nx: usize, ny: usize, stack: &mut Vec<(usize, usize)>, seen: &mut Vec<bool>| {
+                let idx = ny * w + nx;
+                if !seen[idx] && color_diff(pixel_at(src, w, nx, ny), target) <= tolerance {
+                    seen[idx] = true;
+                    stack.push((nx, ny));
+                }
+            };
+            if cx > 0 {
+                push(cx - 1, cy, &mut stack, &mut seen);
+            }
+            if cx + 1 < w {
+                push(cx + 1, cy, &mut stack, &mut seen);
+            }
+            if cy > 0 {
+                push(cx, cy - 1, &mut stack, &mut seen);
+            }
+            if cy + 1 < h {
+                push(cx, cy + 1, &mut stack, &mut seen);
+            }
+        }
+    }
+    if maxx < minx {
+        return None;
+    }
+    Some(Selection { mask, bounds: (minx, miny, maxx + 1, maxy + 1), label: "Magic Wand" })
+}
+
+/// Flood fill the active layer at (x, y) with `color`. Returns the changed bounds.
+pub fn flood_fill(
+    layer: &mut Layer,
+    w: usize,
+    h: usize,
+    x: usize,
+    y: usize,
+    color: [u8; 4],
+    tolerance: u32,
+    selection: Option<&[u8]>,
+) -> Option<BBox> {
+    if x >= w || y >= h {
+        return None;
+    }
+    let target = pixel_at(&layer.px, w, x, y);
+    if color_diff(color, target) == 0 && target == color {
+        return None;
+    }
+    let mut seen = vec![false; w * h];
+    let mut stack = vec![(x, y)];
+    seen[y * w + x] = true;
+    let mut b: Option<BBox> = None;
+    while let Some((cx, cy)) = stack.pop() {
+        if !allowed(selection, w, cx, cy) {
+            continue;
+        }
+        if color_diff(pixel_at(&layer.px, w, cx, cy), target) > tolerance {
+            continue;
+        }
+        write_pixel(&mut layer.px, w, cx, cy, color);
+        match &mut b {
+            None => b = Some((cx, cy, cx + 1, cy + 1)),
+            Some(o) => {
+                o.0 = o.0.min(cx);
+                o.1 = o.1.min(cy);
+                o.2 = o.2.max(cx + 1);
+                o.3 = o.3.max(cy + 1);
+            }
+        }
+        let mut push = |nx: usize, ny: usize, stack: &mut Vec<(usize, usize)>, seen: &mut Vec<bool>| {
+            let idx = ny * w + nx;
+            if !seen[idx] {
+                seen[idx] = true;
+                stack.push((nx, ny));
+            }
+        };
+        if cx > 0 {
+            push(cx - 1, cy, &mut stack, &mut seen);
+        }
+        if cx + 1 < w {
+            push(cx + 1, cy, &mut stack, &mut seen);
+        }
+        if cy > 0 {
+            push(cx, cy - 1, &mut stack, &mut seen);
+        }
+        if cy + 1 < h {
+            push(cx, cy + 1, &mut stack, &mut seen);
+        }
+    }
+    b
+}
+
+pub fn clear_mask(layer: &mut Layer, w: usize, h: usize, mask: Option<&[u8]>) -> Option<BBox> {
+    let mut b: Option<BBox> = None;
+    match mask {
+        Some(m) => {
+            for y in 0..h {
+                for x in 0..w {
+                    if m[y * w + x] > 127 {
+                        let i = (y * w + x) * 4;
+                        if layer.px[i + 3] != 0 || layer.px[i] != 0 || layer.px[i + 1] != 0 || layer.px[i + 2] != 0 {
+                            layer.px[i..i + 4].copy_from_slice(&[0, 0, 0, 0]);
+                            match &mut b {
+                                None => b = Some((x, y, x + 1, y + 1)),
+                                Some(o) => {
+                                    o.0 = o.0.min(x);
+                                    o.1 = o.1.min(y);
+                                    o.2 = o.2.max(x + 1);
+                                    o.3 = o.3.max(y + 1);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None => {
+            for p in layer.px.chunks_exact_mut(4) {
+                p.copy_from_slice(&[0, 0, 0, 0]);
+            }
+            b = Some((0, 0, w, h));
+        }
+    }
+    b
+}
+
+/// Linear gradient from p0 (colour a) to p1 (colour b), composited over the active layer.
+pub fn apply_gradient(
+    layer: &mut Layer,
+    w: usize,
+    h: usize,
+    p0: (f32, f32),
+    p1: (f32, f32),
+    ca: [u8; 4],
+    cb: [u8; 4],
+    selection: Option<&[u8]>,
+) -> Option<BBox> {
+    let dx = p1.0 - p0.0;
+    let dy = p1.1 - p0.1;
+    let len2 = dx * dx + dy * dy;
+    if len2 < 1e-3 {
+        return None;
+    }
+    let mut b: Option<BBox> = None;
+    for y in 0..h {
+        for x in 0..w {
+            if !allowed(selection, w, x, y) {
+                continue;
+            }
+            let t = (((x as f32 + 0.5 - p0.0) * dx + (y as f32 + 0.5 - p0.1) * dy) / len2).clamp(0.0, 1.0);
+            let r = ca[0] as f32 + (cb[0] as f32 - ca[0] as f32) * t;
+            let g = ca[1] as f32 + (cb[1] as f32 - ca[1] as f32) * t;
+            let bl = ca[2] as f32 + (cb[2] as f32 - ca[2] as f32) * t;
+            let a = (ca[3] as f32 + (cb[3] as f32 - ca[3] as f32) * t) / 255.0;
+            if a <= 0.002 {
+                continue;
+            }
+            let i = (y * w + x) * 4;
+            blend_over(&mut layer.px, i, [r / 255.0, g / 255.0, bl / 255.0], a);
+            match &mut b {
+                None => b = Some((x, y, x + 1, y + 1)),
+                Some(o) => {
+                    o.0 = o.0.min(x);
+                    o.1 = o.1.min(y);
+                    o.2 = o.2.max(x + 1);
+                    o.3 = o.3.max(y + 1);
+                }
+            }
+        }
+    }
+    b
+}
+
+fn dist_to_segment(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
+    let vx = x1 - x0;
+    let vy = y1 - y0;
+    let l2 = vx * vx + vy * vy;
+    let t = if l2 < 1e-6 { 0.0 } else { (((px - x0) * vx + (py - y0) * vy) / l2).clamp(0.0, 1.0) };
+    let qx = x0 + t * vx;
+    let qy = y0 + t * vy;
+    ((px - qx).powi(2) + (py - qy).powi(2)).sqrt()
+}
+
+pub fn raster_line(
+    layer: &mut Layer,
+    w: usize,
+    h: usize,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    thickness: f32,
+    color: [u8; 4],
+    selection: Option<&[u8]>,
+) -> Option<BBox> {
+    let half = (thickness * 0.5).max(0.5);
+    let minx = (x0.min(x1) - half - 1.0).floor().clamp(0.0, w as f32) as usize;
+    let maxx = (x0.max(x1) + half + 2.0).ceil().clamp(0.0, w as f32) as usize;
+    let miny = (y0.min(y1) - half - 1.0).floor().clamp(0.0, h as f32) as usize;
+    let maxy = (y0.max(y1) + half + 2.0).ceil().clamp(0.0, h as f32) as usize;
+    let rgb = [color[0] as f32 / 255.0, color[1] as f32 / 255.0, color[2] as f32 / 255.0];
+    let ca = color[3] as f32 / 255.0;
+    let mut b: Option<BBox> = None;
+    for y in miny..maxy.min(h) {
+        for x in minx..maxx.min(w) {
+            if !allowed(selection, w, x, y) {
+                continue;
+            }
+            let d = dist_to_segment(x as f32 + 0.5, y as f32 + 0.5, x0, y0, x1, y1);
+            let cov = (half + 0.5 - d).clamp(0.0, 1.0);
+            if cov <= 0.002 {
+                continue;
+            }
+            let i = (y * w + x) * 4;
+            blend_over(&mut layer.px, i, rgb, cov * ca);
+            match &mut b {
+                None => b = Some((x, y, x + 1, y + 1)),
+                Some(o) => {
+                    o.0 = o.0.min(x);
+                    o.1 = o.1.min(y);
+                    o.2 = o.2.max(x + 1);
+                    o.3 = o.3.max(y + 1);
+                }
+            }
+        }
+    }
+    b
+}
+
+pub fn raster_rect(
+    layer: &mut Layer,
+    w: usize,
+    h: usize,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    thickness: f32,
+    color: [u8; 4],
+    selection: Option<&[u8]>,
+) -> Option<BBox> {
+    let ax = x0.min(x1);
+    let ay = y0.min(y1);
+    let bx = x0.max(x1);
+    let by = y0.max(y1);
+    let half = (thickness * 0.5).max(0.5);
+    let rgb = [color[0] as f32 / 255.0, color[1] as f32 / 255.0, color[2] as f32 / 255.0];
+    let ca = color[3] as f32 / 255.0;
+    let minx = (ax - half - 1.0).floor().clamp(0.0, w as f32) as usize;
+    let maxx = (bx + half + 2.0).ceil().clamp(0.0, w as f32) as usize;
+    let miny = (ay - half - 1.0).floor().clamp(0.0, h as f32) as usize;
+    let maxy = (by + half + 2.0).ceil().clamp(0.0, h as f32) as usize;
+    let mut b: Option<BBox> = None;
+    for y in miny..maxy.min(h) {
+        for x in minx..maxx.min(w) {
+            if !allowed(selection, w, x, y) {
+                continue;
+            }
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            // distance to the rectangle outline
+            let inside = px >= ax && px <= bx && py >= ay && py <= by;
+            let d = if inside {
+                (px - ax).min(bx - px).min(py - ay).min(by - py)
+            } else {
+                let cx = px.clamp(ax, bx);
+                let cy = py.clamp(ay, by);
+                ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
+            };
+            let cov = (half + 0.5 - d).clamp(0.0, 1.0);
+            if cov <= 0.002 {
+                continue;
+            }
+            let i = (y * w + x) * 4;
+            blend_over(&mut layer.px, i, rgb, cov * ca);
+            match &mut b {
+                None => b = Some((x, y, x + 1, y + 1)),
+                Some(o) => {
+                    o.0 = o.0.min(x);
+                    o.1 = o.1.min(y);
+                    o.2 = o.2.max(x + 1);
+                    o.3 = o.3.max(y + 1);
+                }
+            }
+        }
+    }
+    b
+}
+
+pub fn raster_ellipse(
+    layer: &mut Layer,
+    w: usize,
+    h: usize,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    thickness: f32,
+    color: [u8; 4],
+    selection: Option<&[u8]>,
+) -> Option<BBox> {
+    let ax = x0.min(x1);
+    let ay = y0.min(y1);
+    let bx = x0.max(x1);
+    let by = y0.max(y1);
+    let cx = (ax + bx) * 0.5;
+    let cy = (ay + by) * 0.5;
+    let rx = ((bx - ax) * 0.5).max(1.0);
+    let ry = ((by - ay) * 0.5).max(1.0);
+    let half = (thickness * 0.5).max(0.5);
+    let rgb = [color[0] as f32 / 255.0, color[1] as f32 / 255.0, color[2] as f32 / 255.0];
+    let ca = color[3] as f32 / 255.0;
+    let minx = (ax - half - 2.0).floor().clamp(0.0, w as f32) as usize;
+    let maxx = (bx + half + 2.0).ceil().clamp(0.0, w as f32) as usize;
+    let miny = (ay - half - 2.0).floor().clamp(0.0, h as f32) as usize;
+    let maxy = (by + half + 2.0).ceil().clamp(0.0, h as f32) as usize;
+    let mut b: Option<BBox> = None;
+    for y in miny..maxy.min(h) {
+        for x in minx..maxx.min(w) {
+            if !allowed(selection, w, x, y) {
+                continue;
+            }
+            let px = x as f32 + 0.5 - cx;
+            let py = y as f32 + 0.5 - cy;
+            let f = ((px / rx).powi(2) + (py / ry).powi(2)).sqrt();
+            // approximate distance to the ellipse outline in pixels
+            let grad = ((px / (rx * rx)).powi(2) + (py / (ry * ry)).powi(2)).sqrt();
+            let d = if grad > 1e-5 { ((f - 1.0) / grad).abs() } else { 0.0 };
+            let cov = (half + 0.5 - d).clamp(0.0, 1.0);
+            if cov <= 0.002 {
+                continue;
+            }
+            let i = (y * w + x) * 4;
+            blend_over(&mut layer.px, i, rgb, cov * ca);
+            match &mut b {
+                None => b = Some((x, y, x + 1, y + 1)),
+                Some(o) => {
+                    o.0 = o.0.min(x);
+                    o.1 = o.1.min(y);
+                    o.2 = o.2.max(x + 1);
+                    o.3 = o.3.max(y + 1);
+                }
+            }
+        }
+    }
+    b
+}
+
+/// Shift the whole layer by (dx, dy) pixels, filling the vacated area with transparency.
+pub fn move_layer(layer: &mut Layer, w: usize, h: usize, dx: i32, dy: i32) -> bool {
+    if dx == 0 && dy == 0 {
+        return false;
+    }
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let ny = y as i32 + dy;
+        if ny < 0 || ny >= h as i32 {
+            continue;
+        }
+        for x in 0..w {
+            let nx = x as i32 + dx;
+            if nx < 0 || nx >= w as i32 {
+                continue;
+            }
+            let s = (y * w + x) * 4;
+            let d = (ny as usize * w + nx as usize) * 4;
+            out[d..d + 4].copy_from_slice(&layer.px[s..s + 4]);
+        }
+    }
+    layer.px = out;
+    true
+}
+
+/// Move pixels: whole layer when `mask` is `None`, otherwise only the masked (selected)
+/// pixels, leaving a transparent hole behind (Sketchbook-style selection move).
+pub fn move_layer_masked(layer: &mut Layer, w: usize, h: usize, dx: i32, dy: i32, mask: Option<&[u8]>) -> bool {
+    let Some(mask) = mask else {
+        return move_layer(layer, w, h, dx, dy);
+    };
+    if dx == 0 && dy == 0 {
+        return false;
+    }
+    let src = layer.px.clone();
+    // 1. cut selected pixels out of the source
+    for y in 0..h {
+        for x in 0..w {
+            if mask[y * w + x] > 127 {
+                let i = (y * w + x) * 4;
+                layer.px[i..i + 4].copy_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
+    // 2. paste them at the offset position (over the surviving pixels)
+    for y in 0..h {
+        for x in 0..w {
+            if mask[y * w + x] <= 127 {
+                continue;
+            }
+            let nx = x as i32 + dx;
+            let ny = y as i32 + dy;
+            if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
+                continue;
+            }
+            let s = (y * w + x) * 4;
+            let d = (ny as usize * w + nx as usize) * 4;
+            if src[s + 3] == 0 {
+                continue;
+            }
+            layer.px[d..d + 4].copy_from_slice(&src[s..s + 4]);
+        }
+    }
+    true
+}
+
+/// Translate a selection mask by (dx, dy), keeping pixels that leave the canvas dropped.
+pub fn shift_mask(mask: &mut [u8], w: usize, h: usize, dx: i32, dy: i32) {
+    if dx == 0 && dy == 0 {
+        return;
+    }
+    let src = mask.to_vec();
+    for v in mask.iter_mut() {
+        *v = 0;
+    }
+    for y in 0..h {
+        for x in 0..w {
+            if src[y * w + x] <= 127 {
+                continue;
+            }
+            let nx = x as i32 + dx;
+            let ny = y as i32 + dy;
+            if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
+                continue;
+            }
+            mask[ny as usize * w + nx as usize] = 255;
+        }
+    }
+}
+
+/// Paint pixels inside a selection mask with a solid colour (Edit > Fill Selection).
+pub fn fill_selection(layer: &mut Layer, w: usize, h: usize, mask: &[u8], color: [u8; 4]) -> Option<BBox> {
+    let mut b: Option<BBox> = None;
+    for y in 0..h {
+        for x in 0..w {
+            if mask[y * w + x] <= 127 {
+                continue;
+            }
+            let i = (y * w + x) * 4;
+            blend_over(&mut layer.px, i, [color[0] as f32 / 255.0, color[1] as f32 / 255.0, color[2] as f32 / 255.0], color[3] as f32 / 255.0);
+            match &mut b {
+                None => b = Some((x, y, x + 1, y + 1)),
+                Some(o) => {
+                    o.0 = o.0.min(x);
+                    o.1 = o.1.min(y);
+                    o.2 = o.2.max(x + 1);
+                    o.3 = o.3.max(y + 1);
+                }
+            }
+        }
+    }
+    b
+}
