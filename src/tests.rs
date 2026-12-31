@@ -113,7 +113,7 @@ fn brush_stroke_paints_and_is_undoable() {
     let cx = 64 * w + 64;
     assert!(doc.layers[1].px[cx * 4 + 3] > 200, "center of the stroke should be opaque");
     let mut hist = History::default();
-    assert!(hist.record_layer_change(1, &before, &doc));
+    assert!(hist.record_layer_change(1, &before, &mut doc));
     assert!(hist.undo(&mut doc));
     assert_eq!(doc.layers[1].px, before);
     assert!(hist.redo(&mut doc));
@@ -222,6 +222,9 @@ fn default_presets_cover_all_groups() {
     assert!(ps.len() >= 30);
     let groups = crate::brush::preset_groups();
     for g in &groups {
+        if *g == crate::brush::IMPORTED_GROUP {
+            continue;
+        }
         assert!(ps.iter().any(|p| p.group == *g), "missing group {g}");
     }
     assert!(ps.iter().any(|p| p.name == "Soft Round"));
@@ -483,4 +486,216 @@ fn hsv_roundtrip() {
             assert!((back[i] as i32 - rgb[i] as i32).abs() <= 1, "{rgb:?} -> {back:?}");
         }
     }
+}
+
+
+#[test]
+fn selection_boolean_operations_combine_masks() {
+    let w = 64;
+    let h = 64;
+    let mut a = tools::rect_selection(w, h, 0.0, 0.0, 32.0, 32.0).unwrap();
+    let b = tools::rect_selection(w, h, 16.0, 16.0, 48.0, 48.0).unwrap();
+    a.union_with(&b.mask, w, h);
+    assert_eq!(a.bounds, (0, 0, 48, 48));
+    assert!(a.mask[20 * w + 20] > 127);
+    assert!(a.mask[5 * w + 5] > 127);
+    assert!(a.mask[40 * w + 40] > 127);
+    assert!(a.mask[60 * w + 60] <= 127);
+
+    let c = tools::rect_selection(w, h, 16.0, 16.0, 48.0, 48.0).unwrap();
+    a.subtract_mask(&c.mask, w, h);
+    assert!(a.mask[5 * w + 5] > 127);
+    assert!(a.mask[20 * w + 20] <= 127);
+    assert_eq!(a.bounds, (0, 0, 32, 32));
+
+    let base = tools::rect_selection(w, h, 0.0, 0.0, 16.0, 16.0);
+    let add = tools::rect_selection(w, h, 32.0, 32.0, 48.0, 48.0);
+    let r = tools::combine_selection(base, add, tools::SelectOp::Add, w, h).unwrap();
+    assert!(r.mask[2 * w + 2] > 127 && r.mask[40 * w + 40] > 127);
+    assert_eq!(r.bounds, (0, 0, 48, 48));
+    let cut = tools::rect_selection(w, h, 0.0, 0.0, 16.0, 16.0);
+    let sub = tools::combine_selection(Some(r.clone()), cut, tools::SelectOp::Subtract, w, h).unwrap();
+    assert!(sub.mask[2 * w + 2] <= 127 && sub.mask[40 * w + 40] > 127);
+    assert!(tools::combine_selection(None, tools::rect_selection(w, h, 0.0, 0.0, 8.0, 8.0), tools::SelectOp::Subtract, w, h).is_none());
+
+    let mut all = tools::Selection::select_all(w, h);
+    assert_eq!(all.bounds, (0, 0, w, h));
+    all.invert(w, h);
+    assert!(!all.is_active());
+    let mut small = tools::rect_selection(w, h, 8.0, 8.0, 24.0, 24.0).unwrap();
+    small.invert(w, h);
+    assert!(small.mask[0] > 127 && small.mask[16 * w + 16] <= 127);
+    assert_eq!(small.bounds, (0, 0, w, h));
+}
+
+#[test]
+fn stamp_brush_paints_with_stamp_coverage() {
+    use crate::brush::StampTex;
+    let w = 96;
+    let h = 96;
+    let mut layer = Layer::new("L", w, h);
+    // 4x4 stamp: only the top-left 2x2 block is opaque
+    let data = vec![255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let stamp = StampTex::from_coverage(4, 4, data);
+    let params = BrushParams { size: 40.0, flow: 1.0, opacity: 1.0, spacing: 1.0, hardness: 1.0, ..Default::default() };
+    let ctx = crate::brush::DabCtx { w, h, selection: None, symmetry: false };
+    let mut st = Stroke::new(&params, [10, 20, 30], 1.0, 5, false);
+    st.set_stamp(Some(std::sync::Arc::new(stamp)));
+    st.begin(&mut layer, &ctx, 48.0, 48.0);
+    let at = |x: usize, y: usize| layer.px[(y * w + x) * 4 + 3];
+    assert!(at(40, 40) > 200, "up-left stamp quadrant should be painted");
+    assert_eq!(at(56, 56), 0, "down-right quadrant has no coverage");
+    let i = (40 * w + 40) * 4;
+    assert_eq!(&layer.px[i..i + 3], &[10, 20, 30]);
+}
+
+#[test]
+fn stamp_coverage_auto_detects_encodings() {
+    use crate::brush::StampTex;
+    // opaque white background with a dark shape -> inverted luminance
+    let mut rgba = vec![255u8; 4 * 4 * 4];
+    for p in rgba.chunks_exact_mut(4) {
+        p.copy_from_slice(&[255, 255, 255, 255]);
+    }
+    let i = (4 + 1) * 4;
+    rgba[i..i + 4].copy_from_slice(&[0, 0, 0, 255]);
+    let st = StampTex::from_rgba_stamp(&rgba, 4, 4);
+    assert!(st.data[5] > 200, "dark-on-light becomes coverage");
+    assert!(st.data[0] < 40, "bright background becomes empty");
+
+    // transparent image with black RGB -> alpha carries the shape
+    let mut rgba2 = vec![0u8; 4 * 4 * 4];
+    rgba2[(2 * 4 + 2) * 4 + 3] = 255;
+    let st2 = StampTex::from_rgba_stamp(&rgba2, 4, 4);
+    assert!(st2.data[2 * 4 + 2] > 200);
+    assert_eq!(st2.data[0], 0);
+
+    // opaque dark background with a white shape -> plain luminance
+    let mut bg = vec![0u8; 4 * 4 * 4];
+    for p in bg.chunks_exact_mut(4) {
+        p[3] = 255;
+    }
+    let i = (4 + 1) * 4;
+    bg[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+    let st3 = StampTex::from_rgba_stamp(&bg, 4, 4);
+    assert!(st3.data[5] > 200);
+    assert!(st3.data[0] < 40);
+}
+
+#[test]
+fn brush_params_clamp_stabilizer_and_preview_with_stamp() {
+    let p = BrushParams { stabilizer: 5.0, ..Default::default() }.clamped();
+    assert!(p.stabilizer <= 0.95);
+    assert!((BrushParams::default().stabilizer).abs() < 1e-6);
+    let stamp = crate::brush::StampTex::from_coverage(2, 2, vec![255, 255, 255, 255]);
+    let params = BrushParams { roundness: 1.0, ..Default::default() };
+    let px = crate::brush::preview_brush(72, 58, &params, [30, 30, 30], Some(&stamp));
+    assert_eq!(px.len(), 72 * 58 * 4);
+    assert!(px.chunks(4).any(|c| c[3] > 10));
+}
+
+#[test]
+fn skbrushes_xml_parsing_maps_params_and_stamp_refs() {
+    let xml = r#"<?xml version="1.0"?>
+<brushPresets version="2.0">
+  <group name="Set 1" displayName="Test Pack">
+    <brush name="Custom 1">
+      <strokeParameters spacingBias="0.4" hardness="0.75" radiusJitter="0.2" opacityJitter="0.1" rotationJitter="0.0"/>
+      <brushParameters minRadius="4.0" maxRadius="6.0" minOpacity="0.2" maxOpacity="0.6" squish="0.8" angle="15.0" smear="false"/>
+      <mediaType value="custom"/>
+      <personalized name="Chalky" icon="icon1"/>
+      <customBrush type="shape" textureImageType="shape" name="stamp1.tif"/>
+      <paperTexture paperTextureEnabled="true" name="paper.tif"/>
+    </brush>
+    <brush name="Custom 2">
+      <strokeParameters spacingBias="0.3" hardness="0.9"/>
+      <brushParameters minRadius="2.0" maxRadius="3.0" maxOpacity="0.9"/>
+      <mediaType value="eraser"/>
+      <personalized name="" icon="icon2"/>
+      <customBrush type="off"/>
+      <paperTexture paperTextureEnabled="false"/>
+    </brush>
+  </group>
+</brushPresets>"#;
+    let metas = crate::skbrushes::parse_pack_xml(xml);
+    assert_eq!(metas.len(), 2);
+    assert_eq!(metas[0].name, "Chalky");
+    assert!(metas[0].stamp_enabled && metas[0].stamp_name == "stamp1.tif");
+    assert!(metas[0].paper && !metas[0].erase);
+    assert!((metas[0].hardness - 0.75).abs() < 1e-4);
+    assert!((metas[0].max_radius - 6.0).abs() < 1e-4);
+    assert_eq!(metas[1].name, "Custom 2");
+    assert!(!metas[1].stamp_enabled && metas[1].erase);
+
+    let p = crate::skbrushes::params_from_meta(&metas[0]);
+    assert!((p.size - 18.0).abs() < 0.01, "size={}", p.size);
+    assert!((p.opacity - 0.6).abs() < 1e-4);
+    assert!((p.hardness - 0.75).abs() < 1e-4);
+    assert!((p.roundness - 0.8).abs() < 1e-4);
+    assert!((p.angle - 15.0).abs() < 1e-4);
+    assert!((p.size_jitter - 0.2).abs() < 1e-4);
+    assert!((p.flow_jitter - 0.1).abs() < 1e-4);
+    assert!((p.grain - 0.18).abs() < 1e-4);
+    assert!((p.spacing - 0.14).abs() < 1e-4);
+    assert_eq!(p.blend, DabBlend::Paint);
+
+    let e = crate::skbrushes::params_from_meta(&metas[1]);
+    assert_eq!(e.blend, DabBlend::Erase);
+    assert!((e.size - 13.0).abs() < 0.01);
+}
+
+#[test]
+fn skbrushes_imports_zip_with_xml_and_png_stamp() {
+    use std::io::Write;
+    let path = tmp_path(&format!("skc_test_{}.skbrushes", std::process::id()));
+    {
+        let f = std::fs::File::create(&path).unwrap();
+        let mut zw = zip::ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("pack.xml", opts).unwrap();
+        zw.write_all(br#"<brushPresets version="2.0"><group name="G" displayName="Test"><brush name="B1"><strokeParameters spacingBias="0.3" hardness="0.9"/><brushParameters minRadius="3.0" maxRadius="5.0" maxOpacity="0.8"/><personalized name="Dot Brush" icon="i"/><customBrush type="shape" textureImageType="shape" name="dot.png"/></brush></group></brushPresets>"#).unwrap();
+        let img = image::RgbaImage::from_fn(4, 4, |x, y| {
+            if (1..3).contains(&x) && (1..3).contains(&y) {
+                image::Rgba([255, 255, 255, 255])
+            } else {
+                image::Rgba([255, 255, 255, 0])
+            }
+        });
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        zw.start_file("dot.png", opts).unwrap();
+        zw.write_all(&png).unwrap();
+        zw.finish().unwrap();
+    }
+    let list = crate::skbrushes::import_file(&path).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, "Dot Brush");
+    let stamp = list[0].stamp.as_ref().expect("stamp decoded from PNG");
+    assert_eq!((stamp.w, stamp.h), (4, 4));
+    assert!(stamp.sample(0.0, 0.0) > 0.9);
+    assert!(stamp.sample(0.95, 0.95) < 0.05);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn recent_list_dedupes_and_caps() {
+    let mut list: Vec<String> = Vec::new();
+    crate::store::recent_push(&mut list, "/a.skcraft", 3);
+    crate::store::recent_push(&mut list, "/b.skcraft", 3);
+    crate::store::recent_push(&mut list, "/c.skcraft", 3);
+    crate::store::recent_push(&mut list, "/d.skcraft", 3);
+    assert_eq!(list, vec!["/d.skcraft", "/c.skcraft", "/b.skcraft"]);
+    crate::store::recent_push(&mut list, "/c.skcraft", 3);
+    assert_eq!(list, vec!["/c.skcraft", "/d.skcraft", "/b.skcraft"]);
+}
+
+#[test]
+fn recording_pixel_edit_flags_document_modified() {
+    let mut doc = Document::new("m", 16, 16);
+    let mut hist = History::default();
+    doc.modified = false;
+    let before = doc.layers[1].px.clone();
+    doc.layers[1].px[0..4].copy_from_slice(&[10, 20, 30, 255]);
+    assert!(hist.record_layer_change(1, &before, &mut doc));
+    assert!(doc.modified);
 }

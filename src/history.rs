@@ -61,7 +61,8 @@ impl History {
     }
 
     /// Record a pixel edit by comparing the layer's earlier copy with the current state.
-    pub fn record_layer_change(&mut self, layer_index: usize, before_full: &[u8], doc: &Document) -> bool {
+    /// A successful record also flags the document as modified (drives autosave and the title).
+    pub fn record_layer_change(&mut self, layer_index: usize, before_full: &[u8], doc: &mut Document) -> bool {
         let w = doc.width;
         let h = doc.height;
         match doc.layers.get(layer_index) {
@@ -69,6 +70,7 @@ impl History {
                 if let Some(rect) = changed_bbox(before_full, &l.px, w, h) {
                     let data = extract_rect(before_full, w, rect);
                     self.push_pixels(layer_index, rect, data);
+                    doc.modified = true;
                     true
                 } else {
                     false

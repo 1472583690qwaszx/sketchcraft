@@ -40,45 +40,59 @@ impl SketchApp {
 
         let to_screen = |x: f32, y: f32| -> Pos2 { canvas.min + self.pan + Vec2::new(x * self.zoom, y * self.zoom) };
 
-        // ---- selection outline ----
+        // ---- selection outline: true mask contour so add/subtract, lasso and wand shapes show correctly ----
         if let Some(sel) = &self.selection {
-            let (x0, y0, x1, y1) = sel.bounds;
-            let r = Rect::from_min_max(to_screen(x0 as f32, y0 as f32), to_screen(x1 as f32, y1 as f32));
-            let white = Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 200));
-            let dark = Stroke::new(1.0, Color32::from_rgba_unmultiplied(20, 20, 20, 200));
-            match sel.label {
-                "Elliptical" => {
-                    let c = r.center();
-                    let rad = r.size() * 0.5;
-                    painter.add(egui::Shape::ellipse_stroke(c, rad, dark));
-                    painter.add(egui::Shape::ellipse_stroke(c + Vec2::new(0.6, 0.6), rad, white));
+            let w = self.doc.width;
+            let h = self.doc.height;
+            if sel.mask.len() == w * h {
+                let get = |x: i64, y: i64| -> bool {
+                    if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 {
+                        false
+                    } else {
+                        sel.mask[y as usize * w + x as usize] > 127
+                    }
+                };
+                let mut runs: Vec<(Pos2, Pos2)> = Vec::new();
+                // horizontal boundary edges, merged into runs along x
+                for y in 0..=h {
+                    let mut run_start: Option<usize> = None;
+                    for x in 0..=w {
+                        let edge = x < w && (get(x as i64, y as i64 - 1) != get(x as i64, y as i64));
+                        match (edge, run_start) {
+                            (true, None) => run_start = Some(x),
+                            (false, Some(sx)) => {
+                                runs.push((to_screen(sx as f32, y as f32), to_screen(x as f32, y as f32)));
+                                run_start = None;
+                            }
+                            _ => {}
+                        }
+                    }
                 }
-                "Rectangular" => {
-                    painter.add(egui::Shape::dashed_line(
-                        &[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()],
-                        dark,
-                        6.0,
-                        4.0,
-                    ));
-                    let r2 = Rect::from_min_max(r.min + Vec2::new(0.7, 0.7), r.max + Vec2::new(0.7, 0.7));
-                    painter.add(egui::Shape::dashed_line(
-                        &[r2.left_top(), r2.right_top(), r2.right_bottom(), r2.left_bottom(), r2.left_top()],
-                        white,
-                        6.0,
-                        4.0,
-                    ));
+                // vertical boundary edges, merged into runs along y
+                for x in 0..=w {
+                    let mut run_start: Option<usize> = None;
+                    for y in 0..=h {
+                        let edge = y < h && (get(x as i64 - 1, y as i64) != get(x as i64, y as i64));
+                        match (edge, run_start) {
+                            (true, None) => run_start = Some(y),
+                            (false, Some(sy)) => {
+                                runs.push((to_screen(x as f32, sy as f32), to_screen(x as f32, y as f32)));
+                                run_start = None;
+                            }
+                            _ => {}
+                        }
+                    }
                 }
-                _ => {
-                    painter.add(egui::Shape::dashed_line(
-                        &[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()],
-                        dark,
-                        5.0,
-                        3.0,
-                    ));
+                let clip = canvas.expand(2.0);
+                let dark = Stroke::new(1.6, Color32::from_rgba_unmultiplied(25, 25, 25, 200));
+                let light = Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 235));
+                for (a, b) in &runs {
+                    if clip.intersects(Rect::from_two_pos(*a, *b).expand(1.5)) {
+                        painter.line_segment([*a, *b], dark);
+                        painter.line_segment([*a + Vec2::new(0.5, 0.5), *b + Vec2::new(0.5, 0.5)], light);
+                    }
                 }
             }
-            // A subtle highlight wash over the selected bounds (helps see the mask exists)
-            let _ = &painter;
         }
 
         // ---- crop area ----

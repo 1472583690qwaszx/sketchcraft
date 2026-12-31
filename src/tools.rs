@@ -147,6 +147,13 @@ fn allowed(selection: Option<&[u8]>, w: usize, x: usize, y: usize) -> bool {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SelectOp {
+    Replace,
+    Add,
+    Subtract,
+}
+
 #[derive(Clone)]
 pub struct Selection {
     pub mask: Vec<u8>,
@@ -190,6 +197,89 @@ impl Selection {
                 self.bounds = (0, 0, 0, 0);
             }
         }
+    }
+}
+
+impl Selection {
+    /// Wrap an arbitrary mask (empty → `None`), computing its bounds.
+    pub fn from_mask(mask: Vec<u8>, w: usize, h: usize) -> Option<Selection> {
+        if mask.len() != w * h {
+            return None;
+        }
+        let mut sel = Selection { mask, bounds: (0, 0, 0, 0), label: "Selection" };
+        sel.recompute_bounds(w, h);
+        if sel.is_active() {
+            Some(sel)
+        } else {
+            None
+        }
+    }
+
+    pub fn select_all(w: usize, h: usize) -> Selection {
+        Selection { mask: vec![255; w * h], bounds: (0, 0, w, h), label: "Selection" }
+    }
+
+    /// Add another mask to this selection (Shift-drag / "add to selection").
+    pub fn union_with(&mut self, other: &[u8], w: usize, h: usize) {
+        if self.mask.len() == w * h && other.len() == w * h {
+            for (a, b) in self.mask.iter_mut().zip(other.iter()) {
+                if *b > 127 {
+                    *a = 255;
+                }
+            }
+            self.recompute_bounds(w, h);
+        }
+    }
+
+    /// Cut another mask out of this selection (Alt-drag / "subtract from selection").
+    pub fn subtract_mask(&mut self, other: &[u8], w: usize, h: usize) {
+        if self.mask.len() == w * h && other.len() == w * h {
+            for (a, b) in self.mask.iter_mut().zip(other.iter()) {
+                if *b > 127 {
+                    *a = 0;
+                }
+            }
+            self.recompute_bounds(w, h);
+        }
+    }
+
+    /// Flip the selection: everything outside it becomes selected.
+    pub fn invert(&mut self, w: usize, h: usize) {
+        if self.mask.len() == w * h {
+            for v in self.mask.iter_mut() {
+                *v = if *v > 127 { 0 } else { 255 };
+            }
+            self.recompute_bounds(w, h);
+        }
+    }
+}
+
+/// Combine an existing selection with a freshly drawn one according to the modifier keys.
+pub fn combine_selection(
+    existing: Option<Selection>,
+    new: Option<Selection>,
+    op: SelectOp,
+    w: usize,
+    h: usize,
+) -> Option<Selection> {
+    match op {
+        SelectOp::Replace => new,
+        SelectOp::Add => match (existing, new) {
+            (Some(mut e), Some(n)) => {
+                e.union_with(&n.mask, w, h);
+                if e.is_active() { Some(e) } else { None }
+            }
+            (Some(e), None) => Some(e),
+            (None, n) => n,
+        },
+        SelectOp::Subtract => match (existing, new) {
+            (Some(mut e), Some(n)) => {
+                e.subtract_mask(&n.mask, w, h);
+                if e.is_active() { Some(e) } else { None }
+            }
+            (Some(e), None) => Some(e),
+            (None, _) => None,
+        },
     }
 }
 

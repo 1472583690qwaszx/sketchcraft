@@ -23,6 +23,7 @@ fn swatch(ui: &mut Ui, rgb: [u8; 3], size: f32, selected: bool) -> egui::Respons
 
 impl SketchApp {
     pub fn ui_windows(&mut self, ctx: &egui::Context) {
+        self.win_recover(ctx);
         self.win_brush_library(ctx);
         self.win_color_editor(ctx);
         self.win_custom_colors(ctx);
@@ -31,6 +32,51 @@ impl SketchApp {
         self.win_guide(ctx);
         self.win_dialog(ctx);
         self.win_text(ctx);
+    }
+
+    // ---------------- Recover unsaved work ----------------
+
+    fn win_recover(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.recover_prompt.clone() else { return };
+        let mut restore = false;
+        let mut discard = false;
+        egui::Window::new("Recover Unsaved Work")
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .resizable(false)
+            .collapsible(false)
+            .title_bar(false)
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Unsaved work found").size(16.0).strong().color(TEXT));
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("Sketchcraft closed or crashed before the last project was saved. Restore the autosaved painting?")
+                        .size(12.0)
+                        .color(TEXT),
+                );
+                ui.add_space(2.0);
+                ui.label(egui::RichText::new(path.display().to_string()).size(10.0).color(MUTED));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new("Restore").color(Color32::WHITE)).fill(ACCENT))
+                        .clicked()
+                    {
+                        restore = true;
+                    }
+                    if ui.button("Discard").clicked() {
+                        discard = true;
+                    }
+                });
+            });
+        if restore {
+            self.restore_autosave(ctx, &path);
+        } else if discard {
+            crate::store::clear_autosave();
+            self.recover_prompt = None;
+            self.toast(ctx, "Autosave discarded");
+        }
     }
 
     // ---------------- Brush Library ----------------
@@ -49,6 +95,11 @@ impl SketchApp {
                             self.lib_group = gi;
                         }
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Import .skbrushes…").on_hover_text("Load a brush pack archive").clicked() {
+                            self.dialog = Some(self.make_dialog_now(DialogKind::OpenBrushes));
+                        }
+                    });
                 });
                 ui.separator();
                 let group = crate::brush::preset_groups()[self.lib_group.min(crate::brush::preset_groups().len() - 1)];
@@ -209,6 +260,13 @@ impl SketchApp {
                                     changed = true;
                                 }
                                 ui.end_row();
+                                let mut v = params.stabilizer;
+                                ui.label("Stabilizer");
+                                if ui.add(egui::Slider::new(&mut v, 0.0..=0.95)).changed() {
+                                    params.stabilizer = v;
+                                    changed = true;
+                                }
+                                ui.end_row();
                                 if params.blend == crate::brush::DabBlend::Smudge {
                                     let mut v = params.smear;
                                     ui.label("Smudge strength");
@@ -243,7 +301,9 @@ impl SketchApp {
                     });
                 });
             });
-        self.show_brush_library = open;
+        if !open {
+            self.show_brush_library = false;
+        }
     }
 
     // ---------------- Color Editor ----------------
@@ -442,7 +502,9 @@ impl SketchApp {
                 }
             });
         });
-        self.show_color_editor = open;
+        if !open {
+            self.show_color_editor = false;
+        }
     }
 
     // ---------------- Custom Colors ----------------
@@ -492,7 +554,9 @@ impl SketchApp {
                 }
             });
         });
-        self.show_custom_colors = open;
+        if !open {
+            self.show_custom_colors = false;
+        }
     }
 
     // ---------------- Preferences ----------------
@@ -508,6 +572,10 @@ impl SketchApp {
             });
             ui.checkbox(&mut self.show_brush_cursor, "Show brush outline");
             ui.checkbox(&mut self.sym, "Vertical symmetry");
+            ui.checkbox(&mut self.autosave_enabled, "Autosave every 15 s while there are unsaved changes");
+            if let Some(p) = crate::store::autosave_path() {
+                ui.label(egui::RichText::new(format!("Autosave: {}", p.display())).size(10.0).color(MUTED));
+            }
             ui.separator();
             ui.label(egui::RichText::new("Canvas").size(12.0).strong().color(TEXT));
             ui.add_space(2.0);
@@ -524,9 +592,11 @@ impl SketchApp {
             });
             ui.separator();
             ui.label(egui::RichText::new("Controls").size(12.0).strong().color(TEXT));
-            ui.label(egui::RichText::new("Space + drag or middle-drag: pan  ·  Scroll: zoom  ·  [ ]: brush size\nShift + drag: straight line  ·  Right-click: Lagoon menu  ·  Ctrl+Z / Ctrl+Shift+Z: undo / redo\nCtrl+S save project  ·  Ctrl+Shift+S export PNG  ·  Enter apply crop  ·  Esc cancel").size(10.5).color(MUTED));
+            ui.label(egui::RichText::new("Space + drag or middle-drag: pan  ·  Scroll: zoom  ·  [ ]: brush size\nShift + drag: straight line  ·  Right-click: Lagoon menu  ·  Ctrl+Z / Ctrl+Shift+Z: undo / redo\nCtrl+A select all  ·  Ctrl+Shift+I invert  ·  Ctrl+D deselect  ·  Shift/Alt while selecting: add / subtract\nCtrl+S save project  ·  Ctrl+Shift+S export PNG  ·  Enter apply crop  ·  Esc cancel").size(10.5).color(MUTED));
         });
-        self.show_prefs = open;
+        if !open {
+            self.show_prefs = false;
+        }
     }
 
     // ---------------- About ----------------
@@ -554,7 +624,9 @@ impl SketchApp {
                 }
             });
         });
-        self.show_about = open;
+        if !open {
+            self.show_about = false;
+        }
     }
 
     // ---------------- Quick Guide ----------------
@@ -565,7 +637,7 @@ impl SketchApp {
             let text = [
                 ("Painting", "Choose a brush from the left palette or the Brush Library. Drag on the canvas to paint. Hold Shift while dragging for a straight line. [ and ] change the brush size."),
                 ("Layers", "The right panel lists layers (top first). Add, duplicate, reorder, merge down or delete; set blend mode and opacity per layer, toggle visibility and lock."),
-                ("Selections", "Marquee, Ellipse, Lasso or Magic Wand make a selection. Painting and fills are limited to it. Del clears the selection's pixels; Edit > Fill Selection fills with the foreground colour; Ctrl+D deselects."),
+                ("Selections", "Marquee, Ellipse, Lasso or Magic Wand make a selection. Hold Shift while dragging (or clicking with the wand) to add to the selection, Alt to subtract. Painting and fills are limited to it. Ctrl+A selects everything, Ctrl+Shift+I inverts, Del clears the selection's pixels, Edit > Fill Selection fills with the foreground colour and Ctrl+D deselects."),
                 ("Shapes & Gradient", "Line, Rectangle and Ellipse drag out outlines in the foreground colour; Gradient drags foreground to transparent (hold Alt for foreground to background)."),
                 ("Colours", "Click the round colour puck (top right) or the swatches in the toolbar to open the Color Editor: HSV square, hue bar, RGB/HEX, harmonies, palette and recent colours."),
                 ("Lagoon menu", "Click the dark puck at the bottom-left or right-click the canvas to open the radial Lagoon menu: Undo, Redo, Brushes, Colors, Layers, Fit, Save PNG and Preferences."),
@@ -578,7 +650,9 @@ impl SketchApp {
                 ui.add_space(6.0);
             }
         });
-        self.show_guide = open;
+        if !open {
+            self.show_guide = false;
+        }
     }
 
     // ---------------- File dialog ----------------
@@ -593,6 +667,7 @@ impl SketchApp {
             DialogKind::OpenImage => "Import Image (PNG / JPEG)",
             DialogKind::SaveProject => "Save Project As (.skcraft)",
             DialogKind::ExportPng => "Export PNG",
+            DialogKind::OpenBrushes => "Import Brush Pack (.skbrushes)",
         };
         let mut open = true;
         let mut cancel = false;
@@ -640,6 +715,7 @@ impl SketchApp {
                 ui.horizontal(|ui| {
                     let ok_label = match kind {
                         DialogKind::OpenProject | DialogKind::OpenImage => "Open",
+                        DialogKind::OpenBrushes => "Import",
                         DialogKind::SaveProject | DialogKind::ExportPng => "Save",
                     };
                     if ui.button(ok_label).clicked() {
@@ -699,6 +775,13 @@ impl SketchApp {
                         self.dialog = None;
                     } else if let Some(d) = self.dialog.as_mut() {
                         d.error = "Could not open the project file".to_string();
+                    }
+                }
+                DialogKind::OpenBrushes => {
+                    if self.import_brushes_path(ctx, &path) {
+                        self.dialog = None;
+                    } else if let Some(d) = self.dialog.as_mut() {
+                        d.error = "Could not import this brush pack".to_string();
                     }
                 }
                 DialogKind::OpenImage => match io::import_image(&path) {

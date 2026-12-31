@@ -34,6 +34,8 @@ pub struct BrushParams {
     pub blend: DabBlend,
     /// Smudge carry strength for the Smudge tool.
     pub smear: f32,
+    /// Input smoothing (0 = draw exactly under the cursor, 0.95 = heavy lag).
+    pub stabilizer: f32,
 }
 
 impl Default for BrushParams {
@@ -54,6 +56,7 @@ impl Default for BrushParams {
             scatter: 0.0,
             blend: DabBlend::Paint,
             smear: 0.0,
+            stabilizer: 0.0,
         }
     }
 }
@@ -73,7 +76,116 @@ impl BrushParams {
         self.grain_scale = self.grain_scale.clamp(0.4, 8.0);
         self.scatter = self.scatter.clamp(0.0, 1.0);
         self.smear = self.smear.clamp(0.0, 1.0);
+        self.stabilizer = self.stabilizer.clamp(0.0, 0.95);
         self
+    }
+}
+
+/// A square/rectangular greyscale coverage map used as a stamp for brush dabs
+/// (imported from `.skbrushes` packs, where stamps are PNG/TIFF images).
+#[derive(Clone, Debug)]
+pub struct StampTex {
+    pub w: usize,
+    pub h: usize,
+    /// Coverage 0..=255, row-major, `w * h` bytes.
+    pub data: Vec<u8>,
+}
+
+impl StampTex {
+    pub fn from_coverage(w: usize, h: usize, data: Vec<u8>) -> Self {
+        Self { w, h, data }
+    }
+
+    /// Build a coverage map from straight RGBA8 pixels: `luminance * alpha`.
+    /// Works both for white-on-transparent stamps and opaque greyscale stamps.
+    pub fn from_rgba(rgba: &[u8], w: usize, h: usize) -> Self {
+        let n = w * h;
+        let mut data = Vec::with_capacity(n);
+        for i in 0..n {
+            let p = &rgba[i * 4..i * 4 + 4];
+            let lum = (p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000;
+            let a = p[3] as u32;
+            data.push(((lum * a + 127) / 255) as u8);
+        }
+        Self { w, h, data }
+    }
+
+    /// Build a coverage map from a pack stamp image, auto-detecting how the shape is encoded:
+    /// transparent images use the alpha channel; opaque images use luminance, inverted when
+    /// the background (border) is bright. The result is contrast-stretched to the full 0..=255 range.
+    pub fn from_rgba_stamp(rgba: &[u8], w: usize, h: usize) -> Self {
+        let n = w * h;
+        if n == 0 || rgba.len() < n * 4 {
+            return Self { w, h, data: vec![0; n] };
+        }
+        let mut alpha_min = 255u32;
+        for i in 0..n {
+            alpha_min = alpha_min.min(rgba[i * 4 + 3] as u32);
+        }
+        let use_alpha = alpha_min < 200;
+        let lum_at = |i: usize| -> u32 {
+            let p = &rgba[i * 4..i * 4 + 4];
+            (p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000
+        };
+        let invert = if use_alpha {
+            false
+        } else {
+            // Mean luminance of the border ring decides whether the stamp is dark-on-light.
+            let mut sum = 0.0f32;
+            let mut cnt = 0.0f32;
+            for x in 0..w {
+                sum += lum_at(x) as f32 + lum_at((h - 1) * w + x) as f32;
+                cnt += 2.0;
+                for y in 1..h.saturating_sub(1) {
+                    sum += lum_at(y * w + x) as f32;
+                    cnt += 1.0;
+                }
+            }
+            sum / cnt.max(1.0) > 127.5
+        };
+        let mut data = Vec::with_capacity(n);
+        for i in 0..n {
+            let v = if use_alpha {
+                rgba[i * 4 + 3] as u32
+            } else {
+                let l = lum_at(i);
+                if invert {
+                    255 - l
+                } else {
+                    l
+                }
+            };
+            data.push(v as u8);
+        }
+        // Contrast stretch so faint textures still read as a stamp.
+        let mn = *data.iter().min().unwrap_or(&0) as f32;
+        let mx = *data.iter().max().unwrap_or(&255) as f32;
+        if mx > mn {
+            for v in data.iter_mut() {
+                *v = (((*v as f32 - mn) * 255.0 / (mx - mn)).round()).clamp(0.0, 255.0) as u8;
+            }
+        }
+        Self { w, h, data }
+    }
+
+    /// Bilinear sample with stamp-space coordinates `u, v` in `[-1, 1]`.
+    #[inline]
+    pub fn sample(&self, u: f32, v: f32) -> f32 {
+        if u < -1.0 || u > 1.0 || v < -1.0 || v > 1.0 || self.w == 0 || self.h == 0 {
+            return 0.0;
+        }
+        let fx = (u * 0.5 + 0.5) * (self.w as f32 - 1.0);
+        let fy = (v * 0.5 + 0.5) * (self.h as f32 - 1.0);
+        let x0 = fx.floor().max(0.0) as usize;
+        let y0 = fy.floor().max(0.0) as usize;
+        let x1 = (x0 + 1).min(self.w - 1);
+        let y1 = (y0 + 1).min(self.h - 1);
+        let tx = fx - fx.floor();
+        let ty = fy - fy.floor();
+        let at = |x: usize, y: usize| self.data[y * self.w + x] as f32 / 255.0;
+        let top = at(x0, y0) * (1.0 - tx) + at(x1, y0) * tx;
+        let bot = at(x0, y1) * (1.0 - tx) + at(x1, y1) * tx;
+        top * (1.0 - ty) + bot * ty
     }
 }
 
@@ -83,6 +195,8 @@ pub struct BrushPreset {
     pub group: &'static str,
     pub params: BrushParams,
     pub builtin: bool,
+    /// Optional image stamp (imported presets); `None` uses the analytic round/elliptic dab.
+    pub stamp: Option<std::sync::Arc<StampTex>>,
 }
 
 impl BrushPreset {
@@ -92,6 +206,7 @@ impl BrushPreset {
             group,
             params: params.clamped(),
             builtin: true,
+            stamp: None,
         }
     }
 }
@@ -149,8 +264,11 @@ pub fn default_presets() -> Vec<BrushPreset> {
     ]
 }
 
+/// Group name used by presets imported from `.skbrushes` packs.
+pub const IMPORTED_GROUP: &str = "Imported";
+
 pub fn preset_groups() -> Vec<&'static str> {
-    vec!["Pencils", "Markers", "Inks", "Paint", "Dry", "Erasers", "Smudge"]
+    vec!["Pencils", "Markers", "Inks", "Paint", "Dry", "Erasers", "Smudge", IMPORTED_GROUP]
 }
 
 /// Tiny deterministic RNG (xorshift64*).
@@ -233,6 +351,7 @@ fn single_dab(
     params: &BrushParams,
     alpha: f32,
     angle_rad: f32,
+    stamp: Option<&StampTex>,
     seed: u32,
 ) -> Option<BBox> {
     let w = ctx.w;
@@ -269,7 +388,9 @@ fn single_dab(
             if d > 1.0 {
                 continue;
             }
-            let mut cov = if hd >= 0.995 {
+            let mut cov = if let Some(st) = stamp {
+                st.sample(rx / r, ry / (r * aspect))
+            } else if hd >= 0.995 {
                 1.0
             } else {
                 let t = ((1.0 - d) / (1.0 - hd)).clamp(0.0, 1.0);
@@ -435,6 +556,7 @@ pub struct Stroke {
     pub angle_rad: f32,
     pub bbox: Option<BBox>,
     pub sym: bool,
+    pub stamp: Option<std::sync::Arc<StampTex>>,
 }
 
 impl Stroke {
@@ -455,7 +577,13 @@ impl Stroke {
             angle_rad,
             bbox: None,
             sym,
+            stamp: None,
         }
+    }
+
+    /// Attach (or clear) an image stamp; when set the dab coverage comes from the stamp texture.
+    pub fn set_stamp(&mut self, stamp: Option<std::sync::Arc<StampTex>>) {
+        self.stamp = stamp;
     }
 
     pub fn begin(&mut self, layer: &mut Layer, ctx: &DabCtx, x: f32, y: f32) {
@@ -532,7 +660,9 @@ impl Stroke {
         let alpha = (flow * self.opacity).clamp(0.0, 1.0);
         let mut paint = |cx: f32, cy: f32| -> Option<BBox> {
             match self.blend {
-                DabBlend::Paint | DabBlend::Erase => single_dab(layer, ctx, cx, cy, r, self.rgb, &self.params, alpha, angle, 0),
+                DabBlend::Paint | DabBlend::Erase => {
+                    single_dab(layer, ctx, cx, cy, r, self.rgb, &self.params, alpha, angle, self.stamp.as_deref(), 0)
+                }
                 DabBlend::Smudge => {
                     if !self.carry_init {
                         // Seed the carried colour from the pixel under the cursor.
@@ -570,6 +700,11 @@ impl Stroke {
 
 /// Render a small brush preview stroke into a tiny RGBA buffer (used by the library/palette icons).
 pub fn preview_stroke(w: usize, h: usize, params: &BrushParams, rgb: [u8; 3]) -> Vec<u8> {
+    preview_brush(w, h, params, rgb, None)
+}
+
+/// Like [`preview_stroke`], optionally rendering with an image stamp.
+pub fn preview_brush(w: usize, h: usize, params: &BrushParams, rgb: [u8; 3], stamp: Option<&StampTex>) -> Vec<u8> {
     let mut layer = Layer::new("preview", w, h);
     let mut pr = params.clone();
     let max_dim = 18.0f32;
@@ -588,6 +723,7 @@ pub fn preview_stroke(w: usize, h: usize, params: &BrushParams, rgb: [u8; 3]) ->
         }
         let mut s = Stroke::new(&pr, rgb, 0.9, 7, false);
         s.params.size = 8.0;
+        s.stamp = stamp.map(|st| std::sync::Arc::new(st.clone()));
         let ctx = DabCtx { w, h, selection: None, symmetry: false };
         let y = h as f32 * 0.5;
         s.begin(&mut layer, &ctx, w as f32 * 0.18, y);
@@ -616,6 +752,7 @@ pub fn preview_stroke(w: usize, h: usize, params: &BrushParams, rgb: [u8; 3]) ->
         }
         let mut s = Stroke::new(&pr, rgb, 1.0, 7, false);
         s.params.size = 12.0;
+        s.stamp = stamp.map(|st| std::sync::Arc::new(st.clone()));
         let ctx = DabCtx { w, h, selection: None, symmetry: false };
         let y = h as f32 * 0.5;
         s.begin(&mut layer, &ctx, w as f32 * 0.2, y);
@@ -631,6 +768,7 @@ pub fn preview_stroke(w: usize, h: usize, params: &BrushParams, rgb: [u8; 3]) ->
     }
 
     let mut s = Stroke::new(&pr, rgb, 1.0, 7, false);
+    s.stamp = stamp.map(|st| std::sync::Arc::new(st.clone()));
     let ctx = DabCtx { w, h, selection: None, symmetry: false };
     let y = h as f32 * 0.5;
     s.begin(&mut layer, &ctx, w as f32 * 0.14, y);

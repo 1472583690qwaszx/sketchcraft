@@ -7,6 +7,8 @@ mod doc;
 mod fonts;
 mod history;
 mod io;
+mod skbrushes;
+mod store;
 mod tools;
 mod ui;
 mod windows;

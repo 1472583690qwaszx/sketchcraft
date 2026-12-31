@@ -2,7 +2,7 @@
 //! plus shared icon drawing helpers.
 
 use crate::app::{hsv_to_rgb, rgb_to_hsv, DialogKind, SketchApp};
-use crate::brush::{default_presets, preview_stroke, BrushPreset};
+use crate::brush::{default_presets, preview_brush, BrushPreset};
 use crate::doc::{BlendMode, Layer};
 use crate::tools::Tool;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -214,6 +214,29 @@ impl SketchApp {
                     self.dialog = Some(self.make_dialog_now(DialogKind::OpenImage));
                     ui.close();
                 }
+                if ui.button("Import Brush Pack (.skbrushes)…").clicked() {
+                    self.dialog = Some(self.make_dialog_now(DialogKind::OpenBrushes));
+                    ui.close();
+                }
+                let recent = self.recent_files.clone();
+                ui.menu_button("Open Recent", |ui| {
+                    if recent.is_empty() {
+                        ui.label(egui::RichText::new("No recent files").size(11.0).color(MUTED));
+                    } else {
+                        let mut picked: Option<std::path::PathBuf> = None;
+                        for p in &recent {
+                            let label = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                            let full = p.display().to_string();
+                            if ui.button(label).on_hover_text(full).clicked() {
+                                picked = Some(p.clone());
+                                ui.close();
+                            }
+                        }
+                        if let Some(p) = picked {
+                            self.open_recent_path(ctx, &p);
+                        }
+                    }
+                });
                 ui.separator();
                 if ui.button("Save Project    Ctrl+S").clicked() {
                     if let Some(p) = self.doc.file.clone() {
@@ -257,10 +280,20 @@ impl SketchApp {
                     self.fill_selection_with_fg(ctx);
                     ui.close();
                 }
+                if ui.button("Select All        Ctrl+A").clicked() {
+                    self.select_all(ctx);
+                    ui.close();
+                }
+                if ui.button("Invert Selection   Ctrl+Shift+I").clicked() {
+                    self.invert_selection(ctx);
+                    ui.close();
+                }
                 if ui.add_enabled(has_sel, egui::Button::new("Deselect        Ctrl+D")).clicked() {
                     self.selection = None;
                     ui.close();
                 }
+                ui.add_space(2.0);
+                ui.label(egui::RichText::new("Shift-drag selection: add · Alt-drag: subtract").size(10.0).color(MUTED));
                 ui.separator();
                 if ui.button("Preferences…").clicked() {
                     self.show_prefs = true;
@@ -484,9 +517,10 @@ impl SketchApp {
             return;
         }
         let params = &self.presets[idx].params;
+        let stamp = self.presets[idx].stamp.as_deref();
         let w = 72;
         let h = 58;
-        let px = preview_stroke(w, h, params, [45, 49, 58]);
+        let px = preview_brush(w, h, params, [45, 49, 58], stamp);
         let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &px);
         let tex = ctx.load_texture(format!("preview_{idx}_{}", ctx.input(|i| i.time)), img, egui::TextureOptions::LINEAR);
         self.preview_tex.insert(idx, tex);

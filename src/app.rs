@@ -6,7 +6,8 @@ use crate::doc::{BlendMode, Document, Layer};
 use crate::fonts;
 use crate::history::History;
 use crate::io;
-use crate::tools::{self, Selection, Tool};
+use crate::store;
+use crate::tools::{self, SelectOp, Selection, Tool};
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -24,6 +25,7 @@ pub enum DialogKind {
     OpenImage,
     SaveProject,
     ExportPng,
+    OpenBrushes,
 }
 
 pub struct DialogState {
@@ -89,6 +91,10 @@ pub struct SketchApp {
     pub drag_before: Option<Vec<u8>>,
     pub lasso_pts: Vec<(f32, f32)>,
     pub selection: Option<Selection>,
+    /// How the next selection drag combines with the existing one (Shift = add, Alt = subtract).
+    pub sel_op: SelectOp,
+    /// Smoothed brush cursor position for the stabilizer.
+    pub stroke_smooth: Option<(f32, f32)>,
     pub crop_rect: Option<(f32, f32, f32, f32)>,
     pub panning: bool,
     pub space_down: bool,
@@ -114,6 +120,11 @@ pub struct SketchApp {
     pub palette_tex: Option<egui::TextureHandle>,
     pub thumbs: HashMap<usize, (u64, egui::TextureHandle)>,
     pub show_brush_cursor: bool,
+    pub autosave_enabled: bool,
+    pub last_autosave: f64,
+    /// Autosave snapshot found at startup, awaiting Restore/Discard.
+    pub recover_prompt: Option<PathBuf>,
+    pub recent_files: Vec<PathBuf>,
 
     pub screenshot_path: Option<PathBuf>,
     pub frame_count: u32,
@@ -123,6 +134,7 @@ pub struct SketchApp {
 
 impl SketchApp {
     pub fn new(cc: &eframe::CreationContext<'_>, screenshot: Option<PathBuf>) -> Self {
+        let headless = screenshot.is_some();
         let mut app = Self {
             doc: Document::new("Untitled", 1280, 800),
             history: History::default(),
@@ -164,6 +176,8 @@ impl SketchApp {
             drag_before: None,
             lasso_pts: Vec::new(),
             selection: None,
+            sel_op: SelectOp::Replace,
+            stroke_smooth: None,
             crop_rect: None,
             panning: false,
             space_down: false,
@@ -187,6 +201,10 @@ impl SketchApp {
             palette_tex: None,
             thumbs: HashMap::new(),
             show_brush_cursor: true,
+            autosave_enabled: true,
+            last_autosave: 0.0,
+            recover_prompt: None,
+            recent_files: Vec::new(),
             screenshot_path: screenshot,
             frame_count: 0,
             shot_requested: false,
@@ -197,6 +215,11 @@ impl SketchApp {
         app.set_fg(app.fg);
         app.resize_buffers();
         app.configure_style(&cc.egui_ctx);
+        app.recent_files = store::load_recent();
+        // Headless screenshot runs must stay deterministic: never offer recovery there.
+        if !headless {
+            app.recover_prompt = store::autosave_exists();
+        }
         app
     }
 
@@ -356,6 +379,9 @@ impl SketchApp {
         self.selection = None;
         self.crop_rect = None;
         self.stroke = None;
+        self.stroke_smooth = None;
+        self.last_autosave = 0.0;
+        store::clear_autosave();
         self.resize_buffers();
         self.view_ready = false;
     }
@@ -370,6 +396,9 @@ impl SketchApp {
                 self.stroke = None;
                 self.resize_buffers();
                 self.view_ready = false;
+                store::clear_autosave();
+                self.last_autosave = 0.0;
+                self.recent_files = store::add_recent(path);
                 self.toast(ctx, format!("Opened {}", path.display()));
                 true
             }
@@ -386,6 +415,9 @@ impl SketchApp {
                 self.doc.file = Some(path.to_path_buf());
                 self.doc.name = io::file_stem(path);
                 self.doc.modified = false;
+                store::clear_autosave();
+                self.last_autosave = 0.0;
+                self.recent_files = store::add_recent(path);
                 self.toast(ctx, format!("Saved {}", path.display()));
                 true
             }
@@ -589,7 +621,7 @@ impl SketchApp {
 
         if primary_pressed && !want_ui {
             if let Some((x, y)) = doc_pos {
-                self.on_pointer_down(ctx, x, y, shift);
+                self.on_pointer_down(ctx, x, y, shift, modifiers.alt);
             }
         } else if primary_down {
             if let Some((x, y)) = doc_pos {
@@ -622,7 +654,14 @@ impl SketchApp {
         self.status_time = f64::MAX;
     }
 
-    fn on_pointer_down(&mut self, ctx: &egui::Context, x: f32, y: f32, _shift: bool) {
+    fn on_pointer_down(&mut self, ctx: &egui::Context, x: f32, y: f32, shift: bool, alt: bool) {
+        self.sel_op = if shift {
+            SelectOp::Add
+        } else if alt {
+            SelectOp::Subtract
+        } else {
+            SelectOp::Replace
+        };
         self.drag_start = Some((x, y));
         self.drag_current = Some((x, y));
         self.stroke_origin = (x, y);
@@ -634,6 +673,11 @@ impl SketchApp {
                 };
                 let params = self.active_params();
                 let mut stroke = Stroke::new(&params, self.fg, params.opacity, (ctx.input(|i| i.time) * 1000.0) as u64 + 17, self.sym);
+                if self.tool == Tool::Brush {
+                    if let Some(st) = self.presets.get(self.brush_idx).and_then(|p| p.stamp.clone()) {
+                        stroke.set_stamp(Some(st));
+                    }
+                }
                 let a = self.doc.active;
                 let w = self.doc.width;
                 let h = self.doc.height;
@@ -641,6 +685,7 @@ impl SketchApp {
                 let ctxd = crate::brush::DabCtx { w, h, selection: mask_owned.as_deref(), symmetry: self.sym };
                 let x = x.clamp(0.0, w as f32 - 0.001);
                 let y = y.clamp(0.0, h as f32 - 0.001);
+                self.stroke_smooth = Some((x, y));
                 {
                     let layer = &mut self.doc.layers[a];
                     stroke.begin(layer, &ctxd, x, y);
@@ -685,7 +730,7 @@ impl SketchApp {
                     let layer = &mut self.doc.layers[a];
                     tools::flood_fill(layer, w, h, ix, iy, color, tol, mask_owned.as_deref())
                 };
-                self.history.record_layer_change(a, &before, &self.doc);
+                self.history.record_layer_change(a, &before, &mut self.doc);
                 if let Some(b) = bbox {
                     self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
                 }
@@ -723,12 +768,19 @@ impl SketchApp {
                 let iy = y.floor().clamp(0.0, (h - 1) as f32) as usize;
                 let tol = self.tolerance;
                 let src = self.cache.clone();
-                match tools::magic_wand_mask(&src, w, h, ix, iy, tol, true) {
-                    Some(s) => {
-                        self.selection = Some(s);
-                        self.toast(ctx, "Magic Wand selection — Ctrl+D to deselect");
+                let op = self.sel_op;
+                let new = tools::magic_wand_mask(&src, w, h, ix, iy, tol, true);
+                if op == SelectOp::Subtract && self.selection.is_none() {
+                    self.toast(ctx, "Nothing to subtract from — make a selection first");
+                } else {
+                    self.selection = tools::combine_selection(self.selection.take(), new, op, w, h);
+                    match (op, self.selection.is_some()) {
+                        (SelectOp::Add, true) => self.toast(ctx, "Added to selection"),
+                        (SelectOp::Subtract, true) => self.toast(ctx, "Subtracted from selection"),
+                        (SelectOp::Subtract, false) => self.toast(ctx, "Selection cleared"),
+                        (_, true) => self.toast(ctx, "Magic Wand selection — Ctrl+D to deselect"),
+                        (_, false) => self.toast(ctx, "No matching area"),
                     }
-                    None => self.selection = None,
                 }
                 self.drag_tool = None;
             }
@@ -776,7 +828,19 @@ impl SketchApp {
                     }
                 }
             } else if let Some(s) = &mut self.stroke {
-                s.to(layer, &ctxd, x, y);
+                let stab = s.params.stabilizer;
+                let (tx, ty) = if stab > 0.01 {
+                    // Exponential smoothing: heavier stabilizer = smoother, laggier line.
+                    let k = (1.0 - stab * 0.92).clamp(0.03, 1.0);
+                    let (ox, oy) = self.stroke_smooth.unwrap_or((x, y));
+                    let nx = ox + (x - ox) * k;
+                    let ny = oy + (y - oy) * k;
+                    self.stroke_smooth = Some((nx, ny));
+                    (nx, ny)
+                } else {
+                    (x, y)
+                };
+                s.to(layer, &ctxd, tx, ty);
                 if let Some(b) = s.bbox {
                     self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
                 }
@@ -795,9 +859,26 @@ impl SketchApp {
 
     fn on_pointer_up(&mut self, ctx: &egui::Context, x: f32, y: f32, alt: bool) {
         self.drag_current = Some((x, y));
-        if let Some(stroke) = self.stroke.take() {
+        if let Some(mut stroke) = self.stroke.take() {
+            let a = self.stroke_layer;
+            // Stabilized strokes lag behind the cursor: finish the line at the release point.
+            if stroke.active && stroke.params.stabilizer > 0.01 && a < self.doc.layers.len() {
+                let w = self.doc.width;
+                let h = self.doc.height;
+                let bbox = {
+                    let mask_owned = self.selection.as_ref().map(|s| s.mask.clone());
+                    let ctxd = crate::brush::DabCtx { w, h, selection: mask_owned.as_deref(), symmetry: self.sym };
+                    let layer = &mut self.doc.layers[a];
+                    stroke.to(layer, &ctxd, x, y);
+                    stroke.bbox
+                };
+                if let Some(b) = bbox {
+                    self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
+                }
+            }
+            self.stroke_smooth = None;
             if let Some(before) = self.stroke_before.take() {
-                self.history.record_layer_change(self.stroke_layer, &before, &self.doc);
+                self.history.record_layer_change(self.stroke_layer, &before, &mut self.doc);
                 if let Some(b) = stroke.bbox {
                     self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
                 }
@@ -834,7 +915,7 @@ impl SketchApp {
                         _ => tools::raster_ellipse(layer, w, h, start.0, start.1, x, y, thickness, color, mask_owned.as_deref()),
                     }
                 };
-                self.history.record_layer_change(a, &before, &self.doc);
+                self.history.record_layer_change(a, &before, &mut self.doc);
                 if let Some(b) = bbox {
                     self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
                 }
@@ -855,23 +936,34 @@ impl SketchApp {
                     let layer = &mut self.doc.layers[a];
                     tools::apply_gradient(layer, w, h, start, (x, y), ca, cb, mask_owned.as_deref())
                 };
-                self.history.record_layer_change(a, &before, &self.doc);
+                self.history.record_layer_change(a, &before, &mut self.doc);
                 if let Some(b) = bbox {
                     self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
                 }
             }
-            Tool::SelectRect => {
-                self.selection = tools::rect_selection(w, h, start.0, start.1, x, y);
-                if self.selection.is_none() {
-                    self.toast(ctx, "Selection cleared");
+            Tool::SelectRect | Tool::SelectEllipse | Tool::Lasso => {
+                let new = match drag_tool {
+                    Tool::SelectRect => tools::rect_selection(w, h, start.0, start.1, x, y),
+                    Tool::SelectEllipse => tools::ellipse_selection(w, h, start.0, start.1, x, y),
+                    _ => {
+                        let sel = tools::polygon_selection(w, h, &self.lasso_pts);
+                        self.lasso_pts.clear();
+                        sel
+                    }
+                };
+                let op = self.sel_op;
+                if op == SelectOp::Subtract && self.selection.is_none() {
+                    self.toast(ctx, "Nothing to subtract from — make a selection first");
+                } else {
+                    self.selection = tools::combine_selection(self.selection.take(), new, op, w, h);
+                    match (op, self.selection.is_some()) {
+                        (SelectOp::Replace, false) => self.toast(ctx, "Selection cleared"),
+                        (SelectOp::Add, true) => self.toast(ctx, "Added to selection"),
+                        (SelectOp::Subtract, true) => self.toast(ctx, "Subtracted from selection"),
+                        (SelectOp::Subtract, false) => self.toast(ctx, "Selection cleared"),
+                        _ => {}
+                    }
                 }
-            }
-            Tool::SelectEllipse => {
-                self.selection = tools::ellipse_selection(w, h, start.0, start.1, x, y);
-            }
-            Tool::Lasso => {
-                self.selection = tools::polygon_selection(w, h, &self.lasso_pts);
-                self.lasso_pts.clear();
             }
             Tool::Crop => {
                 let ax = start.0.min(x);
@@ -897,7 +989,7 @@ impl SketchApp {
                             tools::shift_mask(&mut sel.mask, w, h, dx, dy);
                             sel.recompute_bounds(w, h);
                         }
-                        self.history.record_layer_change(a, &before, &self.doc);
+                        self.history.record_layer_change(a, &before, &mut self.doc);
                         self.mark_full_dirty();
                     }
                 }
@@ -967,6 +1059,7 @@ impl SketchApp {
             DialogKind::OpenImage => "image.png".to_string(),
             DialogKind::SaveProject => format!("{}.skcraft", self.doc.name),
             DialogKind::ExportPng => format!("{}.png", self.doc.name),
+            DialogKind::OpenBrushes => "brushes.skbrushes".to_string(),
         };
         let dir = self
             .dialog
@@ -1025,6 +1118,12 @@ impl SketchApp {
             }
             if ctx.input(|i| i.key_pressed(egui::Key::D)) {
                 self.selection = None;
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::A)) {
+                self.select_all(ctx);
+            }
+            if shift && ctx.input(|i| i.key_pressed(egui::Key::I)) {
+                self.invert_selection(ctx);
             }
             if ctx.input(|i| i.key_pressed(egui::Key::C)) {
                 // Copy is not implemented; Ctrl+C unused
@@ -1123,7 +1222,7 @@ impl SketchApp {
             let layer = &mut self.doc.layers[a];
             tools::clear_mask(layer, w, h, mask.as_deref())
         };
-        self.history.record_layer_change(a, &before, &self.doc);
+        self.history.record_layer_change(a, &before, &mut self.doc);
         if let Some(b) = bbox {
             self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
         }
@@ -1147,10 +1246,159 @@ impl SketchApp {
             let layer = &mut self.doc.layers[a];
             tools::fill_selection(layer, w, h, &mask, color)
         };
-        self.history.record_layer_change(a, &before, &self.doc);
+        self.history.record_layer_change(a, &before, &mut self.doc);
         if let Some(b) = bbox {
             self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
         }
+    }
+
+    pub fn select_all(&mut self, ctx: &egui::Context) {
+        self.selection = Some(tools::Selection::select_all(self.doc.width, self.doc.height));
+        self.toast(ctx, "Selected the whole canvas");
+    }
+
+    pub fn invert_selection(&mut self, ctx: &egui::Context) {
+        let w = self.doc.width;
+        let h = self.doc.height;
+        if self.selection.is_none() {
+            self.selection = Some(tools::Selection::select_all(w, h));
+            self.toast(ctx, "No selection — selected the whole canvas");
+            return;
+        }
+        let active = if let Some(sel) = &mut self.selection {
+            sel.invert(w, h);
+            sel.is_active()
+        } else {
+            false
+        };
+        if active {
+            self.toast(ctx, "Selection inverted");
+        } else {
+            self.selection = None;
+            self.toast(ctx, "Selection cleared");
+        }
+    }
+
+    /// Import a `.skbrushes` pack: every brush is appended to the library in the "Imported" group.
+    pub fn import_brushes_path(&mut self, ctx: &egui::Context, path: &std::path::Path) -> bool {
+        match crate::skbrushes::import_file(path) {
+            Ok(list) => {
+                let mut added = 0usize;
+                let mut stamped = 0usize;
+                for b in list {
+                    if self.presets.len() >= 256 {
+                        break;
+                    }
+                    let base = b.name.clone();
+                    let mut name = base.clone();
+                    let mut k = 2;
+                    while self.presets.iter().any(|p| p.name == name) {
+                        name = format!("{} ({})", base, k);
+                        k += 1;
+                    }
+                    if b.stamp.is_some() {
+                        stamped += 1;
+                    }
+                    let mut preset = crate::brush::BrushPreset::new(&name, crate::brush::IMPORTED_GROUP, b.params);
+                    preset.builtin = false;
+                    preset.stamp = b.stamp;
+                    self.presets.push(preset);
+                    added += 1;
+                }
+                if let Some(gi) = crate::brush::preset_groups().iter().position(|g| *g == crate::brush::IMPORTED_GROUP) {
+                    self.lib_group = gi;
+                }
+                let fname = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                self.toast(ctx, format!("Imported {added} brushes ({stamped} stamped) from {fname}"));
+                added > 0
+            }
+            Err(e) => {
+                self.toast(ctx, format!("Brush import failed: {e}"));
+                false
+            }
+        }
+    }
+
+    /// Open a file from the recent list (project, or image import for PNG/JPEG).
+    pub fn open_recent_path(&mut self, ctx: &egui::Context, path: &std::path::Path) -> bool {
+        if !path.exists() {
+            self.recent_files = store::load_recent();
+            self.toast(ctx, format!("File no longer exists: {}", path.display()));
+            return false;
+        }
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if ext == "skcraft" {
+            return self.open_project_path(ctx, path);
+        }
+        match io::import_image(path) {
+            Ok(doc) => {
+                self.doc = doc;
+                self.history.clear();
+                self.selection = None;
+                self.crop_rect = None;
+                self.resize_buffers();
+                self.view_ready = false;
+                self.recent_files = store::add_recent(path);
+                self.toast(ctx, format!("Imported {}", path.display()));
+                true
+            }
+            Err(e) => {
+                self.toast(ctx, e);
+                false
+            }
+        }
+    }
+
+    /// Restore the autosave snapshot found at startup.
+    pub fn restore_autosave(&mut self, ctx: &egui::Context, path: &std::path::Path) {
+        match io::load_project(path) {
+            Ok(mut doc) => {
+                doc.file = None;
+                doc.modified = true;
+                doc.name = "Recovered".to_string();
+                self.doc = doc;
+                self.history.clear();
+                self.selection = None;
+                self.crop_rect = None;
+                self.stroke = None;
+                self.resize_buffers();
+                self.view_ready = false;
+                self.recover_prompt = None;
+                self.last_autosave = ctx.input(|i| i.time);
+                self.toast(ctx, "Recovered unsaved work — save it to a project file");
+            }
+            Err(e) => {
+                self.recover_prompt = None;
+                store::clear_autosave();
+                self.toast(ctx, format!("Could not recover autosave: {e}"));
+            }
+        }
+    }
+
+    /// Periodically write an autosave snapshot while the document has unsaved changes.
+    fn tick_autosave(&mut self, ctx: &egui::Context) {
+        if !self.autosave_enabled || self.screenshot_path.is_some() || self.recover_prompt.is_some() {
+            return;
+        }
+        if !self.doc.modified {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        if now - self.last_autosave < 15.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs(3));
+            return;
+        }
+        if let Some(path) = store::autosave_path() {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if io::save_project(&self.doc, &path).is_ok() {
+                self.last_autosave = now;
+                self.status = "Autosaved".to_string();
+                self.status_time = now + 1.5;
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(5));
     }
 
     pub fn place_text(&mut self, ctx: &egui::Context, draft: &TextDraft) {
@@ -1167,7 +1415,7 @@ impl SketchApp {
             let layer = &mut self.doc.layers[a];
             fonts::rasterize_text(layer, w, h, &draft.text, draft.x, draft.y, draft.size, color, draft.bold, mask.as_deref())
         };
-        self.history.record_layer_change(a, &before, &self.doc);
+        self.history.record_layer_change(a, &before, &mut self.doc);
         if let Some(b) = bbox {
             self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
         }
@@ -1224,6 +1472,7 @@ impl eframe::App for SketchApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.sync_texture(ctx);
         self.handle_shortcuts(ctx);
+        self.tick_autosave(ctx);
 
         egui::TopBottomPanel::top("menubar")
             .frame(egui::Frame::NONE.fill(Color32::from_rgb(0xFA, 0xFA, 0xFB)).inner_margin(egui::Margin::symmetric(8, 3)))
