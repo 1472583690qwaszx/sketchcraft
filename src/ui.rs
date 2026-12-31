@@ -3,9 +3,9 @@
 
 use crate::app::{hsv_to_rgb, rgb_to_hsv, DialogKind, SketchApp};
 use crate::brush::{default_presets, preview_brush, BrushPreset};
-use crate::doc::{BlendMode, Layer};
+use crate::doc::BlendMode;
 use crate::tools::Tool;
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 pub const TEXT: Color32 = Color32::from_rgb(0x2B, 0x2D, 0x30);
 pub const MUTED: Color32 = Color32::from_rgb(0x6F, 0x74, 0x7A);
@@ -36,12 +36,24 @@ pub fn icon_button(
     tooltip: &str,
     draw: impl FnOnce(&egui::Painter, Rect, Color32),
 ) -> egui::Response {
+    icon_button_enabled(ui, size, selected, true, tooltip, draw)
+}
+
+/// Same as `icon_button` but supports a disabled (greyed-out) state.
+pub fn icon_button_enabled(
+    ui: &mut Ui,
+    size: f32,
+    selected: bool,
+    enabled: bool,
+    tooltip: &str,
+    draw: impl FnOnce(&egui::Painter, Rect, Color32),
+) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter().clone();
         let bg = if selected {
             Color32::from_rgb(0xCC, 0xE1, 0xF6)
-        } else if resp.hovered() {
+        } else if resp.hovered() && enabled {
             Color32::from_rgb(0xE1, 0xE5, 0xEA)
         } else {
             Color32::TRANSPARENT
@@ -51,10 +63,99 @@ pub fn icon_button(
         if selected {
             painter.rect_stroke(rect, cr, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
         }
-        let color = if selected { Color32::from_rgb(0x1F, 0x55, 0x8F) } else { Color32::from_rgb(0x3A, 0x3E, 0x44) };
+        let color = if !enabled {
+            Color32::from_rgb(0xB8, 0xBC, 0xC1)
+        } else if selected {
+            Color32::from_rgb(0x1F, 0x55, 0x8F)
+        } else {
+            Color32::from_rgb(0x3A, 0x3E, 0x44)
+        };
         draw(&painter, rect.shrink(size * 0.2), color);
     }
-    resp.on_hover_text(tooltip)
+    if enabled {
+        resp.on_hover_text(tooltip)
+    } else {
+        resp.on_hover_text(format!("{} (unavailable)", tooltip))
+    }
+}
+
+fn draw_history_icon(p: &egui::Painter, rect: Rect, redo: bool, color: Color32) {
+    let pnt = |x: f32, y: f32| Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
+    let s = (rect.width() * 0.12).max(1.7);
+    let cx = 0.5;
+    let cy = 0.62;
+    let r = 0.36;
+    // arc over the top from the arrow side to the tail side
+    let (a0, a1) = if redo { (std::f32::consts::PI, std::f32::consts::TAU + 0.45) } else { (std::f32::consts::PI - 0.45, std::f32::consts::TAU) };
+    let steps = 16;
+    let pts: Vec<Pos2> = (0..=steps)
+        .map(|i| {
+            let a = a0 + (a1 - a0) * (i as f32 / steps as f32);
+            pnt(cx - a.cos() * r, cy + a.sin() * r)
+        })
+        .collect();
+    p.add(egui::Shape::line(pts.clone(), Stroke::new(s, color)));
+    let head = *pts.last().unwrap();
+    let prev = pts[pts.len() - 3];
+    let dir = (head - prev).normalized();
+    let n = Vec2::new(-dir.y, dir.x);
+    let h = rect.width() * 0.25;
+    p.add(egui::Shape::convex_polygon(
+        vec![head + dir * h * 0.95, head + n * h * 0.78 - dir * h * 0.15, head - n * h * 0.78 - dir * h * 0.15],
+        color,
+        Stroke::NONE,
+    ));
+}
+
+fn draw_zoom_icon(p: &egui::Painter, rect: Rect, color: Color32) {
+    let pnt = |x: f32, y: f32| Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
+    let s = (rect.width() * 0.085).max(1.4);
+    let c = pnt(0.44, 0.44);
+    p.circle_stroke(c, rect.width() * 0.27, Stroke::new(s, color));
+    p.line_segment([pnt(0.64, 0.64), pnt(0.88, 0.88)], Stroke::new(s * 1.15, color));
+}
+
+fn draw_deselect_icon(p: &egui::Painter, rect: Rect, color: Color32) {
+    let pnt = |x: f32, y: f32| Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
+    let s = (rect.width() * 0.075).max(1.3);
+    let r = Rect::from_min_max(pnt(0.12, 0.12), pnt(0.72, 0.72));
+    p.add(egui::Shape::dashed_line(
+        &[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()],
+        Stroke::new(s, color),
+        3.0,
+        2.5,
+    ));
+    let c = pnt(0.74, 0.74);
+    let rr = rect.width() * 0.17;
+    p.circle_stroke(c, rr, Stroke::new(s, color));
+    p.line_segment([c + Vec2::new(-rr * 0.55, -rr * 0.55), c + Vec2::new(rr * 0.55, rr * 0.55)], Stroke::new(s, color));
+    p.line_segment([c + Vec2::new(rr * 0.55, -rr * 0.55), c + Vec2::new(-rr * 0.55, rr * 0.55)], Stroke::new(s, color));
+}
+
+fn draw_sliders_icon(p: &egui::Painter, rect: Rect, color: Color32) {
+    let pnt = |x: f32, y: f32| Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
+    let s = (rect.width() * 0.075).max(1.3);
+    for (y, kx) in [(0.28f32, 0.36f32), (0.5, 0.64), (0.72, 0.42)] {
+        p.line_segment([pnt(0.12, y), pnt(0.88, y)], Stroke::new(s, color));
+        p.circle_filled(pnt(kx, y), rect.width() * 0.085, color);
+    }
+}
+
+fn draw_grid_icon(p: &egui::Painter, rect: Rect, color: Color32) {
+    let pnt = |x: f32, y: f32| Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
+    let s = (rect.width() * 0.07).max(1.2);
+    for row in 0..2 {
+        for col in 0..2 {
+            let x0 = 0.16 + col as f32 * 0.38;
+            let y0 = 0.16 + row as f32 * 0.38;
+            let cell = Rect::from_min_max(pnt(x0, y0), pnt(x0 + 0.28, y0 + 0.28));
+            if row == 0 && col == 0 {
+                p.rect_filled(cell, 1, color);
+            } else {
+                p.rect_stroke(cell, 1, Stroke::new(s, color), StrokeKind::Inside);
+            }
+        }
+    }
 }
 
 /// Vector icon for each tool.
@@ -254,16 +355,8 @@ impl SketchApp {
                     self.dialog = Some(self.make_dialog_now(DialogKind::OpenProject));
                     ui.close();
                 }
-                if ui.button("Import Image…").clicked() {
-                    self.dialog = Some(self.make_dialog_now(DialogKind::OpenImage));
-                    ui.close();
-                }
-                if ui.button("Import Brush Pack (.skbrushes)…").clicked() {
-                    self.dialog = Some(self.make_dialog_now(DialogKind::OpenBrushes));
-                    ui.close();
-                }
                 let recent = self.recent_files.clone();
-                ui.menu_button("Open Recent", |ui| {
+                ui.menu_button("Open Recent ▸", |ui| {
                     if recent.is_empty() {
                         ui.label(egui::RichText::new("No recent files").size(11.0).color(MUTED));
                     } else {
@@ -281,6 +374,14 @@ impl SketchApp {
                         }
                     }
                 });
+                if ui.button("Import Image…").clicked() {
+                    self.dialog = Some(self.make_dialog_now(DialogKind::OpenImage));
+                    ui.close();
+                }
+                if ui.button("Import Brush Pack (.skbrushes)…").clicked() {
+                    self.dialog = Some(self.make_dialog_now(DialogKind::OpenBrushes));
+                    ui.close();
+                }
                 ui.separator();
                 if ui.button("Save Project    Ctrl+S").clicked() {
                     if let Some(p) = self.doc.file.clone() {
@@ -294,14 +395,16 @@ impl SketchApp {
                     self.dialog = Some(self.make_dialog_now(DialogKind::SaveProject));
                     ui.close();
                 }
-                if ui.button("Export PNG…     Ctrl+Shift+S").clicked() {
-                    self.dialog = Some(self.make_dialog_now(DialogKind::ExportPng));
-                    ui.close();
-                }
-                if ui.button("Export TIFF…").clicked() {
-                    self.dialog = Some(self.make_dialog_now(DialogKind::ExportTiff));
-                    ui.close();
-                }
+                ui.menu_button("Export ▸", |ui| {
+                    if ui.button("PNG Image…     Ctrl+Shift+S").clicked() {
+                        self.dialog = Some(self.make_dialog_now(DialogKind::ExportPng));
+                        ui.close();
+                    }
+                    if ui.button("TIFF Image…").clicked() {
+                        self.dialog = Some(self.make_dialog_now(DialogKind::ExportTiff));
+                        ui.close();
+                    }
+                });
                 ui.separator();
                 if ui.button("Quit").clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -331,30 +434,53 @@ impl SketchApp {
                     self.paste_clipboard(ctx);
                     ui.close();
                 }
-                ui.separator();
-                let has_sel = self.selection.is_some();
-                if ui.add_enabled(has_sel, egui::Button::new("Delete Selected        Del")).clicked() {
-                    self.delete_selection(ctx);
-                    ui.close();
-                }
-                if ui.add_enabled(has_sel, egui::Button::new("Fill Selection with Foreground")).clicked() {
-                    self.fill_selection_with_fg(ctx);
-                    ui.close();
-                }
-                if ui.button("Select All        Ctrl+A").clicked() {
-                    self.select_all(ctx);
-                    ui.close();
-                }
-                if ui.button("Invert Selection   Ctrl+Shift+I").clicked() {
-                    self.invert_selection(ctx);
-                    ui.close();
-                }
-                if ui.add_enabled(has_sel, egui::Button::new("Deselect        Ctrl+D")).clicked() {
-                    self.selection = None;
-                    ui.close();
-                }
-                ui.add_space(2.0);
-                ui.label(egui::RichText::new("Shift-drag selection: add · Alt-drag: subtract").size(10.0).color(MUTED));
+                ui.menu_button("Selection ▸", |ui| {
+                    let has_sel = self.selection.is_some();
+                    if ui.button("Select All        Ctrl+A").clicked() {
+                        self.select_all(ctx);
+                        ui.close();
+                    }
+                    if ui.button("Invert Selection   Ctrl+Shift+I").clicked() {
+                        self.invert_selection(ctx);
+                        ui.close();
+                    }
+                    if ui.add_enabled(has_sel, egui::Button::new("Deselect        Ctrl+D")).clicked() {
+                        self.selection = None;
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.add_enabled(has_sel, egui::Button::new("Delete Selected        Del")).clicked() {
+                        self.delete_selection(ctx);
+                        ui.close();
+                    }
+                    if ui.add_enabled(has_sel, egui::Button::new("Fill Selection with Foreground")).clicked() {
+                        self.fill_selection_with_fg(ctx);
+                        ui.close();
+                    }
+                    ui.add_space(2.0);
+                    ui.label(egui::RichText::new("Shift-drag selection: add · Alt-drag: subtract").size(10.0).color(MUTED));
+                });
+                ui.menu_button("Transform ▸", |ui| {
+                    if ui.button("Flip Horizontal").clicked() {
+                        self.transform_selection(ctx, crate::app::TransformKind::FlipH);
+                        ui.close();
+                    }
+                    if ui.button("Flip Vertical").clicked() {
+                        self.transform_selection(ctx, crate::app::TransformKind::FlipV);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Rotate 90° Clockwise").clicked() {
+                        self.transform_selection(ctx, crate::app::TransformKind::Rotate90Cw);
+                        ui.close();
+                    }
+                    if ui.button("Rotate 90° Counter-clockwise").clicked() {
+                        self.transform_selection(ctx, crate::app::TransformKind::Rotate90Ccw);
+                        ui.close();
+                    }
+                    ui.add_space(2.0);
+                    ui.label(egui::RichText::new("Applies to the selection when one exists,\notherwise to the whole active layer.").size(10.0).color(MUTED));
+                });
                 ui.separator();
                 if ui.button("Preferences…").clicked() {
                     self.show_prefs = true;
@@ -385,34 +511,30 @@ impl SketchApp {
                     ui.close();
                 }
                 if ui.button("Merge Down").clicked() {
-                    let before = self.doc.clone();
-                    if self.doc.merge_down() {
-                        self.history.push_snapshot(before);
-                        self.mark_full_dirty();
-                        self.toast(ctx, "Merged down");
-                    } else {
-                        self.toast(ctx, "Nothing below to merge into");
-                    }
+                    let a = self.doc.active;
+                    self.apply_layer_action(ctx, a, crate::app::LayerAction::MergeDown);
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Flip Horizontal").clicked() {
-                    self.transform_selection(ctx, crate::app::TransformKind::FlipH);
-                    ui.close();
-                }
-                if ui.button("Flip Vertical").clicked() {
-                    self.transform_selection(ctx, crate::app::TransformKind::FlipV);
-                    ui.close();
-                }
-                if ui.button("Rotate 90° Clockwise").clicked() {
-                    self.transform_selection(ctx, crate::app::TransformKind::Rotate90Cw);
-                    ui.close();
-                }
-                if ui.button("Rotate 90° Counter-clockwise").clicked() {
-                    self.transform_selection(ctx, crate::app::TransformKind::Rotate90Ccw);
-                    ui.close();
-                }
-                ui.label(egui::RichText::new("Transforms apply to the selection when one exists,\notherwise to the whole active layer.").size(10.0).color(MUTED));
+                ui.menu_button("Rotate / Flip ▸", |ui| {
+                    if ui.button("Flip Horizontal").clicked() {
+                        self.transform_selection(ctx, crate::app::TransformKind::FlipH);
+                        ui.close();
+                    }
+                    if ui.button("Flip Vertical").clicked() {
+                        self.transform_selection(ctx, crate::app::TransformKind::FlipV);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Rotate 90° Clockwise").clicked() {
+                        self.transform_selection(ctx, crate::app::TransformKind::Rotate90Cw);
+                        ui.close();
+                    }
+                    if ui.button("Rotate 90° Counter-clockwise").clicked() {
+                        self.transform_selection(ctx, crate::app::TransformKind::Rotate90Ccw);
+                        ui.close();
+                    }
+                });
                 ui.separator();
                 if ui.button("New Canvas 1280 × 800").clicked() {
                     self.new_document(1280, 800);
@@ -420,26 +542,32 @@ impl SketchApp {
                 }
             });
             ui.menu_button("View", |ui| {
-                if ui.button("Fit to Window   Ctrl+0").clicked() {
-                    let r = self.last_canvas;
-                    self.fit_view(r);
-                    ui.close();
-                }
-                if ui.button("Actual Size      Ctrl+1").clicked() {
-                    self.zoom = 1.0;
-                    ui.close();
-                }
-                if ui.button("Zoom In").clicked() {
-                    self.zoom = (self.zoom * 1.25).clamp(0.05, 32.0);
-                    ui.close();
-                }
-                if ui.button("Zoom Out").clicked() {
-                    self.zoom = (self.zoom * 0.8).clamp(0.05, 32.0);
-                    ui.close();
-                }
+                ui.menu_button("Zoom ▸", |ui| {
+                    if ui.button("Fit to Window   Ctrl+0").clicked() {
+                        let r = self.last_canvas;
+                        self.fit_view(r);
+                        ui.close();
+                    }
+                    if ui.button("Actual Size      Ctrl+1").clicked() {
+                        self.zoom = 1.0;
+                        ui.close();
+                    }
+                    if ui.button("Zoom In").clicked() {
+                        self.zoom = (self.zoom * 1.25).clamp(0.05, 32.0);
+                        ui.close();
+                    }
+                    if ui.button("Zoom Out").clicked() {
+                        self.zoom = (self.zoom * 0.8).clamp(0.05, 32.0);
+                        ui.close();
+                    }
+                });
                 ui.separator();
                 ui.checkbox(&mut self.sym, "Vertical Symmetry");
                 ui.checkbox(&mut self.show_brush_cursor, "Show Brush Outline");
+                if ui.button("Hide Panels        Tab").clicked() {
+                    self.ui_hidden = true;
+                    ui.close();
+                }
             });
             ui.menu_button("Window", |ui| {
                 ui.checkbox(&mut self.show_toolbar, "Toolbar");
@@ -451,24 +579,34 @@ impl SketchApp {
                 ui.checkbox(&mut self.show_layers, "Layer Editor");
                 ui.checkbox(&mut self.show_color_editor, "Color Editor");
                 ui.checkbox(&mut self.show_custom_colors, "Custom Colors");
-                ui.checkbox(&mut self.show_prefs, "Preferences");
                 ui.separator();
-                if ui.button("Default Layout").clicked() {
-                    self.show_toolbar = true;
-                    self.show_lagoon = true;
-                    self.show_color_puck = true;
-                    self.show_brush_puck = true;
-                    self.show_brush_palette = true;
-                    self.show_layers = false;
-                    self.show_brush_library = false;
-                    self.show_color_editor = false;
-                    self.show_custom_colors = false;
-                    self.show_prefs = false;
-                    self.lagoon = None;
-                    let r = self.last_canvas;
-                    self.fit_view(r);
-                    ui.close();
-                }
+                ui.menu_button("Layout ▸", |ui| {
+                    if ui.button("Reset Panel Positions").clicked() {
+                        self.reset_layout_positions();
+                        self.toast(ctx, "Panel positions reset");
+                        ui.close();
+                    }
+                    if ui.button("Default Layout").clicked() {
+                        self.show_toolbar = true;
+                        self.show_lagoon = true;
+                        self.show_color_puck = true;
+                        self.show_brush_puck = true;
+                        self.show_brush_palette = true;
+                        self.show_layers = false;
+                        self.show_brush_library = false;
+                        self.show_color_editor = false;
+                        self.show_custom_colors = false;
+                        self.show_prefs = false;
+                        self.lagoon = None;
+                        self.reset_layout_positions();
+                        let r = self.last_canvas;
+                        self.fit_view(r);
+                        self.toast(ctx, "Default layout restored");
+                        ui.close();
+                    }
+                    ui.add_space(2.0);
+                    ui.label(egui::RichText::new("Drag the ⋮⋮ grips to move the toolbar, palette and pucks;\ndrag the Lagoon hollow to dock it in another corner;\ndrag window title bars to move panels.").size(10.0).color(MUTED));
+                });
             });
             ui.menu_button("Help", |ui| {
                 if ui.button("Quick Guide").clicked() {
@@ -485,24 +623,69 @@ impl SketchApp {
 
     // ---------------- toolbar ----------------
 
-    pub fn ui_toolbar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        // Floating icon bar in the same order as the original toolbar.
+    /// Floating toolbar drawn as a free-floating bar above the canvas. Drag its left grip (⋮⋮)
+    /// to place it anywhere; its position is remembered in `settings.json`.
+    pub fn ui_toolbar_floating(&mut self, ctx: &egui::Context) {
+        if !self.show_toolbar || self.ui_hidden {
+            self.toolbar_rect = Rect::NOTHING;
+            self.toolbar_grip_rect = Rect::NOTHING;
+            return;
+        }
+        let dragging = self.update_ui_drag(ctx, crate::app::PanelKind::Toolbar);
+        let canvas = self.last_canvas;
+        let default_pos = Pos2::new((canvas.center().x - 438.0).max(canvas.left() + 8.0), canvas.top() + 6.0);
+        let pos = self.toolbar_pos.unwrap_or(default_pos);
+        if !dragging {
+            let start = ctx.input(|i| {
+                if i.pointer.primary_pressed() {
+                    i.pointer.interact_pos().filter(|p| self.toolbar_grip_rect.contains(*p))
+                } else {
+                    None
+                }
+            });
+            if let Some(p) = start {
+                if !self.toolbar_grip_rect.is_negative() {
+                    self.drag_ui = Some(crate::app::UiDrag {
+                        panel: crate::app::PanelKind::Toolbar,
+                        start_pointer: p,
+                        start_pos: pos,
+                    });
+                }
+            }
+        }
         let icon_w = 31.0;
-        let sep_w = 9.0;
-        let bar_w = 20.0 * (icon_w + 2.0) + 6.0 * sep_w + 16.0;
-        let avail = ui.available_width();
-        let left = ((avail - bar_w) * 0.5).max(8.0);
-        ui.horizontal(|ui| {
-            ui.add_space(left);
-            egui::Frame::new()
-                .fill(Color32::from_rgb(0xF1, 0xF2, 0xF4))
-                .corner_radius(5.0)
-                .stroke(Stroke::new(1.0, Color32::from_rgb(0xC4, 0xC7, 0xCC)))
-                .inner_margin(egui::Margin::symmetric(5, 3))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
-                    ui.horizontal(|ui| {
-                        let sep = |ui: &mut Ui| {
+        let mut grip_rect = Rect::NOTHING;
+        let area = egui::Area::new(egui::Id::new("sc_toolbar"))
+            .order(egui::Order::Middle)
+            .fixed_pos(pos)
+            .constrain(true)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(0xF1, 0xF2, 0xF4))
+                    .corner_radius(5.0)
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(0xC4, 0xC7, 0xCC)))
+                    .inner_margin(egui::Margin::symmetric(4, 3))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
+                        ui.horizontal(|ui| {
+                            // drag grip (⋮⋮)
+                            let (gr, gresp) = ui.allocate_exact_size(Vec2::new(12.0, 26.0), Sense::drag());
+                            grip_rect = gr;
+                            let gp = ui.painter();
+                            let ghover = gresp.hovered() || dragging;
+                            let gcol = if ghover { ACCENT } else { Color32::from_rgb(0x8A, 0x8F, 0x96) };
+                            for row in 0..3 {
+                                for col in 0..2 {
+                                    gp.circle_filled(
+                                        Pos2::new(gr.center().x + (col as f32 - 0.5) * 4.2, gr.center().y + (row as f32 - 1.0) * 5.2),
+                                        1.2,
+                                        gcol,
+                                    );
+                                }
+                            }
+                            let _ = gresp.on_hover_text("Drag to move the toolbar");
+                            ui.add_space(1.0);
+                            let sep = |ui: &mut Ui| {
                             ui.add_space(2.0);
                             let (r, _) = ui.allocate_exact_size(Vec2::new(1.0, 24.0), Sense::hover());
                             ui.painter().line_segment(
@@ -512,67 +695,162 @@ impl SketchApp {
                             ui.add_space(2.0);
                         };
 
-                        let mut tool_btn = |ui: &mut Ui, app: &mut SketchApp, t: Tool| {
+                        let mut tool_btn = |ui: &mut Ui, app: &mut SketchApp, t: Tool, fly: Option<crate::app::FlyoutKind>| {
                             let selected = app.tool == t;
-                            let resp = icon_button(ui, icon_w, selected, &format!("{} ({})", t.label(), t.shortcut()), |p, r, c| {
+                            let tip = match fly {
+                                Some(_) => format!("{} ({}) · hold or right-click for more", t.label(), t.shortcut()),
+                                None => format!("{} ({})", t.label(), t.shortcut()),
+                            };
+                            let resp = icon_button(ui, icon_w, selected, &tip, |p, r, c| {
                                 draw_tool_icon(p, r, t, c);
                             });
-                            if resp.clicked() {
+                            if let Some(kind) = fly {
+                                // tiny corner triangle marks a flyout group
+                                let tri = vec![
+                                    resp.rect.right_bottom() + Vec2::new(-3.0, -6.0),
+                                    resp.rect.right_bottom() + Vec2::new(-3.0, -1.5),
+                                    resp.rect.right_bottom() + Vec2::new(-7.5, -1.5),
+                                ];
+                                ui.painter().add(egui::Shape::convex_polygon(tri, Color32::from_rgb(0x8A, 0x8F, 0x96), Stroke::NONE));
+                                if resp.secondary_clicked() {
+                                    let now = ui.input(|i| i.time);
+                                    app.flyout = Some(crate::app::FlyoutState {
+                                        pos: resp.rect.left_bottom() + Vec2::new(0.0, 4.0),
+                                        kind,
+                                        opened_at: now,
+                                    });
+                                }
+                                if resp.is_pointer_button_down_on() {
+                                    let now = ui.input(|i| i.time);
+                                    match app.tool_press {
+                                        Some((t0, k)) if k == kind && now - t0 >= 0.40 && app.flyout.is_none() => {
+                                            app.flyout = Some(crate::app::FlyoutState {
+                                                pos: resp.rect.left_bottom() + Vec2::new(0.0, 4.0),
+                                                kind,
+                                                opened_at: now,
+                                            });
+                                            app.tool_press = None;
+                                        }
+                                        Some(_) => {}
+                                        None => app.tool_press = Some((now, kind)),
+                                    }
+                                    if app.flyout.is_none() {
+                                        // make sure frames keep coming while the button is held (long-press timer)
+                                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+                                    }
+                                } else if matches!(app.tool_press, Some((_, k)) if k == kind) {
+                                    app.tool_press = None;
+                                }
+                            }
+                            if resp.clicked() && app.flyout.is_none() {
                                 app.set_tool(t);
                             }
                         };
 
-                        tool_btn(ui, self, Tool::Crop);
+                        // --- history, zoom ---
+                        let can_undo = self.history.can_undo();
+                        let can_redo = self.history.can_redo();
+                        if icon_button_enabled(ui, icon_w, false, can_undo, "Undo (Ctrl+Z)", |p, r, c| draw_history_icon(p, r, false, c)).clicked() {
+                            self.undo();
+                        }
+                        if icon_button_enabled(ui, icon_w, false, can_redo, "Redo (Ctrl+Shift+Z)", |p, r, c| draw_history_icon(p, r, true, c)).clicked() {
+                            self.redo();
+                        }
+                        let zoom_resp = icon_button(ui, icon_w, false, "Fit to Window (Ctrl+0) · hold or right-click for zoom options", |p, r, c| {
+                            draw_zoom_icon(p, r, c);
+                        });
+                        {
+                            let tri = vec![
+                                zoom_resp.rect.right_bottom() + Vec2::new(-3.0, -6.0),
+                                zoom_resp.rect.right_bottom() + Vec2::new(-3.0, -1.5),
+                                zoom_resp.rect.right_bottom() + Vec2::new(-7.5, -1.5),
+                            ];
+                            ui.painter().add(egui::Shape::convex_polygon(tri, Color32::from_rgb(0x8A, 0x8F, 0x96), Stroke::NONE));
+                            if zoom_resp.secondary_clicked() {
+                                let now = ui.input(|i| i.time);
+                                self.flyout = Some(crate::app::FlyoutState {
+                                    pos: zoom_resp.rect.left_bottom() + Vec2::new(0.0, 4.0),
+                                    kind: crate::app::FlyoutKind::Zoom,
+                                    opened_at: now,
+                                });
+                            }
+                            if zoom_resp.is_pointer_button_down_on() {
+                                let now = ui.input(|i| i.time);
+                                match self.tool_press {
+                                    Some((t0, k)) if k == crate::app::FlyoutKind::Zoom && now - t0 >= 0.40 && self.flyout.is_none() => {
+                                        self.flyout = Some(crate::app::FlyoutState {
+                                            pos: zoom_resp.rect.left_bottom() + Vec2::new(0.0, 4.0),
+                                            kind: crate::app::FlyoutKind::Zoom,
+                                            opened_at: now,
+                                        });
+                                        self.tool_press = None;
+                                    }
+                                    Some(_) => {}
+                                    None => self.tool_press = Some((now, crate::app::FlyoutKind::Zoom)),
+                                }
+                                if self.flyout.is_none() {
+                                    ctx.request_repaint_after(std::time::Duration::from_millis(40));
+                                }
+                            } else if matches!(self.tool_press, Some((_, crate::app::FlyoutKind::Zoom))) {
+                                self.tool_press = None;
+                            }
+                            if zoom_resp.clicked() && self.flyout.is_none() {
+                                self.apply_zoom_action(0);
+                            }
+                        }
                         sep(ui);
-                        tool_btn(ui, self, Tool::SelectRect);
-                        tool_btn(ui, self, Tool::SelectEllipse);
-                        tool_btn(ui, self, Tool::Lasso);
+                        // --- selection tools ---
+                        tool_btn(ui, self, Tool::SelectRect, Some(crate::app::FlyoutKind::Select));
+                        tool_btn(ui, self, Tool::Lasso, None);
+                        tool_btn(ui, self, Tool::SelectEllipse, None);
+                        let has_sel = self.selection.is_some();
+                        if icon_button_enabled(ui, icon_w, false, has_sel, "Deselect (Ctrl+D)", |p, r, c| draw_deselect_icon(p, r, c)).clicked() {
+                            self.selection = None;
+                            self.toast(ctx, "Deselected");
+                        }
                         sep(ui);
-                        tool_btn(ui, self, Tool::Move);
-                        tool_btn(ui, self, Tool::MagicWand);
-                        tool_btn(ui, self, Tool::Text);
+                        tool_btn(ui, self, Tool::Crop, None);
                         sep(ui);
-                        tool_btn(ui, self, Tool::Brush);
-                        tool_btn(ui, self, Tool::Eraser);
-                        tool_btn(ui, self, Tool::Bucket);
-                        tool_btn(ui, self, Tool::Gradient);
-                        tool_btn(ui, self, Tool::Pick);
+                        tool_btn(ui, self, Tool::Move, None);
+                        tool_btn(ui, self, Tool::MagicWand, None);
+                        tool_btn(ui, self, Tool::Text, None);
                         sep(ui);
+                        tool_btn(ui, self, Tool::Brush, None);
+                        tool_btn(ui, self, Tool::Eraser, None);
+                        tool_btn(ui, self, Tool::Smudge, None);
+                        tool_btn(ui, self, Tool::Bucket, None);
+                        tool_btn(ui, self, Tool::Gradient, None);
+                        tool_btn(ui, self, Tool::Pick, None);
+                        sep(ui);
+                        tool_btn(ui, self, Tool::Line, Some(crate::app::FlyoutKind::Shapes));
+                        tool_btn(ui, self, Tool::Rect, None);
+                        tool_btn(ui, self, Tool::Ellipse, None);
                         // Symmetry toggle
                         let sym = self.sym;
-                        let resp = icon_button(ui, icon_w, sym, "Vertical Symmetry", |p, r, c| {
+                        if icon_button(ui, icon_w, sym, "Vertical Symmetry · hold Shift while painting mirrors the stroke", |p, r, c| {
                             draw_symmetry_icon(p, r, c);
-                        });
-                        if resp.clicked() {
+                        })
+                        .clicked()
+                        {
                             self.sym = !sym;
+                            let on = self.sym;
+                            self.toast(ctx, if on { "Vertical symmetry on" } else { "Vertical symmetry off" });
                         }
-                        tool_btn(ui, self, Tool::Smudge);
                         sep(ui);
-                        tool_btn(ui, self, Tool::Line);
-                        tool_btn(ui, self, Tool::Rect);
-                        tool_btn(ui, self, Tool::Ellipse);
-                        sep(ui);
-                        // Layers toggle
+                        // Panels
                         let show_layers = self.show_layers;
-                        let resp = icon_button(ui, icon_w, show_layers, "Layer Editor", |p, r, c| {
-                            draw_layers_icon(p, r, c);
-                        });
-                        if resp.clicked() {
+                        if icon_button(ui, icon_w, show_layers, "Layer Editor", |p, r, c| draw_layers_icon(p, r, c)).clicked() {
                             self.show_layers = !show_layers;
                         }
-                        // Color Editor toggle
                         let show_ce = self.show_color_editor;
-                        let resp = icon_button(ui, icon_w, show_ce, "Color Editor", |p, r, c| {
-                            draw_color_wheel_icon(p, r, c);
-                        });
-                        if resp.clicked() {
+                        if icon_button(ui, icon_w, show_ce, "Color Editor", |p, r, c| draw_color_wheel_icon(p, r, c)).clicked() {
                             self.show_color_editor = !show_ce;
                         }
-                        // Lagoon radial menu
-                        let resp = icon_button(ui, icon_w, self.lagoon.is_some(), "Lagoon", |p, r, c| {
+                        if icon_button(ui, icon_w, self.lagoon.is_some(), "Lagoon radial menu (also right-click on the canvas)", |p, r, c| {
                             draw_lagoon_icon(p, r, c);
-                        });
-                        if resp.clicked() {
+                        })
+                        .clicked()
+                        {
                             if self.lagoon.is_some() {
                                 self.lagoon = None;
                             } else {
@@ -581,38 +859,158 @@ impl SketchApp {
                                 self.lagoon = Some(crate::app::LagoonState { center: c });
                             }
                         }
+                        });
                     });
-                });
-        });
-        let _ = ctx;
+            });
+        self.toolbar_rect = area.response.rect;
+        self.toolbar_grip_rect = grip_rect;
+        self.ui_toolbar_flyout(ctx);
+    }
+
+    fn ui_toolbar_flyout(&mut self, ctx: &egui::Context) {
+        let Some(fl) = self.flyout else { return };
+        let mut picked_tool: Option<Tool> = None;
+        let mut picked_zoom: Option<u8> = None;
+        let current_tool = self.tool;
+        let area = egui::Area::new(egui::Id::new("toolbar_flyout"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(fl.pos)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(0xF7, 0xF8, 0xFA))
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .corner_radius(4.0)
+                    .inner_margin(egui::Margin::same(4))
+                    .show(ui, |ui| {
+                        ui.set_min_width(168.0);
+                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+                        match fl.kind {
+                            crate::app::FlyoutKind::Zoom => {
+                                for (id, label) in [
+                                    (0u8, "Fit to Window        Ctrl+0"),
+                                    (1, "Actual Size             Ctrl+1"),
+                                    (2, "Zoom In"),
+                                    (3, "Zoom Out"),
+                                ] {
+                                    if ui.add(egui::Button::new(label).frame(false)).clicked() {
+                                        picked_zoom = Some(id);
+                                    }
+                                }
+                            }
+                            kind => {
+                                ui.label(egui::RichText::new(kind.label()).size(9.5).color(MUTED));
+                                for t in kind.tools() {
+                                    let sel = current_tool == *t;
+                                    let text = format!("{} {}", if sel { "✓" } else { " " }, t.label());
+                                    let rich = if sel { egui::RichText::new(text).color(ACCENT).strong() } else { egui::RichText::new(text).color(TEXT) };
+                                    if ui.add(egui::Button::new(rich).frame(false)).clicked() {
+                                        picked_tool = Some(*t);
+                                    }
+                                    ui.label(egui::RichText::new(format!("     {}", t.shortcut())).size(8.5).color(MUTED));
+                                }
+                            }
+                        }
+                    });
+            });
+        self.flyout_rect = area.response.rect;
+        if let Some(t) = picked_tool {
+            self.set_tool(t);
+            self.flyout = None;
+        }
+        if let Some(z) = picked_zoom {
+            self.apply_zoom_action(z);
+            self.flyout = None;
+        }
+        if self.flyout.is_some() {
+            let now = ctx.input(|i| i.time);
+            let pressed = ctx.input(|i| i.pointer.primary_pressed() || i.pointer.secondary_pressed());
+            let pos = ctx.input(|i| i.pointer.interact_pos());
+            if pressed && now - fl.opened_at > 0.25 && pos.map_or(true, |p| !self.flyout_rect.expand(5.0).contains(p)) {
+                self.flyout = None;
+            }
+        }
     }
 
     // ---------------- brush palette (left panel) ----------------
 
     pub fn ui_brush_palette(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         self.ensure_previews(ctx);
-        ui.set_width(82.0);
-        ui.horizontal(|ui| {
-            ui.add_space(1.0);
-            ui.label(egui::RichText::new("BRUSHES").size(8.0).color(MUTED).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(egui::Button::new(egui::RichText::new("⚙").size(12.0)).frame(false))
-                    .on_hover_text("Open the Brush Library")
-                    .clicked()
-                {
-                    self.show_brush_library = true;
+        ui.set_width(74.0);
+        ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
+
+        // ---- drag grip: drag this dotted strip to move the palette anywhere ----
+        {
+            let (grip, gresp) = ui.allocate_exact_size(Vec2::new(74.0, 10.0), Sense::drag());
+            self.palette_grip = grip;
+            let is_drag = matches!(self.drag_ui, Some(d) if d.panel == crate::app::PanelKind::Palette);
+            let gcol = if gresp.hovered() || is_drag { ACCENT } else { Color32::from_rgb(0x9A, 0x9F, 0xA7) };
+            let p = ui.painter();
+            for row in 0..2 {
+                for col in 0..3 {
+                    p.circle_filled(
+                        Pos2::new(grip.center().x + (col as f32 - 1.0) * 4.6, grip.center().y + (row as f32 - 0.5) * 4.2),
+                        1.15,
+                        gcol,
+                    );
                 }
-            });
+            }
+            let _ = gresp.on_hover_text("Drag to move the Brush Palette");
+        }
+        ui.add_space(1.0);
+
+        // ---- tab strip: Brush Properties (sliders) | Brush Presets (grid) ----
+        ui.horizontal(|ui| {
+            ui.add_space(2.0);
+            let tab_props = self.palette_tab == 1;
+            let tab_grid = self.palette_tab == 0;
+            if icon_button(ui, 33.0, tab_props, "Brush Properties (sliders)", |p, r, c| draw_sliders_icon(p, r, c)).clicked() {
+                self.palette_tab = 1;
+                self.palette_collapsed = false;
+            }
+            if icon_button(ui, 33.0, tab_grid, "Brush Presets", |p, r, c| draw_grid_icon(p, r, c)).clicked() {
+                self.palette_tab = 0;
+                self.palette_collapsed = false;
+            }
         });
-        ui.add_space(1.0);
         ui.separator();
-        ui.add_space(1.0);
-        egui::ScrollArea::vertical().id_salt("palette_scroll").max_height(430.0).show(ui, |ui| {
+
+        if !self.palette_collapsed {
+            match self.palette_tab {
+                1 => self.ui_brush_properties(ui),
+                _ => self.ui_brush_presets_grid(ui, ctx),
+            }
+            ui.add_space(2.0);
+            ui.separator();
+        }
+        // ---- bottom bar: minimize / restore (the small dash of the original palette) ----
+        let resp = ui
+            .add_sized(
+                [70.0, 16.0],
+                egui::Button::new(egui::RichText::new(if self.palette_collapsed { "▾" } else { "—" }).size(12.0).color(MUTED)).frame(false),
+            )
+            .on_hover_text(if self.palette_collapsed { "Expand the Brush Palette" } else { "Minimize the Brush Palette" });
+        if resp.clicked() {
+            self.palette_collapsed = !self.palette_collapsed;
+        }
+    }
+
+    fn ui_brush_presets_grid(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        #[derive(Clone, Copy)]
+        enum Act {
+            Select,
+            Properties,
+            Duplicate,
+            Rename,
+            Delete,
+            Reset,
+            Library,
+        }
+        let mut action: Option<(usize, Act)> = None;
+        egui::ScrollArea::vertical().id_salt("palette_scroll").max_height(410.0).show(ui, |ui| {
             egui::Grid::new("palette_grid").num_columns(2).spacing([2.0, 2.0]).show(ui, |ui| {
                 for i in 0..self.presets.len() {
                     let selected = self.tool == Tool::Brush && self.brush_idx == i;
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(40.0, 36.0), Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(34.0, 36.0), Sense::click());
                     let painter = ui.painter().clone();
                     if selected {
                         painter.rect_filled(rect, 3, Color32::from_rgb(0xD8, 0xE7, 0xF6));
@@ -621,30 +1019,152 @@ impl SketchApp {
                         painter.rect_filled(rect, 3, Color32::from_rgb(0xE7, 0xEA, 0xEE));
                     }
                     if let Some(tex) = self.preview_tex.get(&i) {
-                        let img = egui::Image::new((tex.id(), Vec2::new(36.0, 26.0)));
-                        img.paint_at(ui, Rect::from_center_size(rect.center(), Vec2::new(36.0, 26.0)));
+                        let img = egui::Image::new((tex.id(), Vec2::new(32.0, 26.0)));
+                        img.paint_at(ui, Rect::from_center_size(rect.center(), Vec2::new(32.0, 26.0)));
                     }
-                    if resp.on_hover_text(self.presets[i].name.clone()).clicked() {
-                        self.brush_idx = i;
-                        self.tool = Tool::Brush;
-                        self.crop_rect = None;
+                    let resp = resp.on_hover_text(format!("{}  (click to select · right-click for more)", self.presets[i].name));
+                    if resp.clicked() {
+                        action = Some((i, Act::Select));
                     }
+                    resp.context_menu(|ui| {
+                        ui.label(egui::RichText::new(&self.presets[i].name).size(11.0).strong().color(TEXT));
+                        ui.separator();
+                        if ui.button("Select Brush").clicked() {
+                            action = Some((i, Act::Select));
+                            ui.close();
+                        }
+                        if ui.button("Edit Properties (sliders)").clicked() {
+                            action = Some((i, Act::Properties));
+                            ui.close();
+                        }
+                        if ui.button("Open in Brush Library").clicked() {
+                            action = Some((i, Act::Library));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Duplicate").clicked() {
+                            action = Some((i, Act::Duplicate));
+                            ui.close();
+                        }
+                        if ui.button("Rename…").clicked() {
+                            action = Some((i, Act::Rename));
+                            ui.close();
+                        }
+                        if ui.add_enabled(self.presets.len() > 1, egui::Button::new("Delete")).clicked() {
+                            action = Some((i, Act::Delete));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.add_enabled(self.presets[i].builtin, egui::Button::new("Reset to Default")).clicked() {
+                            action = Some((i, Act::Reset));
+                            ui.close();
+                        }
+                    });
                     if ((i + 1) % 2) == 0 {
                         ui.end_row();
                     }
                 }
             });
         });
-        ui.add_space(2.0);
-        ui.separator();
-        ui.horizontal(|ui| {
-            let resp = ui
-                .add(egui::Button::new(egui::RichText::new("⌄").size(13.0)).frame(false))
-                .on_hover_text("More brushes — open the Brush Library");
-            if resp.clicked() {
-                self.show_brush_library = true;
+        if let Some((i, act)) = action {
+            self.apply_brush_palette_action(ctx, i, act as u8);
+        }
+    }
+
+    /// Shared implementation for the brush context menus (`kind`: 0 Select, 1 Properties,
+    /// 2 Duplicate, 3 Rename, 4 Delete, 5 Reset, 6 Library).
+    pub fn apply_brush_palette_action(&mut self, ctx: &egui::Context, i: usize, kind: u8) {
+        if i >= self.presets.len() {
+            return;
+        }
+        match kind {
+            0 | 1 => {
+                self.brush_idx = i;
+                self.tool = Tool::Brush;
+                self.crop_rect = None;
+                if kind == 1 {
+                    self.palette_tab = 1;
+                    self.palette_collapsed = false;
+                }
             }
+            2 => {
+                let mut copy = self.presets[i].clone();
+                copy.name = format!("{} copy", copy.name);
+                copy.builtin = false;
+                self.presets.push(copy);
+                self.ensure_previews(ctx);
+            }
+            3 => {
+                self.rename_dialog = Some(crate::app::RenameDialog {
+                    kind: crate::app::RenameKind::Brush(i),
+                    text: self.presets[i].name.clone(),
+                    select_all: true,
+                });
+            }
+            4 => {
+                if self.presets.len() > 1 {
+                    self.presets.remove(i);
+                    if self.brush_idx >= self.presets.len() {
+                        self.brush_idx = self.presets.len() - 1;
+                    } else if self.brush_idx > i {
+                        self.brush_idx -= 1;
+                    }
+                    self.preview_tex.clear();
+                    self.ensure_previews(ctx);
+                }
+            }
+            5 => {
+                let name = self.presets[i].name.clone();
+                if let Some(d) = crate::brush::default_presets().into_iter().find(|d| d.name == name) {
+                    self.presets[i].params = d.params;
+                    self.refresh_preview(ctx, i);
+                }
+            }
+            _ => {
+                self.brush_idx = i;
+                self.tool = Tool::Brush;
+                self.show_brush_library = true;
+                let group = self.presets[i].group;
+                if let Some(gi) = crate::brush::preset_groups().iter().position(|g| *g == group) {
+                    self.lib_group = gi;
+                }
+            }
+        }
+    }
+
+    fn ui_brush_properties(&mut self, ui: &mut Ui) {
+        let mut p = self.active_params();
+        let mut changed = false;
+        ui.spacing_mut().slider_width = 64.0;
+        ui.spacing_mut().item_spacing = Vec2::new(2.0, 1.0);
+        egui::ScrollArea::vertical().id_salt("props_scroll").max_height(410.0).show(ui, |ui| {
+            let mut row = |ui: &mut Ui, label: &str, val: &mut f32, min: f32, max: f32, log: bool, scale: f32, suffix: &str, digits: u8| -> bool {
+                ui.add_space(2.0);
+                ui.label(egui::RichText::new(format!("{}  {:.*}{}", label, digits as usize, *val * scale, suffix)).size(8.5).color(MUTED));
+                let mut s = egui::Slider::new(val, min..=max).show_value(false);
+                if log {
+                    s = s.logarithmic(true);
+                }
+                ui.add(s).changed()
+            };
+            changed |= row(ui, "Size", &mut p.size, 1.0, 400.0, true, 1.0, " px", 0);
+            changed |= row(ui, "Opacity", &mut p.opacity, 0.01, 1.0, false, 100.0, "%", 0);
+            changed |= row(ui, "Flow", &mut p.flow, 0.01, 1.0, false, 100.0, "%", 0);
+            changed |= row(ui, "Hardness", &mut p.hardness, 0.0, 1.0, false, 100.0, "%", 0);
+            changed |= row(ui, "Spacing", &mut p.spacing, 0.02, 1.0, false, 1.0, "×", 2);
+            changed |= row(ui, "Roundness", &mut p.roundness, 0.05, 1.0, false, 100.0, "%", 0);
+            changed |= row(ui, "Angle", &mut p.angle, 0.0, 180.0, false, 1.0, "°", 0);
+            changed |= row(ui, "Smear", &mut p.smear, 0.0, 1.0, false, 100.0, "%", 0);
+            changed |= row(ui, "Size Jitter", &mut p.size_jitter, 0.0, 1.0, false, 100.0, "%", 0);
+            changed |= row(ui, "Flow Jitter", &mut p.flow_jitter, 0.0, 1.0, false, 100.0, "%", 0);
+            changed |= row(ui, "Scatter", &mut p.scatter, 0.0, 1.0, false, 100.0, "%", 0);
+            changed |= row(ui, "Stabilizer", &mut p.stabilizer, 0.0, 1.0, false, 100.0, "%", 0);
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(format!("Editing: {}", self.active_brush_name())).size(8.5).color(MUTED));
         });
+        if changed {
+            *self.active_params_mut() = p;
+        }
     }
 
     pub fn ensure_previews(&mut self, ctx: &egui::Context) {
@@ -717,117 +1237,160 @@ impl SketchApp {
     }
 
     pub fn ui_layers_panel(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        // action buttons
+        // action buttons (same actions as the right-click context menu)
+        let active = self.doc.active;
         ui.horizontal(|ui| {
-            if ui.small_button("+").on_hover_text("Add layer").clicked() {
-                let before = self.doc.clone();
-                let a = self.doc.active + 1;
-                let layer = Layer::new(&format!("Layer {}", self.doc.layers.len()), self.doc.width, self.doc.height);
-                self.doc.insert_layer(a, layer);
-                self.history.push_snapshot(before);
-                self.mark_full_dirty();
-            }
-            if ui.small_button("❐").on_hover_text("Duplicate layer").clicked() {
-                let before = self.doc.clone();
-                let a = self.doc.active;
-                if let Some(src) = self.doc.layers.get(a).cloned() {
-                    let mut nl = src.clone();
-                    nl.name = format!("{} copy", src.name);
-                    self.doc.insert_layer(a + 1, nl);
-                    self.history.push_snapshot(before);
-                    self.mark_full_dirty();
+            let buttons: [(&str, &str, crate::app::LayerAction); 6] = [
+                ("+", "Add layer", crate::app::LayerAction::Add),
+                ("❐", "Duplicate layer", crate::app::LayerAction::Duplicate),
+                ("▲", "Move layer up", crate::app::LayerAction::MoveUp),
+                ("▼", "Move layer down", crate::app::LayerAction::MoveDown),
+                ("⇩", "Merge down", crate::app::LayerAction::MergeDown),
+                ("✕", "Delete layer", crate::app::LayerAction::Delete),
+            ];
+            let mut clicked: Option<crate::app::LayerAction> = None;
+            for (label, tip, act) in buttons {
+                if ui.small_button(label).on_hover_text(tip).clicked() {
+                    clicked = Some(act);
                 }
             }
-            if ui.small_button("▲").on_hover_text("Move layer up").clicked() {
-                let a = self.doc.active;
-                if a + 1 < self.doc.layers.len() {
-                    let before = self.doc.clone();
-                    self.doc.layers.swap(a, a + 1);
-                    self.doc.active = a + 1;
-                    self.history.push_snapshot(before);
-                    self.mark_full_dirty();
-                }
-            }
-            if ui.small_button("▼").on_hover_text("Move layer down").clicked() {
-                let a = self.doc.active;
-                if a > 0 {
-                    let before = self.doc.clone();
-                    self.doc.layers.swap(a, a - 1);
-                    self.doc.active = a - 1;
-                    self.history.push_snapshot(before);
-                    self.mark_full_dirty();
-                }
-            }
-            if ui.small_button("⇩").on_hover_text("Merge down").clicked() {
-                let before = self.doc.clone();
-                if self.doc.merge_down() {
-                    self.history.push_snapshot(before);
-                    self.mark_full_dirty();
-                    self.toast(ctx, "Merged down");
-                }
-            }
-            if ui.small_button("✕").on_hover_text("Delete layer").clicked() {
-                if self.doc.layers.len() > 1 {
-                    let before = self.doc.clone();
-                    let a = self.doc.active;
-                    self.doc.layers.remove(a);
-                    self.doc.active = a.saturating_sub(1).min(self.doc.layers.len() - 1);
-                    self.history.push_snapshot(before);
-                    self.mark_full_dirty();
-                } else {
-                    self.toast(ctx, "The last layer can't be deleted");
-                }
+            if let Some(act) = clicked {
+                self.apply_layer_action(ctx, active, act);
             }
         });
         ui.add_space(4.0);
 
-        // layer rows (top layer first)
+        // layer rows (top layer first) — whole row is one clickable target with a context menu
+        let mut row_action: Option<(usize, crate::app::LayerAction)> = None;
         let mut select_to: Option<usize> = None;
-        let mut toggle_vis: Option<usize> = None;
-        let mut toggle_lock: Option<usize> = None;
         let count = self.doc.layers.len();
+        let row_w = ui.available_width().max(180.0);
         egui::ScrollArea::vertical().max_height((ui.available_height() - 150.0).max(120.0)).show(ui, |ui| {
             for display_i in 0..count {
                 let idx = count - 1 - display_i;
-                let (name, visible, locked, opacity, blend, active) = {
+                let (name, visible, locked, opacity, blend, is_active, builtin_locked) = {
                     let l = &self.doc.layers[idx];
-                    (l.name.clone(), l.visible, l.locked, l.opacity, l.blend, self.doc.active == idx)
+                    (l.name.clone(), l.visible, l.locked, l.opacity, l.blend, self.doc.active == idx, l.locked)
                 };
                 let thumb = self.layer_thumb(ctx, idx);
-                let fill = if active { Color32::from_rgb(0xD8, 0xE8, 0xF8) } else { Color32::from_rgb(0xFF, 0xFF, 0xFF) };
-                let frame = egui::Frame::new()
-                    .fill(fill)
-                    .corner_radius(5)
-                    .inner_margin(egui::Margin::symmetric(5, 4))
-                    .stroke(Stroke::new(1.0, if active { ACCENT } else { Color32::from_rgb(0xDF, 0xE2, 0xE6) }));
-                frame.show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let vis_lbl = if visible { "◉" } else { "○" };
-                        if ui.add(egui::Button::new(egui::RichText::new(vis_lbl).size(13.0)).frame(false)).on_hover_text("Show / hide").clicked() {
-                            toggle_vis = Some(idx);
-                        }
-                        let thumb_resp = if let Some(tex) = &thumb {
-                            ui.add(egui::Image::new((tex.id(), Vec2::new(40.0, 30.0))).sense(Sense::click()))
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 46.0), Sense::click());
+                let p = ui.painter().clone();
+                let bg = if is_active {
+                    Color32::from_rgb(0xD8, 0xE8, 0xF8)
+                } else if resp.hovered() {
+                    Color32::from_rgb(0xF1, 0xF4, 0xF8)
+                } else {
+                    Color32::from_rgb(0xFF, 0xFF, 0xFF)
+                };
+                p.rect_filled(rect, 5, bg);
+                p.rect_stroke(rect, 5, Stroke::new(if is_active { 1.4 } else { 1.0 }, if is_active { ACCENT } else { Color32::from_rgb(0xDF, 0xE2, 0xE6) }), StrokeKind::Inside);
+                // visibility toggle on the left
+                let eye_c = Pos2::new(rect.left() + 14.0, rect.center().y);
+                let eye_hot = resp.hover_pos().map_or(false, |q| (q.x - rect.left()).abs() < 24.0);
+                p.text(
+                    eye_c,
+                    Align2::CENTER_CENTER,
+                    if visible { "◉" } else { "○" },
+                    FontId::proportional(14.0),
+                    if eye_hot { ACCENT } else if visible { TEXT } else { MUTED },
+                );
+                // thumbnail
+                let tr = Rect::from_center_size(Pos2::new(rect.left() + 46.0, rect.center().y), Vec2::new(40.0, 30.0));
+                p.rect_filled(tr, 2, Color32::from_rgb(0xEC, 0xEE, 0xF1));
+                if let Some(tex) = &thumb {
+                    p.image(tex.id(), tr, Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+                p.rect_stroke(tr, 2, Stroke::new(1.0, Color32::from_rgb(0xC9, 0xCD, 0xD3)), StrokeKind::Inside);
+                // name and subtitle
+                p.text(
+                    Pos2::new(rect.left() + 74.0, rect.center().y - 8.0),
+                    Align2::LEFT_CENTER,
+                    &name,
+                    FontId::proportional(12.0),
+                    TEXT,
+                );
+                p.text(
+                    Pos2::new(rect.left() + 74.0, rect.center().y + 9.0),
+                    Align2::LEFT_CENTER,
+                    format!("{}% · {}{}", (opacity * 100.0).round() as i32, blend.label(), if builtin_locked { " · locked" } else { "" }),
+                    FontId::proportional(9.5),
+                    MUTED,
+                );
+                // lock toggle on the right
+                let lock_c = Pos2::new(rect.right() - 14.0, rect.center().y);
+                let lock_hot = resp.hover_pos().map_or(false, |q| (q.x - rect.right()).abs() < 24.0);
+                p.text(
+                    lock_c,
+                    Align2::CENTER_CENTER,
+                    if locked { "▣" } else { "▢" },
+                    FontId::proportional(12.5),
+                    if lock_hot { ACCENT } else if locked { TEXT } else { MUTED },
+                );
+                if resp.clicked() {
+                    if let Some(q) = resp.interact_pointer_pos() {
+                        if q.x < rect.left() + 24.0 {
+                            row_action = Some((idx, crate::app::LayerAction::ToggleVisible));
+                        } else if q.x > rect.right() - 24.0 {
+                            row_action = Some((idx, crate::app::LayerAction::ToggleLock));
                         } else {
-                            ui.allocate_exact_size(Vec2::new(40.0, 30.0), Sense::click()).1
-                        };
-                        if thumb_resp.clicked() {
                             select_to = Some(idx);
                         }
-                        ui.vertical(|ui| {
-                            ui.set_width(ui.available_width() - 22.0);
-                            let name_resp = ui.add(egui::Label::new(egui::RichText::new(&name).size(12.0).color(TEXT)).sense(Sense::click()));
-                            if name_resp.clicked() {
-                                select_to = Some(idx);
-                            }
-                            let sub = format!("{}% · {}", (opacity * 100.0).round() as i32, blend.label());
-                            ui.label(egui::RichText::new(sub).size(9.5).color(MUTED));
-                        });
-                        let lock_lbl = if locked { "▣" } else { "▢" };
-                        if ui.add(egui::Button::new(egui::RichText::new(lock_lbl).size(12.0)).frame(false)).on_hover_text("Lock / unlock").clicked() {
-                            toggle_lock = Some(idx);
-                        }
-                    });
+                    } else {
+                        select_to = Some(idx);
+                    }
+                }
+                if resp.double_clicked() {
+                    select_to = Some(idx);
+                    row_action = Some((idx, crate::app::LayerAction::Rename));
+                }
+                resp.context_menu(|ui| {
+                    ui.label(egui::RichText::new(&name).size(11.0).strong().color(TEXT));
+                    ui.separator();
+                    if ui.button("New Layer").clicked() {
+                        row_action = Some((idx, crate::app::LayerAction::Add));
+                        ui.close();
+                    }
+                    if ui.button("Duplicate Layer").clicked() {
+                        row_action = Some((idx, crate::app::LayerAction::Duplicate));
+                        ui.close();
+                    }
+                    if ui.button("Rename Layer…").clicked() {
+                        row_action = Some((idx, crate::app::LayerAction::Rename));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.add_enabled(idx + 1 < count, egui::Button::new("Move Layer Up")).clicked() {
+                        row_action = Some((idx, crate::app::LayerAction::MoveUp));
+                        ui.close();
+                    }
+                    if ui.add_enabled(idx > 0, egui::Button::new("Move Layer Down")).clicked() {
+                        row_action = Some((idx, crate::app::LayerAction::MoveDown));
+                        ui.close();
+                    }
+                    if ui.add_enabled(idx > 0, egui::Button::new("Merge Down")).clicked() {
+                        row_action = Some((idx, crate::app::LayerAction::MergeDown));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button(if visible { "Hide Layer" } else { "Show Layer" }).clicked() {
+                        row_action = Some((idx, crate::app::LayerAction::ToggleVisible));
+                        ui.close();
+                    }
+                    if ui.button(if locked { "Unlock Layer" } else { "Lock Layer" }).clicked() {
+                        row_action = Some((idx, crate::app::LayerAction::ToggleLock));
+                        ui.close();
+                    }
+                    if ui.button("Clear Layer").clicked() {
+                        row_action = Some((idx, crate::app::LayerAction::Clear));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.add_enabled(count > 1, egui::Button::new("Delete Layer")).clicked() {
+                        row_action = Some((idx, crate::app::LayerAction::Delete));
+                        ui.close();
+                    }
+                    ui.add_space(2.0);
+                    ui.label(egui::RichText::new("Click eye / lock on the row to toggle").size(9.5).color(MUTED));
                 });
                 ui.add_space(3.0);
             }
@@ -835,18 +1398,8 @@ impl SketchApp {
         if let Some(i) = select_to {
             self.doc.active = i;
         }
-        if let Some(i) = toggle_vis {
-            if let Some(l) = self.doc.layers.get_mut(i) {
-                l.visible = !l.visible;
-                self.doc.modified = true;
-                self.mark_full_dirty();
-            }
-        }
-        if let Some(i) = toggle_lock {
-            if let Some(l) = self.doc.layers.get_mut(i) {
-                l.locked = !l.locked;
-                self.doc.modified = true;
-            }
+        if let Some((i, act)) = row_action {
+            self.apply_layer_action(ctx, i, act);
         }
 
         // active layer properties
@@ -883,9 +1436,6 @@ impl SketchApp {
                 l.opacity = opacity;
                 if !name.trim().is_empty() && l.name != name {
                     l.name = name;
-                }
-                if opacity_changed {
-                    // opacity dragged: no undo entry, just changes the look
                 }
                 if blend_changed || opacity_changed {
                     self.mark_full_dirty();

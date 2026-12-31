@@ -9,7 +9,7 @@
 cargo build --release
 ./target/release/sketchcraft                 # 正常启动（默认 1280×860 窗口）
 ./target/release/sketchcraft --screenshot out.png   # 约 120 帧后保存窗口 PNG 并退出，不抢焦点
-cargo test --release                          # 41 项内核测试
+cargo test --release                          # 48 项内核测试
 ```
 
 ## 架构（`src/`）
@@ -25,11 +25,13 @@ cargo test --release                          # 41 项内核测试
 | `io.rs` | PNG/TIFF 导出、PNG/JPEG/TIFF 导入、`.skcraft` 工程（`SKCRAFT1` 魔数 + JSON 头 + 每层 PNG） |
 | `store.rs` | 本地数据目录（`SKETCHCRAFT_DATA_DIR` / `$XDG_DATA_HOME/sketchcraft` / `~/.local/share/sketchcraft`，Windows 为 `%APPDATA%\Sketchcraft`）：自动保存快照与最近文件列表 |
 | `skbrushes.rs` | `.skbrushes` 笔刷包导入：ZIP 读取、XML 清单解析（名称/参数/印章引用）、PNG/TIFF 印章解码与覆盖图生成 |
-| `app.rs` | `SketchApp` 状态机：画布输入分派（逐事件 PointerMoved 采样、两个 Puck 拖动、色相环取色）、快捷键、选区修饰键、笔刷稳定器、剪贴板与变换动作、自动保存计时、Lagoon 动作、颜色空间、截图契约 |
-| `ui.rs` | 菜单栏（File/Edit/Image/View/Window/Help）、居中浮动图标工具栏、浮动 Brush Palette（2 列预览网格）、Layer Editor 面板、矢量工具图标 |
-| `canvas_ui.rs` | 画布视图变换（工作区 `#F6F6F6` + 白页投影/描边）、选区轮廓（真实蒙版轮廓）/裁剪/拖拽预览、笔刷光标、左下 Lagoon 弧条与径向菜单、**Brush Puck**（拖动 ↔ 笔刷大小 / ↕ 不透明度，环上显示不透明度弧）与 **Color Puck**（中心前景色圆盘点击开颜色编辑器、外圈色相环拖动取色、右下小圆盘交换前景/背景色）、右下缩放/尺寸提示 |
-| `windows.rs` | 浮动 Brush Palette 与 Layer Editor 窗口、笔刷库（含稳定器滑块与导入按钮）、颜色编辑器、自定义色、首选项、关于、快速指南、崩溃恢复窗口、自绘文件对话框、文字工具窗 |
-| `tests.rs` | 内核测试（文档/画笔/细笔画平滑/涂抹位移/工具/选区布尔/印章/笔刷包解析/历史/文字/IO/剪贴板/翻转旋转/TIFF/最近文件） |
+| `settings.rs` | 界面布局与压感首选项（`settings.json`）：Brush Palette / 工具栏 / 两个 Puck 位置、Lagoon 停靠角、各浮动窗口位置、压感开关与最小倍率；范围夹紧、默认值、读写、`pressure_size_scale` / `pressure_opacity_scale` |
+| `tablet.rs` | 数位板压感后端：Windows 由 winit/egui 的 `Event::Touch.force` 提供；Linux 后台线程从 `/proc/bus/input/devices` 识别笔设备（含 `ABS_PRESSURE`、非 touchscreen）并读 `/dev/input/eventX` 的 `ABS_PRESSURE` / `BTN_TOOL_PEN` / `BTN_TOUCH`，`EVIOCGABS` 取最大值归一化；`device_pressure()` 供画布查询 |
+| `app.rs` | `SketchApp` 状态机：画布输入分派（逐事件 PointerMoved 采样、两个 Puck 拖动/点击与**单轴锁定**、Color Puck 色相环与 S/V 圆盘拖动、Puck 握柄 / 工具栏 / 笔刷面板拖动布局、Lagoon 弧形盘六按钮 + 迷你 Puck + 撤销/重做命中 + 内腔拖动四角停靠）、工具栏长按浮层状态、`Tab` 面板显隐、`Alt`+点击临时吸管、图层与笔刷右键动作、重命名对话框、压感采样与生效（`effective_pressure`）、布局设置采集 / 节流落盘 / 复位、快捷键、选区修饰键、笔刷稳定器、剪贴板与变换动作、自动保存计时、径向菜单、颜色空间、截图契约 |
+| `ui.rs` | 菜单栏（File/Edit/Image/View/Window/Help，含 Open Recent ▸ / Export ▸ / Selection ▸ / Transform ▸ / Rotate·Flip ▸ / Zoom ▸ / Layout ▸ 二级子菜单）、可拖动居中浮动工具栏（左侧 `⋮⋮` 握柄；撤销/重做/缩放浮层 · 选区 + 取消选区 · 裁剪 · 移动/魔棒/文字 · 画笔类 6 工具 · 形状 + 对称 · 图层面板/颜色/Lagoon；分组按钮右下角小三角，长按 0.4s 或右键弹出浮层）、可拖动 Brush Palette（顶部点状握柄；属性滑块 / 预设网格 双标签 + 底部最小化条；预设右键菜单）、Layer Editor 面板（手绘图层行：眼睛 / 缩略图 / 名称 / 锁；整行点击、双击重命名、右键菜单；顶部按钮行）、矢量工具图标 |
+| `canvas_ui.rs` | 画布视图变换（工作区 `#F6F6F6` + 白页投影/描边）、选区轮廓（真实蒙版轮廓）/裁剪/拖拽预览、笔刷光标、**可停靠四角的四分之一圆环 Lagoon**（外带 6 个矢量图标按钮、内腔不透明并含迷你笔刷 Puck/迷你色盘/撤销重做轮廓箭头、悬停标签、拖内腔换角并实时吸附）、**Brush Puck**（单轴锁定：水平 ↔ 只调笔刷大小 / 垂直 ↕ 只调不透明度，环上不透明度弧，右上四点握柄拖动位置，单击开笔刷库）与 **Color Puck**（色相环拖动取色、圆盘单轴锁定：水平 ↔ 饱和度 / 垂直 ↕ 明度、单击圆盘开颜色编辑器、右下小盘交换前景/背景色、握柄拖动位置）、右下缩放/尺寸提示 |
+| `windows.rs` | 可拖动的 Brush Palette 与 Layer Editor / 笔刷库（含稳定器滑块、导入按钮与列表行右键菜单）/ 颜色编辑器 / 自定义色 / 首选项（含 Tablet & Pressure 段与鼠标压感测试滑块）/ 关于 / 快速指南 / 崩溃恢复窗口 / 自绘文件对话框 / 文字工具窗 / 重命名对话框；各窗口位置从设置恢复并回写 |
+| `tests.rs` | 内核测试（文档/画笔/细笔画平滑/涂抹位移/工具/选区布尔/印章/笔刷包解析/历史/文字/IO/剪贴板/翻转旋转/TIFF/最近文件/Lagoon 几何与四角停靠/工具栏浮层分组/Puck 单轴锁定/设置往返与压感倍率/笔触压感 dab 调制/evdev 笔设备解析） |
 
 ## 快捷键
 
@@ -38,16 +40,35 @@ cargo test --release                          # 41 项内核测试
 `[` `]` 调笔刷大小；`Ctrl+Z`/`Ctrl+Y` 撤销/重做；`Ctrl+A` 全选、`Ctrl+Shift+I` 反选、`Ctrl+D` 取消选区；
 按住 `Shift` 拖选/点魔棒为加选，按住 `Alt` 为减选；`Ctrl+C` 复制、`Ctrl+X` 剪切、`Ctrl+V` 粘贴（内部剪贴板，
 粘贴后自动切换为移动工具并选中粘贴区域）；`Ctrl+N/O/S` 新建/打开/保存；`Ctrl+Shift+S` 导出 PNG；
-`Delete` 删除选区像素；`Esc` 关闭菜单/取消选区；`0`/`1` 适配/100% 缩放；
-空格+左键或中键拖动平移，滚轮以光标为中心缩放；右键或左下圆盘打开 Lagoon 径向菜单。
+`Delete` 删除选区像素；`Esc` 关闭菜单/浮层/取消选区；`0`/`1` 适配/100% 缩放；
+空格+左键或中键拖动平移（按住空格或拖动时显示抓手光标），滚轮以光标为中心缩放；
+`Tab` 一键隐藏/恢复全部浮动面板（工具栏、Puck、笔刷面板、Lagoon），方便整屏作画；
+按住 `Alt` 用画笔/橡皮/涂抹点击画布可临时吸管取色；右键画布打开 Lagoon 径向菜单；
+工具栏带小三角的分组按钮（矩形选区、直线、放大镜）**长按约 0.4 秒或右键**弹出浮层选择同组工具/缩放操作。
+图层行或笔刷预设 **右键** 打开上下文菜单（图层：新建/复制/重命名/上移/下移/向下合并/显隐/锁定/清空/删除；笔刷：选中/属性滑块/在笔刷库打开/复制/重命名/删除/恢复默认）；**双击图层行**打开重命名对话框，原名称已全选可直接覆盖输入。
 
-## 界面布局（仿 Sketchbook Pro）
+## 界面布局与操作（仿 Sketchbook Pro）
 
-- 顶部菜单栏 + 居中悬浮图标工具栏（裁剪 / 选区 / 移动 / 魔棒 / 文字 / 画笔 / 橡皮 / 油漆桶 / 渐变 / 吸管 / 对称 / 涂抹 / 直线 / 矩形 / 椭圆 / 图层 / 颜色 / Lagoon）。
-- 左上两个 Puck：**Brush Puck**（按住在圆盘上拖动：左右调大小、上下调不透明度，环上蓝色弧为不透明度）；**Color Puck**（色相环 + 前景色圆盘 + 右下背景色小盘）。
-- 左侧浮动 **Brush Palette** 笔刷预设网格；右侧浮动 **Layer Editor**（`Window` 菜单或工具栏图层按钮开关）。
-- 左下 **Lagoon** 弧条（撤销 / 重做 / 笔刷库 / 颜色编辑器 / 径向菜单），白色工作区 + 居中页面投影；右下角显示缩放比与画布尺寸。
-- 状态提示以底部胶囊 toast 显示，不再占用固定状态栏。
+- 顶部菜单栏（File / Edit / Image / View / Window / Help，带二级子菜单）+ 可拖动悬浮图标工具栏，顺序对齐原版：`撤销 / 重做 / 缩放` ｜ `矩形选区 / 套索 / 椭圆选区 / 取消选区` ｜ `裁剪` ｜ `移动 / 魔棒 / 文字` ｜ `画笔 / 橡皮 / 涂抹 / 油漆桶 / 渐变 / 吸管` ｜ `直线 / 矩形 / 椭圆 / 对称` ｜ `图层 / 颜色 / Lagoon`。撤销/重做/取消选区在不可用时自动置灰。工具栏左端 `⋮⋮` 握柄可拖动整条工具栏。
+- 左上两个 Puck：**Brush Puck**（拖动时**单轴锁定**：水平 ↔ 只调笔刷大小、垂直 ↕ 只调不透明度，倾斜拖动不会同时改两个参数；环上蓝色弧为不透明度；右上四点握柄可拖动 Puck 位置；**单击**打开笔刷库）；**Color Puck**（外圈色相环拖动取色；中间色盘**拖动**同样单轴锁定：水平 ↔ 只调饱和度、垂直 ↕ 只调明度，**单击**打开颜色编辑器；右下小圆盘交换前后景色；右上握柄可拖动位置）。
+- **Brush Palette**（宽 84px，默认贴左，可拖顶部点状握柄移动）：顶部两个标签页——滑块图标为**笔刷属性**（大小/不透明度/流量/硬度/间距/圆度/角度/涂抹/抖动/散布/稳定器 12 条滑块），网格图标为 **笔刷预设**（2 列预览图，右键有上下文菜单）；底部小横条 `—`/`▾` 可最小化/展开面板。
+- **Lagoon**：四分之一圆环浅灰托盘，默认停靠左下角，**拖动内腔可停靠到四角任意一角**（拖动时实时吸附最近角并提示 `Release to dock the Lagoon in this corner`）。外环 6 个图标按钮自左向右为：**重置视图（适配） / 垂直对称 / 笔刷库 / 颜色编辑器 / 指针（移动工具） / 图层编辑器**，悬停显示标签；内腔有**迷你笔刷 Puck**（拖动调大小/不透明度，单击开笔刷库）与**迷你颜色盘**（单击开颜色编辑器），底部两枚**轮廓撤销/重做箭头**随历史可用状态加深/变灰。
+- **浮动窗件**：Layer Editor（手绘图层行，整行点击选中、双击重命名、右键菜单）、Brush Library（行右键菜单）、Color Editor、Custom Colors 均可拖标题栏移动；位置全部随设置持久化。
+- 白色工作区 + 居中页面投影/描边；右下角显示 `缩放% · 宽 × 高`；状态提示以底部胶囊 toast 显示。
+- `Tab` 隐藏全部浮动 UI 进入纯净画布模式（再按恢复）；右键画布仍可打开 Lagoon 径向菜单。
+
+## 自由布局与设置持久化
+
+- 可拖动组件：工具栏（`⋮⋮` 握柄）、Brush Palette（顶部点状握柄）、Brush Puck / Color Puck（右上四点握柄）、Lagoon（内腔，四角停靠）、Layer Editor / Brush Library / Color Editor / Custom Colors（标题栏）。
+- 松手后位置写入 `<数据目录>/settings.json`（0.4s 节流），下次启动自动恢复；`--screenshot` 无头模式不读写设置。
+- `Window > Layout > Reset Panel Positions` 复位所有组件与窗口位置；`Default Layout` 同时复位面板显隐与 Lagoon 角；`Window` 菜单可分别开合各面板。
+
+## 数位板压感
+
+- 压感来源优先级：首选项 `Test pressure (mouse)` 模拟值 > 实时笔压 > 鼠标默认 1.0。
+- Windows：由 Windows Ink / WinTab 笔驱动产生的 pointer 事件在 winit 中转为带 stress/force（0–1024 → 0–1）的 Touch 事件，本程序读取 egui `Event::Touch.force` 作为笔压；鼠标按下时清空残留笔压。
+- Linux：后台线程解析 `/proc/bus/input/devices`，选出名称含 pen/stylus/tablet/wacom/huion/xp-pen/ugee/gaomon 且具备 `ABS_PRESSURE` 位的设备（排除 touchscreen），读取 `/dev/input/eventX` 的 `ABS_PRESSURE`、`BTN_TOOL_PEN`、`BTN_TOUCH`，并用 `EVIOCGABS(ABS_PRESSURE)` 最大值归一化。
+- 笔触生效：`Stroke` 在每个 dab 沿笔画线性插值压力；大小乘以 `size_min + (1-size_min)·p`，不透明度/流量乘以 `opacity_min + (1-opacity_min)·p`。首选项 `Tablet & Pressure` 可分别开关大小/不透明度压感并调节最小倍率（默认大小开 20%、不透明度关 35%），并显示实时压感状态；`Test pressure (mouse, 0 = off)` 滑块可在无板环境验证粗细/浓淡变化。
 
 ## 自动保存与恢复
 

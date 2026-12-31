@@ -912,3 +912,180 @@ fn move_masked_layer_follows_selection() {
         }
     }
 }
+
+
+#[test]
+fn lagoon_geometry_is_quarter_annulus_with_six_band_buttons() {
+    use eframe::egui::{Pos2, Rect, Vec2};
+    let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 765.0));
+    let corner = crate::settings::CORNER_BOTTOM_LEFT;
+    let c = crate::canvas_ui::lagoon_center(canvas, corner);
+    let items = crate::canvas_ui::lagoon_band_items(canvas, corner);
+    assert_eq!(items.len(), 6);
+    let mut prev_ang = -90.0f32;
+    for (p, label) in items {
+        let d = p - c;
+        let r = d.length();
+        assert!(r >= crate::canvas_ui::LAGOON_R_IN && r <= crate::canvas_ui::LAGOON_R_OUT, "{label} r={r}");
+        let ang = d.y.atan2(d.x).to_degrees();
+        assert!(ang > prev_ang && ang < 0.0, "{label} ang={ang}");
+        prev_ang = ang;
+        assert!(crate::canvas_ui::over_lagoon(canvas, corner, p), "{label} should be over the lagoon");
+    }
+    let inner = crate::canvas_ui::lagoon_inner(canvas, corner);
+    assert!(inner.brush.distance(c) < crate::canvas_ui::LAGOON_R_IN);
+    assert!(inner.undo.y < canvas.bottom() && inner.undo.y > canvas.bottom() - 32.0);
+    assert!(!crate::canvas_ui::over_lagoon(canvas, corner, canvas.center()));
+    let hollow = crate::canvas_ui::lagoon_screen(canvas, corner, 40.0, 30.0);
+    assert!(crate::canvas_ui::over_lagoon_hollow(canvas, corner, hollow));
+}
+
+#[test]
+fn lagoon_can_dock_in_all_four_corners() {
+    use eframe::egui::{Pos2, Rect, Vec2};
+    let canvas = Rect::from_min_size(Pos2::new(0.0, 26.0), Vec2::new(1280.0, 834.0));
+    for corner in 0u8..4 {
+        let c = crate::canvas_ui::lagoon_center(canvas, corner);
+        for (p, label) in crate::canvas_ui::lagoon_band_items(canvas, corner) {
+            let r = p.distance(c);
+            assert!(r > 160.0 && r < 230.0, "corner {corner} {label} r={r}");
+            assert!(crate::canvas_ui::over_lagoon(canvas, corner, p), "corner {corner} {label}");
+        }
+        let inner = crate::canvas_ui::lagoon_inner(canvas, corner);
+        assert!(inner.brush.distance(c) < 174.0);
+        // 3×3 grid: corners map to themselves, points near the centre pick a valid corner.
+        let corners = [
+            (Pos2::new(canvas.left() + 30.0, canvas.bottom() - 30.0), 0u8),
+            (Pos2::new(canvas.right() - 30.0, canvas.bottom() - 30.0), 1u8),
+            (Pos2::new(canvas.left() + 30.0, canvas.top() + 30.0), 2u8),
+            (Pos2::new(canvas.right() - 30.0, canvas.top() + 30.0), 3u8),
+        ];
+        for (p, want) in corners {
+            assert_eq!(crate::canvas_ui::nearest_lagoon_corner(canvas, p), want);
+        }
+    }
+}
+
+#[test]
+fn puck_drag_locks_to_one_axis() {
+    use crate::app::{lock_drag_axis, puck_values_after_drag, sv_values_after_drag, DragAxis};
+    assert_eq!(lock_drag_axis(2.0, 1.0), None);
+    assert_eq!(lock_drag_axis(40.0, 8.0), Some(DragAxis::Horizontal));
+    assert_eq!(lock_drag_axis(6.0, 30.0), Some(DragAxis::Vertical));
+    // nearly diagonal but long enough: still locks to the slightly dominant axis
+    assert!(lock_drag_axis(30.0, 28.0).is_some());
+    // ambiguous short diagonal: keeps waiting for a clear direction
+    assert_eq!(lock_drag_axis(5.0, 5.0), None);
+
+    // horizontal lock: tilted gesture only changes size, opacity untouched
+    let (size, opacity) = puck_values_after_drag(28.0, 0.8, 40.0, 12.0, Some(DragAxis::Horizontal));
+    assert!(size > 28.0);
+    assert!((opacity - 0.8).abs() < 1e-6);
+    // vertical lock: only opacity changes, size untouched
+    let (size, opacity) = puck_values_after_drag(28.0, 0.8, 40.0, 12.0, Some(DragAxis::Vertical));
+    assert!((size - 28.0).abs() < 1e-6);
+    assert!(opacity < 0.8);
+    // no axis yet: nothing changes at all
+    let (size, opacity) = puck_values_after_drag(28.0, 0.8, 5.0, 5.0, None);
+    assert!((size - 28.0).abs() < 1e-6 && (opacity - 0.8).abs() < 1e-6);
+
+    // Color Puck disc behaves the same way
+    let (_, sat, val) = sv_values_after_drag(0.6, 0.5, 0.5, 20.0, 20.0, Some(DragAxis::Horizontal));
+    assert!(sat > 0.5 && (val - 0.5).abs() < 1e-6);
+    let (_, sat, val) = sv_values_after_drag(0.6, 0.5, 0.5, 20.0, 20.0, Some(DragAxis::Vertical));
+    assert!((sat - 0.5).abs() < 1e-6 && val < 0.5);
+}
+
+#[test]
+fn settings_roundtrip_and_pressure_scales() {
+    use crate::settings::{pressure_opacity_scale, pressure_size_scale, Settings};
+    let mut s = Settings::default();
+    s.palette_pos = Some([12.0, 34.0]);
+    s.toolbar_pos = Some([100.0, 20.0]);
+    s.brush_puck = Some([180.0, 90.0]);
+    s.lagoon_corner = crate::settings::CORNER_TOP_RIGHT;
+    s.pressure_opacity = true;
+    s.pressure_size = false;
+    s.pressure_min_size = 0.3;
+    let r = crate::settings::roundtrip_for_test(&s);
+    assert_eq!(r.palette_pos, Some([12.0, 34.0]));
+    assert_eq!(r.brush_puck, Some([180.0, 90.0]));
+    assert_eq!(r.lagoon_corner, 3);
+    assert!(r.pressure_opacity && !r.pressure_size);
+    assert!((r.pressure_min_size - 0.3).abs() < 1e-6);
+
+    assert!((pressure_size_scale(1.0, true, 0.2) - 1.0).abs() < 1e-6);
+    assert!((pressure_size_scale(0.0, true, 0.2) - 0.2).abs() < 1e-6);
+    assert!((pressure_size_scale(0.5, true, 0.2) - 0.6).abs() < 1e-6);
+    assert!((pressure_size_scale(0.2, false, 0.2) - 1.0).abs() < 1e-6);
+    assert!((pressure_opacity_scale(0.0, true, 0.35) - 0.35).abs() < 1e-6);
+    assert!((pressure_opacity_scale(0.5, true, 0.35) - 0.675).abs() < 1e-6);
+    assert!((pressure_opacity_scale(0.5, false, 0.35) - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn stroke_pressure_scales_dab_size_and_opacity() {
+    use crate::brush::{BrushParams, DabBlend, DabCtx, Stroke};
+    use crate::doc::Layer;
+    let w = 120usize;
+    let h = 80usize;
+    let params = BrushParams {
+        size: 24.0,
+        opacity: 1.0,
+        flow: 1.0,
+        hardness: 1.0,
+        spacing: 0.3,
+        blend: DabBlend::Paint,
+        ..BrushParams::default()
+    };
+    let ctx = DabCtx { w, h, selection: None, symmetry: false };
+    let mut draw = |pressure: f32, s_min: f32, a_min: f32| -> Layer {
+        let mut layer = Layer::new("t", w, h);
+        let mut st = Stroke::new(&params, [0, 0, 0], 1.0, 7, false);
+        st.set_pressure_response(s_min, a_min);
+        st.set_pressure(pressure);
+        st.begin(&mut layer, &ctx, 20.0, 40.0);
+        st.to(&mut layer, &ctx, 60.0, 40.0);
+        st.to(&mut layer, &ctx, 100.0, 40.0);
+        st.finish(&mut layer, &ctx);
+        layer
+    };
+    let full = draw(1.0, 0.2, 0.5);
+    let light = draw(0.25, 0.2, 0.5);
+    let at = |l: &Layer, x: usize, y: usize| -> u8 { l.px[(y * w + x) * 4 + 3] };
+    // light touch is thinner: a pixel 8px off the stroke centre is painted at full pressure only
+    assert!(at(&full, 60, 32) > 200, "full pressure should cover 8px off-axis, got {}", at(&full, 60, 32));
+    assert!(at(&light, 60, 32) < 40, "light pressure should be much thinner, got {}", at(&light, 60, 32));
+    // and lighter in opacity on the centre line
+    let a_full = at(&full, 60, 40);
+    let a_light = at(&light, 60, 40);
+    assert!(a_full > a_light, "full {a_full} should be stronger than light {a_light}");
+    assert!(a_light < 230 && a_light > 80, "light alpha scale applied: {a_light}");
+    // pressure disabled (min = 1.0) leaves the light stroke identical to full
+    let off_size = draw(0.25, 1.0, 1.0);
+    assert_eq!(at(&off_size, 60, 32), at(&full, 60, 32));
+    assert_eq!(at(&off_size, 60, 40), at(&full, 60, 40));
+}
+
+#[test]
+fn tablet_evdev_parsing() {
+    #[cfg(target_os = "linux")]
+    {
+        use crate::tablet::linux_pick_pen_device;
+        let proc = "I: Bus=0003 Vendor=056a Product=0335 Version=0110\nN: Name=\"Wacom Intuos Pro Pen\"\nH: Handlers=event7\nB: ABS=1000003\nB: KEY=0 0 0 0 0 1 0 0 0 0 0\n\nI: Bus=0011\nN: Name=\"AT Touchscreen\"\nH: Handlers=event9\nB: ABS=2608000 3\n\n";
+        assert_eq!(linux_pick_pen_device(proc), Some("/dev/input/event7".to_string()));
+        let none = "I: Bus=0011 Vendor=0002 Product=0001\nN: Name=\"PS/2 Mouse\"\nH: Handlers=mouse0 event0\nB: EV=17\nB: KEY=70000 0 0 0 0\n\n";
+        assert_eq!(linux_pick_pen_device(none), None);
+    }
+}
+
+#[test]
+fn toolbar_flyouts_group_variants() {
+    use crate::app::FlyoutKind;
+    let s = FlyoutKind::Select.tools();
+    assert!(s.contains(&tools::Tool::SelectRect) && s.contains(&tools::Tool::Lasso) && s.contains(&tools::Tool::SelectEllipse));
+    let sh = FlyoutKind::Shapes.tools();
+    assert!(sh.contains(&tools::Tool::Line) && sh.contains(&tools::Tool::Rect) && sh.contains(&tools::Tool::Ellipse));
+    assert!(FlyoutKind::Zoom.tools().is_empty());
+    assert!(!FlyoutKind::Select.label().is_empty() && !FlyoutKind::Shapes.label().is_empty());
+}

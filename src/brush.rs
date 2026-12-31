@@ -615,6 +615,14 @@ pub struct Stroke {
     pub bbox: Option<BBox>,
     pub sym: bool,
     pub stamp: Option<std::sync::Arc<StampTex>>,
+    /// Current pen pressure (0..=1); set by the input layer before each segment.
+    pub pressure: f32,
+    /// Pressure at the previous dab position (interpolated along each segment).
+    pub pressure_prev: f32,
+    /// Minimum diameter multiplier at zero pressure (1.0 = pressure does not scale size).
+    pub pressure_size_min: f32,
+    /// Minimum opacity multiplier at zero pressure (1.0 = pressure does not scale opacity).
+    pub pressure_alpha_min: f32,
 }
 
 impl Stroke {
@@ -637,7 +645,23 @@ impl Stroke {
             bbox: None,
             sym,
             stamp: None,
+            pressure: 1.0,
+            pressure_prev: 1.0,
+            pressure_size_min: 1.0,
+            pressure_alpha_min: 1.0,
         }
+    }
+
+    /// Set the pen pressure for the next segment (0..=1). Mouse input stays at 1.0.
+    pub fn set_pressure(&mut self, p: f32) {
+        self.pressure = p.clamp(0.0, 1.0);
+    }
+
+    /// Configure how pressure modulates the stroke: `size_min` / `alpha_min` are the
+    /// multipliers at zero pressure (1.0 disables that channel).
+    pub fn set_pressure_response(&mut self, size_min: f32, alpha_min: f32) {
+        self.pressure_size_min = size_min.clamp(0.02, 1.0);
+        self.pressure_alpha_min = alpha_min.clamp(0.02, 1.0);
     }
 
     /// Attach (or clear) an image stamp; when set the dab coverage comes from the stamp texture.
@@ -654,7 +678,8 @@ impl Stroke {
         self.residual = 0.0;
         self.smudge_last = Some((x, y));
         self.bbox = None;
-        if let Some(b) = self.one_dab(layer, ctx, x, y) {
+        self.pressure_prev = self.pressure;
+        if let Some(b) = self.one_dab(layer, ctx, x, y, self.pressure) {
             union(&mut self.bbox, b);
         }
     }
@@ -732,26 +757,37 @@ impl Stroke {
         }
         let nx = dx / dist;
         let ny = dy / dist;
+        let p_from = self.pressure_prev;
+        let p_to = self.pressure;
         let mut traveled = step - self.residual.min(step);
         while traveled <= dist {
             let px = lx + nx * traveled;
             let py = ly + ny * traveled;
-            if let Some(b) = self.one_dab(layer, ctx, px, py) {
+            // Interpolate pen pressure along the segment so the width changes smoothly.
+            let along = (traveled / dist).clamp(0.0, 1.0);
+            let press = p_from + (p_to - p_from) * along;
+            if let Some(b) = self.one_dab(layer, ctx, px, py, press) {
                 union(&mut self.bbox, b);
             }
             traveled += step;
         }
         self.residual = dist - (traveled - step);
         self.last = (x, y);
+        self.pressure_prev = p_to;
     }
 
-    fn one_dab(&mut self, layer: &mut Layer, ctx: &DabCtx, x: f32, y: f32) -> Option<BBox> {
+    fn one_dab(&mut self, layer: &mut Layer, ctx: &DabCtx, x: f32, y: f32, press: f32) -> Option<BBox> {
         let mut r = self.params.size * 0.5;
         if self.params.size_jitter > 0.0 {
             let j = self.params.size_jitter;
             r *= 1.0 - j * self.rng.f32() * 0.85;
             r = r.max(0.3);
         }
+        // Pen pressure: shrinks the stamp diameter and/or thins opacity towards the minimums.
+        let press = press.clamp(0.0, 1.0);
+        let size_scale = self.pressure_size_min + (1.0 - self.pressure_size_min) * press;
+        let alpha_scale = self.pressure_alpha_min + (1.0 - self.pressure_alpha_min) * press;
+        r *= size_scale;
         let mut flow = self.params.flow;
         if self.params.flow_jitter > 0.0 {
             flow *= 1.0 - self.params.flow_jitter * self.rng.f32() * 0.8;
@@ -767,7 +803,7 @@ impl Stroke {
             px += (self.rng.f32() - 0.5) * 2.0 * s;
             py += (self.rng.f32() - 0.5) * 2.0 * s;
         }
-        let alpha = (flow * self.opacity).clamp(0.0, 1.0);
+        let alpha = (flow * self.opacity * alpha_scale).clamp(0.0, 1.0);
         let shift = if self.blend == DabBlend::Smudge {
             self.smudge_last.map(|(lx, ly)| (px - lx, py - ly))
         } else {

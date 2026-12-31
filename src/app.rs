@@ -66,6 +66,172 @@ pub struct PuckDrag {
     pub start: Pos2,
     pub base_size: f32,
     pub base_opacity: f32,
+    /// True once the pointer moved enough to count as a drag (a click opens the Brush Library).
+    pub moved: bool,
+    /// Locked axis (set once the drag direction is clear).
+    pub axis: Option<DragAxis>,
+}
+
+/// Active drag inside the Color Puck disc (horizontal = saturation, vertical = value).
+#[derive(Clone, Copy)]
+pub struct SvDrag {
+    pub start: Pos2,
+    pub base_sat: f32,
+    pub base_val: f32,
+    /// False = still a click, so releasing opens the Color Editor.
+    pub moved: bool,
+    /// Locked axis: horizontal = saturation only, vertical = value only.
+    pub axis: Option<DragAxis>,
+}
+
+/// A drag on a puck locks to the single axis the user started moving along, so a slightly
+/// tilted gesture never changes both parameters at once.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DragAxis {
+    Horizontal,
+    Vertical,
+}
+
+/// Decide which single axis a puck drag locks to. Returns `None` while the direction is still
+/// ambiguous (tiny movement, or a nearly 45° diagonal before the drag is long enough).
+pub fn lock_drag_axis(dx: f32, dy: f32) -> Option<DragAxis> {
+    let ax = dx.abs();
+    let ay = dy.abs();
+    let m = ax.max(ay);
+    if m < 3.5 {
+        return None;
+    }
+    if ax >= ay * 1.25 {
+        return Some(DragAxis::Horizontal);
+    }
+    if ay >= ax * 1.25 {
+        return Some(DragAxis::Vertical);
+    }
+    if m >= 10.0 {
+        return Some(if ax >= ay { DragAxis::Horizontal } else { DragAxis::Vertical });
+    }
+    None
+}
+
+/// Brush Puck values after a drag locked to `axis`:
+/// horizontal = diameter (exponential), vertical = opacity. The other parameter stays untouched.
+pub fn puck_values_after_drag(
+    base_size: f32,
+    base_opacity: f32,
+    dx: f32,
+    dy: f32,
+    axis: Option<DragAxis>,
+) -> (f32, f32) {
+    match axis {
+        Some(DragAxis::Horizontal) => ((base_size * (dx * 0.012).exp()).clamp(1.0, 800.0), base_opacity),
+        Some(DragAxis::Vertical) => (base_size, (base_opacity - dy * 0.004).clamp(0.01, 1.0)),
+        None => (base_size, base_opacity),
+    }
+}
+
+/// Colour Puck disc values after a drag locked to `axis`: horizontal = saturation, vertical = value.
+pub fn sv_values_after_drag(
+    hue: f32,
+    base_sat: f32,
+    base_val: f32,
+    dx: f32,
+    dy: f32,
+    axis: Option<DragAxis>,
+) -> ([u8; 3], f32, f32) {
+    let (s, v) = match axis {
+        Some(DragAxis::Horizontal) => ((base_sat + dx * 0.006).clamp(0.0, 1.0), base_val),
+        Some(DragAxis::Vertical) => (base_sat, (base_val - dy * 0.006).clamp(0.0, 1.0)),
+        None => (base_sat, base_val),
+    };
+    (crate::ui::rgb_of(hue, s, v), s, v)
+}
+
+/// Target of a component-position drag handled on the canvas.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LayoutTarget {
+    BrushPuck,
+    ColorPuck,
+}
+
+#[derive(Clone, Copy)]
+pub struct LayoutDrag {
+    pub target: LayoutTarget,
+    pub start_pointer: Pos2,
+    pub start_off: Vec2,
+}
+
+/// Floating bar / panel dragged by its grip handle.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PanelKind {
+    Toolbar,
+    Palette,
+}
+
+#[derive(Clone, Copy)]
+pub struct UiDrag {
+    pub panel: PanelKind,
+    pub start_pointer: Pos2,
+    pub start_pos: Pos2,
+}
+
+/// Inline rename dialog (layers and brush presets).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RenameKind {
+    Layer(usize),
+    Brush(usize),
+}
+
+pub struct RenameDialog {
+    pub kind: RenameKind,
+    pub text: String,
+    pub select_all: bool,
+}
+
+/// Actions available from the Layer Editor buttons and its right-click context menu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LayerAction {
+    Add,
+    Duplicate,
+    Delete,
+    MergeDown,
+    MoveUp,
+    MoveDown,
+    ToggleVisible,
+    ToggleLock,
+    Clear,
+    Rename,
+}
+
+/// Groups of toolbar tools that share one slot and open a flyout on long-press / right-click.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FlyoutKind {
+    Select,
+    Shapes,
+    Zoom,
+}
+
+impl FlyoutKind {
+    pub fn tools(self) -> &'static [Tool] {
+        match self {
+            FlyoutKind::Select => &[Tool::SelectRect, Tool::Lasso, Tool::SelectEllipse],
+            FlyoutKind::Shapes => &[Tool::Line, Tool::Rect, Tool::Ellipse, Tool::Gradient],
+            FlyoutKind::Zoom => &[],
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            FlyoutKind::Select => "Selection tools",
+            FlyoutKind::Shapes => "Shape tools",
+            FlyoutKind::Zoom => "Zoom",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct FlyoutState {
+    pub pos: Pos2,
+    pub kind: FlyoutKind,
+    pub opened_at: f64,
 }
 
 pub struct SketchApp {
@@ -132,12 +298,67 @@ pub struct SketchApp {
     pub puck_drag: Option<PuckDrag>,
     /// Dragging the hue ring around the Color Puck.
     pub hue_drag: bool,
+    /// Dragging inside the Color Puck's colour disc (saturation / value).
+    pub sv_drag: Option<SvDrag>,
+    /// Brush Palette: 0 = preset grid, 1 = brush properties sliders; collapsed to the tab bar.
+    pub palette_tab: u8,
+    pub palette_collapsed: bool,
+    /// Tab key hides every floating panel for a clean canvas.
+    pub ui_hidden: bool,
+    /// Toolbar long-press flyout (selection / shapes / zoom groups).
+    pub flyout: Option<FlyoutState>,
+    /// (time, kind) of the toolbar button currently held down, for long-press detection.
+    pub tool_press: Option<(f64, FlyoutKind)>,
+    pub flyout_rect: Rect,
     /// Internal clipboard (copy / cut / paste of selection pixels).
     pub clipboard: Option<crate::tools::Clip>,
     /// Screen rect of the floating brush palette (excluded from canvas input while drawn).
     pub palette_rect: Rect,
+    /// Screen rect of the floating toolbar bar.
+    pub toolbar_rect: Rect,
+    /// Screen rect of the grip strip that drags the Brush Palette.
+    pub palette_grip: Rect,
+    /// Screen rect of the left-hand grip that drags the floating toolbar.
+    pub toolbar_grip_rect: Rect,
     /// Screen rect of the floating Layer Editor window.
     pub layers_rect: Rect,
+
+    // ---- persisted layout (None = built-in default position) ----
+    pub palette_pos: Option<Pos2>,
+    pub toolbar_pos: Option<Pos2>,
+    /// Brush / Color Puck offsets from the canvas top-left corner.
+    pub brush_puck_off: Option<Vec2>,
+    pub color_puck_off: Option<Vec2>,
+    /// 0 = bottom-left, 1 = bottom-right, 2 = top-left, 3 = top-right.
+    pub lagoon_corner: u8,
+    pub layer_editor_pos: Option<Pos2>,
+    pub color_editor_pos: Option<Pos2>,
+    pub brush_library_pos: Option<Pos2>,
+    pub custom_colors_pos: Option<Pos2>,
+    /// Apply the saved position once on first show; afterwards egui keeps the dragged position.
+    pub layer_editor_force_pos: bool,
+    pub color_editor_force_pos: bool,
+    pub brush_library_force_pos: bool,
+    pub custom_colors_force_pos: bool,
+    pub drag_ui: Option<UiDrag>,
+    pub layout_drag: Option<LayoutDrag>,
+    /// Dragging the hollow of the Lagoon to re-dock it in another corner.
+    pub lagoon_dragging: bool,
+    pub rename_dialog: Option<RenameDialog>,
+
+    // ---- tablet / pressure ----
+    pub pressure_enabled: bool,
+    pub pressure_size: bool,
+    pub pressure_opacity: bool,
+    pub pressure_min_size: f32,
+    pub pressure_min_opacity: f32,
+    /// Simulated pressure for testing without a tablet (0 = off).
+    pub sim_pressure: f32,
+    /// Pressure captured from the last pen/touch event of this frame.
+    pub pen_pressure: Option<f32>,
+
+    pub settings_dirty: bool,
+    pub last_settings_save: f64,
     pub last_title: String,
     pub dialog: Option<DialogState>,
     pub lagoon: Option<LagoonState>,
@@ -168,6 +389,7 @@ pub struct SketchApp {
 impl SketchApp {
     pub fn new(cc: &eframe::CreationContext<'_>, screenshot: Option<PathBuf>) -> Self {
         let headless = screenshot.is_some();
+        let settings = if headless { crate::settings::Settings::default() } else { crate::settings::Settings::load() };
         let mut app = Self {
             doc: Document::new("Untitled", 1280, 800),
             history: History::default(),
@@ -228,9 +450,45 @@ impl SketchApp {
             show_brush_palette: true,
             puck_drag: None,
             hue_drag: false,
+            sv_drag: None,
+            palette_tab: 0,
+            palette_collapsed: false,
+            ui_hidden: false,
+            flyout: None,
+            tool_press: None,
+            flyout_rect: Rect::NOTHING,
             clipboard: None,
             palette_rect: Rect::NOTHING,
+            toolbar_rect: Rect::NOTHING,
+            palette_grip: Rect::NOTHING,
+            toolbar_grip_rect: Rect::NOTHING,
             layers_rect: Rect::NOTHING,
+            palette_pos: settings.palette_pos.map(|v| Pos2::new(v[0], v[1])),
+            toolbar_pos: settings.toolbar_pos.map(|v| Pos2::new(v[0], v[1])),
+            brush_puck_off: settings.brush_puck.map(|v| Vec2::new(v[0], v[1])),
+            color_puck_off: settings.color_puck.map(|v| Vec2::new(v[0], v[1])),
+            lagoon_corner: settings.lagoon_corner,
+            layer_editor_pos: settings.layer_editor_pos.map(|v| Pos2::new(v[0], v[1])),
+            color_editor_pos: settings.color_editor_pos.map(|v| Pos2::new(v[0], v[1])),
+            brush_library_pos: settings.brush_library_pos.map(|v| Pos2::new(v[0], v[1])),
+            custom_colors_pos: settings.custom_colors_pos.map(|v| Pos2::new(v[0], v[1])),
+            layer_editor_force_pos: true,
+            color_editor_force_pos: true,
+            brush_library_force_pos: true,
+            custom_colors_force_pos: true,
+            drag_ui: None,
+            layout_drag: None,
+            lagoon_dragging: false,
+            rename_dialog: None,
+            pressure_enabled: settings.pressure_enabled,
+            pressure_size: settings.pressure_size,
+            pressure_opacity: settings.pressure_opacity,
+            pressure_min_size: settings.pressure_min_size,
+            pressure_min_opacity: settings.pressure_min_opacity,
+            sim_pressure: 0.0,
+            pen_pressure: None,
+            settings_dirty: false,
+            last_settings_save: 0.0,
             last_title: String::new(),
             dialog: None,
             lagoon: None,
@@ -263,6 +521,7 @@ impl SketchApp {
         // Headless screenshot runs must stay deterministic: never offer recovery there.
         if !headless {
             app.recover_prompt = store::autosave_exists();
+            crate::tablet::start_backend();
         }
         app
     }
@@ -293,6 +552,127 @@ impl SketchApp {
         self.full_dirty = true;
         self.dirty = None;
         self.tex = None;
+    }
+
+    pub fn capture_settings(&self) -> crate::settings::Settings {
+        crate::settings::Settings {
+            palette_pos: self.palette_pos.map(|p| [p.x, p.y]),
+            toolbar_pos: self.toolbar_pos.map(|p| [p.x, p.y]),
+            brush_puck: self.brush_puck_off.map(|v| [v.x, v.y]),
+            color_puck: self.color_puck_off.map(|v| [v.x, v.y]),
+            lagoon_corner: self.lagoon_corner,
+            layer_editor_pos: self.layer_editor_pos.map(|p| [p.x, p.y]),
+            color_editor_pos: self.color_editor_pos.map(|p| [p.x, p.y]),
+            brush_library_pos: self.brush_library_pos.map(|p| [p.x, p.y]),
+            custom_colors_pos: self.custom_colors_pos.map(|p| [p.x, p.y]),
+            pressure_enabled: self.pressure_enabled,
+            pressure_size: self.pressure_size,
+            pressure_opacity: self.pressure_opacity,
+            pressure_min_size: self.pressure_min_size,
+            pressure_min_opacity: self.pressure_min_opacity,
+        }
+    }
+
+    pub fn mark_settings_dirty(&mut self) {
+        self.settings_dirty = true;
+    }
+
+    /// Persist settings at most five times per second.
+    pub fn flush_settings(&mut self, ctx: &egui::Context) {
+        if !self.settings_dirty {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        if now - self.last_settings_save < 0.4 && self.last_settings_save != 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            return;
+        }
+        self.last_settings_save = now;
+        self.settings_dirty = false;
+        if self.screenshot_path.is_none() {
+            self.capture_settings().clamped().save();
+        }
+    }
+
+    /// Put every floating component back at its built-in position.
+    pub fn reset_layout_positions(&mut self) {
+        self.palette_pos = None;
+        self.toolbar_pos = None;
+        self.brush_puck_off = None;
+        self.color_puck_off = None;
+        self.lagoon_corner = crate::settings::CORNER_BOTTOM_LEFT;
+        self.layer_editor_pos = None;
+        self.color_editor_pos = None;
+        self.brush_library_pos = None;
+        self.custom_colors_pos = None;
+        self.layer_editor_force_pos = true;
+        self.color_editor_force_pos = true;
+        self.brush_library_force_pos = true;
+        self.custom_colors_force_pos = true;
+        self.mark_settings_dirty();
+    }
+
+    /// Effective pen pressure for the current stroke: simulated value, live pen value, or 1.0 (mouse).
+    pub fn effective_pressure(&self) -> f32 {
+        if self.sim_pressure > 0.001 {
+            return self.sim_pressure.clamp(0.0, 1.0);
+        }
+        if !self.pressure_enabled {
+            return 1.0;
+        }
+        if let Some(p) = self.pen_pressure {
+            return p.clamp(0.0, 1.0);
+        }
+        // Linux: pressure arrives from the evdev reader thread (X11/winit carries no force).
+        #[cfg(target_os = "linux")]
+        if let Some(p) = crate::tablet::device_pressure() {
+            return p.clamp(0.0, 1.0);
+        }
+        1.0
+    }
+
+    /// True when a real pen pressure source is currently reporting.
+    pub fn pen_active(&self) -> bool {
+        self.pen_pressure.is_some() || crate::tablet::device_seen()
+    }
+
+    /// Pressure response configured for a new stroke (size / opacity minimums; 1.0 = off).
+    fn stroke_pressure_minimums(&self) -> (f32, f32) {
+        if !self.pressure_enabled {
+            return (1.0, 1.0);
+        }
+        let smin = if self.pressure_size { self.pressure_min_size } else { 1.0 };
+        let amin = if self.pressure_opacity { self.pressure_min_opacity } else { 1.0 };
+        (smin, amin)
+    }
+
+    /// Handle a drag of the floating toolbar / brush palette grip.
+    /// Returns true when `panel` is currently being dragged (the caller should skip other input).
+    pub fn update_ui_drag(&mut self, ctx: &egui::Context, panel: PanelKind) -> bool {
+        let Some(d) = self.drag_ui else { return false };
+        if d.panel != panel {
+            return false;
+        }
+        let (down, pos) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.interact_pos()));
+        if down {
+            if let Some(p) = pos {
+                let np = d.start_pos + (p - d.start_pointer);
+                let scr = ctx.screen_rect();
+                let np = Pos2::new(
+                    np.x.clamp(scr.left() - 10.0, (scr.right() - 70.0).max(scr.left())),
+                    np.y.clamp(scr.top(), (scr.bottom() - 30.0).max(scr.top())),
+                );
+                match panel {
+                    PanelKind::Toolbar => self.toolbar_pos = Some(np),
+                    PanelKind::Palette => self.palette_pos = Some(np),
+                }
+            }
+            true
+        } else {
+            self.drag_ui = None;
+            self.mark_settings_dirty();
+            false
+        }
     }
 
     pub fn set_fg(&mut self, rgb: [u8; 3]) {
@@ -693,22 +1073,34 @@ impl SketchApp {
 
     pub fn handle_canvas(&mut self, ctx: &egui::Context, canvas: Rect) {
         self.last_canvas = canvas;
-        let brush_puck = crate::canvas_ui::brush_puck_pos(canvas);
-        let color_puck = crate::canvas_ui::color_puck_pos(canvas);
-        let lag_center = crate::canvas_ui::lagoon_arc_center(canvas);
-        let lag_buttons = crate::canvas_ui::lagoon_arc_buttons(canvas);
+        let brush_puck = crate::canvas_ui::brush_puck_pos(canvas, self.brush_puck_offset());
+        let color_puck = crate::canvas_ui::color_puck_pos(canvas, self.color_puck_offset());
+        let lag_corner = self.lagoon_corner;
+        let lag_center = crate::canvas_ui::lagoon_center(canvas, lag_corner);
+        let lag_buttons = crate::canvas_ui::lagoon_band_items(canvas, lag_corner);
+        let lag_inner = crate::canvas_ui::lagoon_inner(canvas, lag_corner);
 
-        let (pointer, primary_down, primary_pressed, primary_released, secondary_pressed, middle_down, modifiers, scroll, delta, moves) = ctx.input(|i| {
+        let (pointer, primary_down, primary_pressed, primary_released, secondary_pressed, middle_down, modifiers, scroll, delta, moves, touch_force, touch_ended) = ctx.input(|i| {
             // Use every pointer-move event of this frame (not just the final cursor
             // position) so fast strokes keep a dense, smooth input trail.
-            let mv: Vec<Pos2> = i
-                .events
-                .iter()
-                .filter_map(|e| match e {
-                    egui::Event::PointerMoved(p) => Some(*p),
-                    _ => None,
-                })
-                .collect();
+            let mut mv: Vec<Pos2> = Vec::new();
+            let mut force: Option<f32> = None;
+            let mut ended = false;
+            for e in &i.events {
+                match e {
+                    egui::Event::PointerMoved(p) => mv.push(*p),
+                    egui::Event::Touch { phase, force: f, .. } => match phase {
+                        egui::TouchPhase::Start | egui::TouchPhase::Move => {
+                            if let Some(v) = f {
+                                force = Some(*v);
+                            }
+                        }
+                        egui::TouchPhase::End | egui::TouchPhase::Cancel => ended = true,
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
             (
                 i.pointer.interact_pos(),
                 i.pointer.primary_down(),
@@ -720,11 +1112,23 @@ impl SketchApp {
                 i.smooth_scroll_delta,
                 i.pointer.delta(),
                 mv,
+                force,
+                ended,
             )
         });
+        // Pen pressure (Windows WM_POINTER pen arrives as Touch with a normalised force)
+        if let Some(f) = touch_force {
+            self.pen_pressure = Some(f);
+            crate::tablet::note_seen();
+        } else if primary_pressed {
+            // A fresh press without pen force is a mouse press: pressure returns to 100%.
+            self.pen_pressure = None;
+        }
         let over_canvas = pointer.map_or(false, |p| canvas.contains(p));
         let over_overlay = pointer.map_or(false, |p| {
-            (!self.palette_rect.is_negative() && self.palette_rect.expand(1.0).contains(p))
+            (!self.ui_hidden
+                && ((!self.palette_rect.is_negative() && self.palette_rect.expand(1.0).contains(p))
+                    || (!self.toolbar_rect.is_negative() && self.toolbar_rect.expand(1.0).contains(p))))
                 || (self.show_layers && !self.layers_rect.is_negative() && self.layers_rect.expand(1.0).contains(p))
         });
         let want_ui = ctx.wants_pointer_input() || over_overlay;
@@ -762,7 +1166,11 @@ impl SketchApp {
             self.panning = false;
         }
         if self.panning {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
             return;
+        }
+        if self.space_down {
+            ctx.set_cursor_icon(egui::CursorIcon::Grab);
         }
 
         // Lagoon radial menu interaction
@@ -785,6 +1193,44 @@ impl SketchApp {
             return;
         }
 
+        // Moving a floating puck by its grip handle
+        if self.layout_drag.is_some() {
+            if primary_down {
+                if let Some(p) = pointer {
+                    let d = self.layout_drag.unwrap();
+                    let off = d.start_off + (p - d.start_pointer);
+                    let off = Vec2::new(
+                        off.x.clamp(26.0, (canvas.width() - 26.0).max(26.0)),
+                        off.y.clamp(26.0, (canvas.height() - 26.0).max(26.0)),
+                    );
+                    match d.target {
+                        LayoutTarget::BrushPuck => self.brush_puck_off = Some(off),
+                        LayoutTarget::ColorPuck => self.color_puck_off = Some(off),
+                    }
+                }
+                return;
+            }
+            self.layout_drag = None;
+            self.mark_settings_dirty();
+            return;
+        }
+
+        // Re-docking the Lagoon: live-snap to the nearest canvas corner while dragging the hollow
+        if self.lagoon_dragging {
+            if primary_down {
+                if let Some(p) = pointer {
+                    let c = crate::canvas_ui::nearest_lagoon_corner(canvas, p);
+                    if c != self.lagoon_corner {
+                        self.lagoon_corner = c;
+                    }
+                }
+                return;
+            }
+            self.lagoon_dragging = false;
+            self.mark_settings_dirty();
+            return;
+        }
+
         // Color Puck hue ring: dragging around the ring picks a hue
         if self.hue_drag {
             if primary_down {
@@ -804,24 +1250,78 @@ impl SketchApp {
             return;
         }
 
-        // Brush Puck drag: horizontal = size, vertical = opacity
+        // Brush Puck drag: locked to one axis (↔ size or ↕ opacity); a click opens the Brush Library
         if self.puck_drag.is_some() {
             if primary_down {
                 if let Some(p) = pointer {
-                    let d = self.puck_drag.unwrap();
+                    let mut d = self.puck_drag.unwrap();
                     let dx = p.x - d.start.x;
                     let dy = p.y - d.start.y;
-                    let size = (d.base_size * (dx * 0.012).exp()).clamp(1.0, 800.0);
-                    let opacity = (d.base_opacity - dy * 0.004).clamp(0.01, 1.0);
-                    let params = self.active_params_mut();
-                    params.size = size;
-                    params.opacity = opacity;
-                    self.status = format!("{:.0} px  ·  {:.0}% opacity", params.size, params.opacity * 100.0);
-                    self.status_time = f64::MAX;
+                    if !d.moved && dx.hypot(dy) > 3.5 {
+                        d.moved = true;
+                        d.axis = lock_drag_axis(dx, dy);
+                    }
+                    if d.moved {
+                        if d.axis.is_none() {
+                            d.axis = lock_drag_axis(dx, dy);
+                        }
+                        let (size, opacity) = puck_values_after_drag(d.base_size, d.base_opacity, dx, dy, d.axis);
+                        let params = self.active_params_mut();
+                        params.size = size;
+                        params.opacity = opacity;
+                        self.status = match d.axis {
+                            Some(DragAxis::Horizontal) => format!("Size {:.0} px  ·  axis locked ↔", params.size),
+                            Some(DragAxis::Vertical) => format!("Opacity {:.0}%  ·  axis locked ↕", params.opacity * 100.0),
+                            None => "Drag ↔ size or ↕ opacity".to_string(),
+                        };
+                        self.status_time = f64::MAX;
+                    }
+                    self.puck_drag = Some(d);
                 }
                 return;
             }
-            self.puck_drag = None;
+            if let Some(d) = self.puck_drag.take() {
+                if !d.moved {
+                    self.show_brush_library = !self.show_brush_library;
+                }
+            }
+            self.status_time = ctx.input(|i| i.time) + 0.9;
+            return;
+        }
+
+        // Color Puck disc: locked to one axis (↔ saturation or ↕ value); a click opens the Color Editor
+        if self.sv_drag.is_some() {
+            if primary_down {
+                if let Some(p) = pointer {
+                    let mut sv = self.sv_drag.unwrap();
+                    let dx = p.x - sv.start.x;
+                    let dy = p.y - sv.start.y;
+                    if !sv.moved && dx.hypot(dy) > 3.5 {
+                        sv.moved = true;
+                        sv.axis = lock_drag_axis(dx, dy);
+                    }
+                    if sv.moved {
+                        if sv.axis.is_none() {
+                            sv.axis = lock_drag_axis(dx, dy);
+                        }
+                        let (rgb, s, v) = sv_values_after_drag(self.hue, sv.base_sat, sv.base_val, dx, dy, sv.axis);
+                        self.set_fg(rgb);
+                        self.status = match sv.axis {
+                            Some(DragAxis::Horizontal) => format!("Saturation {:.0}%  ·  axis locked ↔  ·  {}", s * 100.0, crate::ui::hex(rgb)),
+                            Some(DragAxis::Vertical) => format!("Value {:.0}%  ·  axis locked ↕  ·  {}", v * 100.0, crate::ui::hex(rgb)),
+                            None => "Drag ↔ saturation or ↕ value".to_string(),
+                        };
+                        self.status_time = f64::MAX;
+                    }
+                    self.sv_drag = Some(sv);
+                }
+                return;
+            }
+            if let Some(sv) = self.sv_drag.take() {
+                if !sv.moved {
+                    self.show_color_editor = !self.show_color_editor;
+                }
+            }
             self.status_time = ctx.input(|i| i.time) + 0.9;
             return;
         }
@@ -836,42 +1336,75 @@ impl SketchApp {
             return;
         }
 
-        if primary_pressed && !want_ui && !over_overlay {
+        if primary_pressed && !want_ui && !over_overlay && !self.ui_hidden {
             if let Some(p) = pointer {
-                // Lagoon arc (bottom-left): undo / redo / brush library / color editor / radial menu
+                // Lagoon band buttons (docked quarter-annulus tray)
                 if self.show_lagoon {
                     for (i, (bp, _)) in lag_buttons.iter().enumerate() {
                         if p.distance(*bp) <= 21.0 {
                             match i {
-                                0 => self.undo(),
-                                1 => self.redo(),
-                                2 => self.show_brush_library = true,
-                                3 => self.show_color_editor = true,
-                                _ => {
-                                    let c = Pos2::new(canvas.left() + 250.0, (canvas.bottom() - 240.0).max(canvas.top() + 110.0));
-                                    self.lagoon = Some(LagoonState { center: c });
+                                0 => {
+                                    self.fit_view(canvas);
+                                    self.toast(ctx, "View reset to fit");
                                 }
+                                1 => {
+                                    self.sym = !self.sym;
+                                    let on = self.sym;
+                                    self.toast(ctx, if on { "Vertical symmetry on" } else { "Vertical symmetry off" });
+                                }
+                                2 => self.show_brush_library = !self.show_brush_library,
+                                3 => self.show_color_editor = !self.show_color_editor,
+                                4 => {
+                                    self.set_tool(Tool::Move);
+                                    self.toast(ctx, "Pointer tool (Move layer)");
+                                }
+                                _ => self.show_layers = !self.show_layers,
                             }
                             return;
                         }
                     }
-                    let v = p - lag_center;
-                    let ang = v.y.atan2(v.x);
-                    let dist = v.length();
-                    if ang >= -std::f32::consts::FRAC_PI_2 - 0.08 && ang <= 0.08 && dist >= 118.0 && dist <= 202.0 {
-                        let c = Pos2::new(canvas.left() + 250.0, (canvas.bottom() - 240.0).max(canvas.top() + 110.0));
-                        self.lagoon = Some(LagoonState { center: c });
+                    // mini Brush Puck: drag adjusts size / opacity, a click opens the Brush Library
+                    if p.distance(lag_inner.brush) <= 20.0 {
+                        let params = self.active_params();
+                        self.puck_drag = Some(PuckDrag { start: p, base_size: params.size, base_opacity: params.opacity, moved: false, axis: None });
+                        return;
+                    }
+                    if p.distance(lag_inner.color) <= 14.0 {
+                        self.show_color_editor = !self.show_color_editor;
+                        return;
+                    }
+                    if p.distance(lag_inner.undo) <= 16.0 {
+                        self.undo();
+                        return;
+                    }
+                    if p.distance(lag_inner.redo) <= 16.0 {
+                        self.redo();
+                        return;
+                    }
+                    // hollow tray: drag to re-dock the Lagoon in another corner
+                    if crate::canvas_ui::over_lagoon_hollow(canvas, lag_corner, p) {
+                        self.lagoon_dragging = true;
                         return;
                     }
                 }
-                // Brush Puck: press starts a size / opacity drag
-                if self.show_brush_puck && p.distance(brush_puck) <= 43.0 {
-                    let params = self.active_params();
-                    self.puck_drag = Some(PuckDrag { start: p, base_size: params.size, base_opacity: params.opacity });
+                // Brush Puck move grip (checked before the puck body)
+                if self.show_brush_puck && p.distance(crate::canvas_ui::brush_puck_grip(brush_puck)) <= crate::canvas_ui::PUCK_GRIP_RADIUS + 2.0 {
+                    self.layout_drag = Some(LayoutDrag { target: LayoutTarget::BrushPuck, start_pointer: p, start_off: self.brush_puck_offset() });
                     return;
                 }
-                // Color Puck: main disc opens the Color Editor, the small disc swaps fg / bg
+                // Brush Puck: press starts a size / opacity drag; a click opens the Brush Library
+                if self.show_brush_puck && p.distance(brush_puck) <= 43.0 {
+                    let params = self.active_params();
+                    self.puck_drag = Some(PuckDrag { start: p, base_size: params.size, base_opacity: params.opacity, moved: false, axis: None });
+                    return;
+                }
+                // Color Puck: ring drags hue, disc drags saturation / value, click disc opens the Color Editor,
+                // small disc swaps foreground / background, grip moves the puck
                 if self.show_color_puck {
+                    if p.distance(crate::canvas_ui::color_puck_grip(color_puck)) <= crate::canvas_ui::PUCK_GRIP_RADIUS + 2.0 {
+                        self.layout_drag = Some(LayoutDrag { target: LayoutTarget::ColorPuck, start_pointer: p, start_off: self.color_puck_offset() });
+                        return;
+                    }
                     let sec = Pos2::new(color_puck.x + 19.0, color_puck.y + 19.0);
                     if p.distance(sec) <= 13.0 {
                         let fg = self.fg;
@@ -894,7 +1427,7 @@ impl SketchApp {
                         return;
                     }
                     if d < 28.0 {
-                        self.show_color_editor = !self.show_color_editor;
+                        self.sv_drag = Some(SvDrag { start: p, base_sat: self.sat, base_val: self.val, moved: false, axis: None });
                         return;
                     }
                 }
@@ -909,7 +1442,12 @@ impl SketchApp {
 
         if primary_pressed && !want_ui {
             if let Some((x, y)) = doc_pos {
-                self.on_pointer_down(ctx, x, y, shift, modifiers.alt);
+                // Hold Alt with a painting tool to sample a colour (like the original's temporary eyedropper)
+                if modifiers.alt && matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Smudge) {
+                    self.pick_color_at(ctx, x, y);
+                } else {
+                    self.on_pointer_down(ctx, x, y, shift, modifiers.alt);
+                }
             }
         } else if primary_down {
             if self.stroke.is_some() || self.drag_tool.is_some() {
@@ -925,8 +1463,141 @@ impl SketchApp {
         }
         if primary_released {
             if self.stroke.is_some() || self.drag_tool.is_some() {
-                let end = doc_pos.unwrap_or((0.0, 0.0));
+                // Pen/touch release can drop the pointer from `interact_pos()` in the same frame;
+                // fall back to the last known document position instead of jumping to (0, 0).
+                let end = doc_pos
+                    .or(self.drag_current)
+                    .or(self.cursor_doc)
+                    .unwrap_or((0.0, 0.0));
                 self.on_pointer_up(ctx, end.0, end.1, modifiers.alt);
+            }
+        }
+        if touch_ended && self.stroke.is_none() {
+            self.pen_pressure = None;
+        }
+    }
+
+    /// Apply a layer action to layer `idx` (making it active first).
+    pub fn apply_layer_action(&mut self, ctx: &egui::Context, idx: usize, action: LayerAction) {
+        let n = self.doc.layers.len();
+        if n == 0 {
+            return;
+        }
+        let idx = idx.min(n - 1);
+        self.doc.active = idx;
+        match action {
+            LayerAction::Add => {
+                let before = self.doc.clone();
+                let layer = Layer::new(&format!("Layer {}", n + 1), self.doc.width, self.doc.height);
+                self.doc.insert_layer(idx + 1, layer);
+                self.doc.active = (idx + 1).min(self.doc.layers.len() - 1);
+                self.history.push_snapshot(before);
+                self.mark_full_dirty();
+            }
+            LayerAction::Duplicate => {
+                let before = self.doc.clone();
+                if let Some(src) = self.doc.layers.get(idx).cloned() {
+                    let mut nl = src.clone();
+                    nl.name = format!("{} copy", src.name);
+                    self.doc.insert_layer(idx + 1, nl);
+                    self.doc.active = (idx + 1).min(self.doc.layers.len() - 1);
+                    self.history.push_snapshot(before);
+                    self.mark_full_dirty();
+                }
+            }
+            LayerAction::Delete => {
+                if self.doc.layers.len() > 1 {
+                    let before = self.doc.clone();
+                    self.doc.layers.remove(idx);
+                    self.doc.active = idx.saturating_sub(1).min(self.doc.layers.len() - 1);
+                    self.history.push_snapshot(before);
+                    self.mark_full_dirty();
+                } else {
+                    self.toast(ctx, "The last layer can't be deleted");
+                }
+            }
+            LayerAction::MergeDown => {
+                let before = self.doc.clone();
+                if self.doc.merge_down() {
+                    self.history.push_snapshot(before);
+                    self.mark_full_dirty();
+                    self.toast(ctx, "Merged down");
+                } else {
+                    self.toast(ctx, "Nothing below to merge into");
+                }
+            }
+            LayerAction::MoveUp => {
+                if idx + 1 < self.doc.layers.len() {
+                    let before = self.doc.clone();
+                    self.doc.layers.swap(idx, idx + 1);
+                    self.doc.active = idx + 1;
+                    self.history.push_snapshot(before);
+                    self.mark_full_dirty();
+                }
+            }
+            LayerAction::MoveDown => {
+                if idx > 0 {
+                    let before = self.doc.clone();
+                    self.doc.layers.swap(idx, idx - 1);
+                    self.doc.active = idx - 1;
+                    self.history.push_snapshot(before);
+                    self.mark_full_dirty();
+                }
+            }
+            LayerAction::ToggleVisible => {
+                if let Some(l) = self.doc.layers.get_mut(idx) {
+                    l.visible = !l.visible;
+                    self.doc.modified = true;
+                    self.mark_full_dirty();
+                }
+            }
+            LayerAction::ToggleLock => {
+                if let Some(l) = self.doc.layers.get_mut(idx) {
+                    l.locked = !l.locked;
+                    self.doc.modified = true;
+                }
+            }
+            LayerAction::Clear => {
+                if self.doc.layers.get(idx).map_or(false, |l| l.locked) {
+                    self.toast(ctx, "Layer is locked");
+                    return;
+                }
+                let before = self.doc.clone();
+                if let Some(l) = self.doc.layers.get_mut(idx) {
+                    l.px.fill(0);
+                }
+                self.doc.modified = true;
+                self.history.push_snapshot(before);
+                self.mark_full_dirty();
+                self.toast(ctx, "Layer cleared");
+            }
+            LayerAction::Rename => {
+                if let Some(l) = self.doc.layers.get(idx) {
+                    self.rename_dialog = Some(RenameDialog { kind: RenameKind::Layer(idx), text: l.name.clone(), select_all: true });
+                }
+            }
+        }
+    }
+
+    /// Commit the rename dialog (Enter / OK).
+    pub fn commit_rename(&mut self, kind: RenameKind, text: String) {
+        let name = text.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        match kind {
+            RenameKind::Layer(idx) => {
+                if idx < self.doc.layers.len() && self.doc.layers[idx].name != name {
+                    let before = self.doc.clone();
+                    self.doc.layers[idx].name = name;
+                    self.doc.modified = true;
+                    self.history.push_snapshot(before);
+                }
+            }
+            RenameKind::Brush(idx) => {
+                if let Some(p) = self.presets.get_mut(idx) {
+                    p.name = name;
+                }
             }
         }
     }
@@ -939,6 +1610,23 @@ impl SketchApp {
             return None;
         }
         Some(layer.px.clone())
+    }
+
+    /// Sample the composited colour under a document-space point and make it the foreground colour.
+    pub fn pick_color_at(&mut self, ctx: &egui::Context, x: f32, y: f32) {
+        let w = self.doc.width;
+        let h = self.doc.height;
+        let ix = x.floor() as i64;
+        let iy = y.floor() as i64;
+        if ix >= 0 && iy >= 0 && (ix as usize) < w && (iy as usize) < h {
+            let i = (iy as usize * w + ix as usize) * 4;
+            if i + 3 < self.cache.len() {
+                let c = [self.cache[i], self.cache[i + 1], self.cache[i + 2]];
+                self.set_fg(c);
+                self.push_history_color(c);
+                self.toast(ctx, format!("Picked #{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
+            }
+        }
     }
 
     fn toast_ctx(&mut self, msg: &str) {
@@ -966,6 +1654,9 @@ impl SketchApp {
                 };
                 let params = self.active_params();
                 let mut stroke = Stroke::new(&params, self.fg, params.opacity, (ctx.input(|i| i.time) * 1000.0) as u64 + 17, self.sym);
+                let (smin, amin) = self.stroke_pressure_minimums();
+                stroke.set_pressure_response(smin, amin);
+                stroke.set_pressure(self.effective_pressure());
                 if self.tool == Tool::Brush {
                     if let Some(st) = self.presets.get(self.brush_idx).and_then(|p| p.stamp.clone()) {
                         stroke.set_stamp(Some(st));
@@ -992,19 +1683,7 @@ impl SketchApp {
                 self.drag_tool = None;
             }
             Tool::Pick => {
-                let w = self.doc.width;
-                let h = self.doc.height;
-                let ix = x.floor() as i64;
-                let iy = y.floor() as i64;
-                if ix >= 0 && iy >= 0 && (ix as usize) < w && (iy as usize) < h {
-                    let i = (iy as usize * w + ix as usize) * 4;
-                    if i + 3 < self.cache.len() {
-                        let c = [self.cache[i], self.cache[i + 1], self.cache[i + 2]];
-                        self.set_fg(c);
-                        self.push_history_color(c);
-                        self.toast(ctx, format!("Picked #{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
-                    }
-                }
+                self.pick_color_at(ctx, x, y);
             }
             Tool::Bucket => {
                 let before = match self.begin_layer_edit() {
@@ -1100,6 +1779,7 @@ impl SketchApp {
 
     fn on_pointer_move(&mut self, ctx: &egui::Context, x: f32, y: f32, shift: bool, alt: bool) {
         self.drag_current = Some((x, y));
+        let press = self.effective_pressure();
         if self.stroke.is_some() {
             let w = self.doc.width;
             let h = self.doc.height;
@@ -1114,6 +1794,7 @@ impl SketchApp {
                 }
                 if let Some(s) = &mut self.stroke {
                     s.bbox = None;
+                    s.set_pressure(press);
                     s.begin(layer, &ctxd, self.stroke_origin.0, self.stroke_origin.1);
                     s.to(layer, &ctxd, x, y);
                     s.finish(layer, &ctxd);
@@ -1122,6 +1803,7 @@ impl SketchApp {
                     }
                 }
             } else if let Some(s) = &mut self.stroke {
+                s.set_pressure(press);
                 let stab = s.params.stabilizer;
                 let (tx, ty) = if stab > 0.01 {
                     // Exponential smoothing: heavier stabilizer = smoother, laggier line.
@@ -1372,6 +2054,18 @@ impl SketchApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // Tab toggles the floating panels even when a menu button currently holds keyboard focus
+        // (egui otherwise swallows the second Tab for focus traversal).
+        if !self.shot_mode_keyboard_blocked() && ctx.input(|i| i.key_pressed(egui::Key::Tab)) {
+            self.ui_hidden = !self.ui_hidden;
+            self.flyout = None;
+            let hidden = self.ui_hidden;
+            self.toast(ctx, if hidden { "Panels hidden — press Tab to restore" } else { "Panels restored" });
+            if let Some(id) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+            }
+            return;
+        }
         if ctx.wants_keyboard_input() {
             return;
         }
@@ -1460,6 +2154,7 @@ impl SketchApp {
                 self.lagoon = None;
                 self.crop_rect = None;
                 self.text_draft = None;
+                self.flyout = None;
             }
             if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
                 if self.crop_rect.is_some() {
@@ -1511,6 +2206,24 @@ impl SketchApp {
             if ctx.input(|i| i.key_pressed(egui::Key::Num1)) {
                 self.zoom = 1.0;
             }
+        }
+    }
+
+    /// Tab panel toggling must not steal focus from open text entry (text tool, dialogs).
+    fn shot_mode_keyboard_blocked(&self) -> bool {
+        self.text_draft.is_some() || self.dialog.is_some() || self.rename_dialog.is_some()
+    }
+
+    /// Zoom actions from the toolbar magnifier flyout: 0 fit, 1 100%, 2 in, 3 out.
+    pub fn apply_zoom_action(&mut self, action: u8) {
+        match action {
+            0 => {
+                let r = self.last_canvas;
+                self.fit_view(r);
+            }
+            1 => self.zoom = 1.0,
+            2 => self.zoom = (self.zoom * 1.25).clamp(0.05, 32.0),
+            _ => self.zoom = (self.zoom * 0.8).clamp(0.05, 32.0),
         }
     }
 
@@ -1804,13 +2517,7 @@ impl eframe::App for SketchApp {
             .frame(egui::Frame::NONE.fill(Color32::from_rgb(0xFA, 0xFA, 0xFB)).inner_margin(egui::Margin::symmetric(6, 1)))
             .show(ctx, |ui| self.ui_menubar(ui, ctx));
 
-        if self.show_toolbar {
-            egui::TopBottomPanel::top("toolbar")
-                .frame(egui::Frame::NONE.fill(WORKSPACE_BG).inner_margin(egui::Margin::symmetric(0, 7)))
-                .show(ctx, |ui| self.ui_toolbar(ui, ctx));
-        }
-
-        // Canvas fills the rest of the window; panels float above it like the original.
+        // Canvas fills the rest of the window; every panel floats above it like the original.
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(WORKSPACE_BG))
             .show(ctx, |ui| {
@@ -1818,6 +2525,8 @@ impl eframe::App for SketchApp {
             });
 
         self.ui_windows(ctx);
+        self.ui_toolbar_floating(ctx);
+        self.flush_settings(ctx);
 
         // Keep the toast overlay fading out on time.
         if !self.status.is_empty() && self.status_time != f64::MAX {

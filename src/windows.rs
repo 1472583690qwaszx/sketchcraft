@@ -34,6 +34,7 @@ impl SketchApp {
         self.win_guide(ctx);
         self.win_dialog(ctx);
         self.win_text(ctx);
+        self.win_rename(ctx);
     }
 
     // ---------------- Recover unsaved work ----------------
@@ -84,22 +85,43 @@ impl SketchApp {
     // ---------------- Floating Brush Palette (left) ----------------
 
     fn win_brush_palette(&mut self, ctx: &egui::Context) {
-        if !self.show_brush_palette {
+        if !self.show_brush_palette || self.ui_hidden {
             self.palette_rect = Rect::NOTHING;
+            self.palette_grip = Rect::NOTHING;
             return;
+        }
+        // Default: docked flush against the left edge just under the floating toolbar.
+        let dragging = self.update_ui_drag(ctx, crate::app::PanelKind::Palette);
+        let default_pos = Pos2::new(0.0, self.last_canvas.top() + 136.0);
+        let pos = self.palette_pos.unwrap_or(default_pos);
+        if !dragging && !self.palette_grip.is_negative() {
+            let start = ctx.input(|i| {
+                if i.pointer.primary_pressed() {
+                    i.pointer.interact_pos().filter(|p| self.palette_grip.contains(*p))
+                } else {
+                    None
+                }
+            });
+            if let Some(p) = start {
+                self.drag_ui = Some(crate::app::UiDrag {
+                    panel: crate::app::PanelKind::Palette,
+                    start_pointer: p,
+                    start_pos: pos,
+                });
+            }
         }
         let resp = egui::Window::new("sc_brush_palette")
             .title_bar(false)
             .resizable(false)
-            .movable(true)
+            .movable(false)
             .collapsible(false)
-            .default_pos([8.0, 130.0])
+            .current_pos(pos)
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(0xF7, 0xF7, 0xF9))
-                    .corner_radius(3)
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(0xBD, 0xC0, 0xC5)))
-                    .inner_margin(egui::Margin::symmetric(4, 4)),
+                    .fill(Color32::from_rgb(0xF6, 0xF6, 0xF7))
+                    .corner_radius(0)
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(0xC4, 0xC7, 0xCC)))
+                    .inner_margin(egui::Margin::symmetric(4, 3)),
             )
             .show(ctx, |ui| self.ui_brush_palette(ui, ctx));
         if let Some(r) = resp {
@@ -117,16 +139,28 @@ impl SketchApp {
             return;
         }
         let mut open = true;
-        let resp = egui::Window::new("Layer Editor")
-            .open(&mut open)
-            .default_pos([1012.0, 140.0])
+        let default = self.layer_editor_pos.unwrap_or_else(|| {
+            let c = self.last_canvas;
+            Pos2::new((c.right() - 252.0).max(c.left() + 8.0), c.top() + 124.0)
+        });
+        let mut win = egui::Window::new("Layer Editor").open(&mut open);
+        if self.layer_editor_force_pos {
+            win = win.current_pos(default);
+            self.layer_editor_force_pos = false;
+        }
+        let resp = win
             .default_size([238.0, 430.0])
             .min_width(220.0)
             .resizable(true)
             .collapsible(false)
             .show(ctx, |ui| self.ui_layers_panel(ui, ctx));
         if let Some(r) = resp {
-            self.layers_rect = r.response.rect;
+            let rect = r.response.rect;
+            self.layers_rect = rect;
+            if self.layer_editor_pos.map_or(true, |q| (q - rect.min).length() > 0.5) {
+                self.layer_editor_pos = Some(rect.min);
+                self.mark_settings_dirty();
+            }
         } else {
             self.layers_rect = Rect::NOTHING;
         }
@@ -140,8 +174,16 @@ impl SketchApp {
 
     fn win_brush_library(&mut self, ctx: &egui::Context) {
         let mut open = self.show_brush_library;
-        egui::Window::new("Brush Library")
-            .open(&mut open)
+        let default = self.brush_library_pos.unwrap_or_else(|| {
+            let c = self.last_canvas;
+            Pos2::new((c.center().x - 380.0).max(c.left() + 30.0), c.top() + 70.0)
+        });
+        let mut win = egui::Window::new("Brush Library").open(&mut open);
+        if self.brush_library_force_pos {
+            win = win.current_pos(default);
+            self.brush_library_force_pos = false;
+        }
+        let resp = win
             .default_size([760.0, 600.0])
             .min_width(560.0)
             .resizable(true)
@@ -160,6 +202,7 @@ impl SketchApp {
                 });
                 ui.separator();
                 let group = crate::brush::preset_groups()[self.lib_group.min(crate::brush::preset_groups().len() - 1)];
+                let mut lib_action: Option<(usize, u8)> = None;
                 ui.horizontal_top(|ui| {
                     // left: preset list in this group
                     ui.vertical(|ui| {
@@ -197,6 +240,36 @@ impl SketchApp {
                                     self.tool = Tool::Brush;
                                     self.crop_rect = None;
                                 }
+                                resp.context_menu(|ui| {
+                                    ui.label(egui::RichText::new(&self.presets[i].name).size(11.0).strong().color(TEXT));
+                                    ui.separator();
+                                    if ui.button("Select Brush").clicked() {
+                                        lib_action = Some((i, 0));
+                                        ui.close();
+                                    }
+                                    if ui.button("Edit Properties (sliders)").clicked() {
+                                        lib_action = Some((i, 1));
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if ui.button("Duplicate").clicked() {
+                                        lib_action = Some((i, 2));
+                                        ui.close();
+                                    }
+                                    if ui.button("Rename…").clicked() {
+                                        lib_action = Some((i, 3));
+                                        ui.close();
+                                    }
+                                    if ui.add_enabled(self.presets.len() > 1, egui::Button::new("Delete")).clicked() {
+                                        lib_action = Some((i, 4));
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if ui.add_enabled(self.presets[i].builtin, egui::Button::new("Reset to Default")).clicked() {
+                                        lib_action = Some((i, 5));
+                                        ui.close();
+                                    }
+                                });
                             }
                         });
                     });
@@ -357,7 +430,17 @@ impl SketchApp {
                         });
                     });
                 });
+                if let Some((i, k)) = lib_action {
+                    self.apply_brush_palette_action(ctx, i, k);
+                }
             });
+        if let Some(r) = resp {
+            let p = r.response.rect.min;
+            if self.brush_library_pos.map_or(true, |q| (q - p).length() > 0.5) {
+                self.brush_library_pos = Some(p);
+                self.mark_settings_dirty();
+            }
+        }
         if !open {
             self.show_brush_library = false;
         }
@@ -367,7 +450,19 @@ impl SketchApp {
 
     fn win_color_editor(&mut self, ctx: &egui::Context) {
         let mut open = self.show_color_editor;
-        egui::Window::new("Color Editor").open(&mut open).default_size([300.0, 520.0]).resizable(true).show(ctx, |ui| {
+        let default = self.color_editor_pos.unwrap_or_else(|| {
+            let c = self.last_canvas;
+            Pos2::new((c.right() - 316.0).max(c.left() + 8.0), c.top() + 62.0)
+        });
+        let mut win = egui::Window::new("Color Editor").open(&mut open);
+        if self.color_editor_force_pos {
+            win = win.current_pos(default);
+            self.color_editor_force_pos = false;
+        }
+        let ce_resp = win
+            .default_size([300.0, 520.0])
+            .resizable(true)
+            .show(ctx, |ui| {
             // --- SV square ---
             let size = 220.0f32;
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(size, size), Sense::click_and_drag());
@@ -559,6 +654,13 @@ impl SketchApp {
                 }
             });
         });
+        if let Some(r) = ce_resp {
+            let p = r.response.rect.min;
+            if self.color_editor_pos.map_or(true, |q| (q - p).length() > 0.5) {
+                self.color_editor_pos = Some(p);
+                self.mark_settings_dirty();
+            }
+        }
         if !open {
             self.show_color_editor = false;
         }
@@ -568,7 +670,19 @@ impl SketchApp {
 
     fn win_custom_colors(&mut self, ctx: &egui::Context) {
         let mut open = self.show_custom_colors;
-        egui::Window::new("Custom Colors").open(&mut open).default_size([280.0, 260.0]).resizable(false).show(ctx, |ui| {
+        let default = self.custom_colors_pos.unwrap_or_else(|| {
+            let c = self.last_canvas;
+            Pos2::new((c.right() - 292.0).max(c.left() + 8.0), (c.bottom() - 290.0).max(c.top() + 8.0))
+        });
+        let mut win = egui::Window::new("Custom Colors").open(&mut open);
+        if self.custom_colors_force_pos {
+            win = win.current_pos(default);
+            self.custom_colors_force_pos = false;
+        }
+        let cc_resp = win
+            .default_size([280.0, 260.0])
+            .resizable(false)
+            .show(ctx, |ui| {
             ui.label(egui::RichText::new("Click a swatch to paint with it. Right-click removes it.").size(11.0).color(MUTED));
             ui.add_space(4.0);
             let mut remove: Option<usize> = None;
@@ -611,6 +725,13 @@ impl SketchApp {
                 }
             });
         });
+        if let Some(r) = cc_resp {
+            let p = r.response.rect.min;
+            if self.custom_colors_pos.map_or(true, |q| (q - p).length() > 0.5) {
+                self.custom_colors_pos = Some(p);
+                self.mark_settings_dirty();
+            }
+        }
         if !open {
             self.show_custom_colors = false;
         }
@@ -620,7 +741,7 @@ impl SketchApp {
 
     fn win_prefs(&mut self, ctx: &egui::Context) {
         let mut open = self.show_prefs;
-        egui::Window::new("Preferences").open(&mut open).default_size([360.0, 320.0]).resizable(false).show(ctx, |ui| {
+        egui::Window::new("Preferences").open(&mut open).default_size([400.0, 560.0]).resizable(false).show(ctx, |ui| {
             ui.label(egui::RichText::new("Tools").size(12.0).strong().color(TEXT));
             ui.add_space(2.0);
             ui.horizontal(|ui| {
@@ -648,8 +769,46 @@ impl SketchApp {
                 }
             });
             ui.separator();
+            ui.label(egui::RichText::new("Tablet & Pressure").size(12.0).strong().color(TEXT));
+            ui.add_space(2.0);
+            let mut pchanged = false;
+            pchanged |= ui.checkbox(&mut self.pressure_enabled, "Enable pen pressure sensitivity").changed();
+            ui.add_enabled_ui(self.pressure_enabled, |ui| {
+                pchanged |= ui.checkbox(&mut self.pressure_size, "Pressure controls brush size").changed();
+                ui.horizontal(|ui| {
+                    ui.label("Min size at lightest touch");
+                    pchanged |= ui.add(egui::Slider::new(&mut self.pressure_min_size, 0.05..=1.0).show_value(false)).changed();
+                    ui.label(format!("{:.0}%", self.pressure_min_size * 100.0));
+                });
+                pchanged |= ui.checkbox(&mut self.pressure_opacity, "Pressure controls opacity / flow").changed();
+                ui.horizontal(|ui| {
+                    ui.label("Min opacity at lightest touch");
+                    pchanged |= ui.add(egui::Slider::new(&mut self.pressure_min_opacity, 0.05..=1.0).show_value(false)).changed();
+                    ui.label(format!("{:.0}%", self.pressure_min_opacity * 100.0));
+                });
+            });
+            let status = match self.pen_pressure {
+                Some(p) => format!("Pen pressure: live ({:.0}%)", p * 100.0),
+                None if crate::tablet::device_seen() => "Pen pressure: pen detected (move the pen to update).".to_string(),
+                None => "Pen pressure: no pen input yet (mouse = 100%).".to_string(),
+            };
+            ui.label(egui::RichText::new(status).size(10.5).color(if self.pen_active() { ACCENT } else { MUTED }));
+            ui.label(
+                egui::RichText::new("Windows: works with pens that report Windows Ink pressure (most Wacom/Huion/XP-Pen/Surface pens).\nLinux: reads ABS_PRESSURE from the tablet's evdev node automatically.")
+                    .size(9.5)
+                    .color(MUTED),
+            );
+            ui.horizontal(|ui| {
+                ui.label("Test pressure (mouse, 0 = off)");
+                pchanged |= ui.add(egui::Slider::new(&mut self.sim_pressure, 0.0..=1.0)).changed();
+                ui.label(if self.sim_pressure > 0.001 { format!("{:.0}%", self.sim_pressure * 100.0) } else { "off".into() });
+            });
+            if pchanged {
+                self.mark_settings_dirty();
+            }
+            ui.separator();
             ui.label(egui::RichText::new("Controls").size(12.0).strong().color(TEXT));
-            ui.label(egui::RichText::new("Space + drag or middle-drag: pan  ·  Scroll: zoom  ·  [ ]: brush size\nShift + drag: straight line  ·  Right-click: Lagoon menu  ·  Ctrl+Z / Ctrl+Shift+Z: undo / redo\nCtrl+A select all  ·  Ctrl+Shift+I invert  ·  Ctrl+D deselect  ·  Shift/Alt while selecting: add / subtract\nCtrl+S save project  ·  Ctrl+Shift+S export PNG  ·  Enter apply crop  ·  Esc cancel").size(10.5).color(MUTED));
+            ui.label(egui::RichText::new("Space + drag or middle-drag: pan  ·  Scroll: zoom  ·  [ ]: brush size  ·  Tab: hide panels\nShift + drag: straight line  ·  Right-click canvas: Lagoon menu  ·  Ctrl+Z / Ctrl+Shift+Z: undo / redo\nCtrl+A select all  ·  Ctrl+Shift+I invert  ·  Ctrl+D deselect  ·  Shift/Alt while selecting: add / subtract\nCtrl+S save project  ·  Ctrl+Shift+S export PNG  ·  Enter apply crop  ·  Esc cancel\nDrag ⋮⋮ grips / hollow Lagoon to rearrange components  ·  Right-click layers & brushes for menus").size(10.5).color(MUTED));
         });
         if !open {
             self.show_prefs = false;
@@ -657,6 +816,61 @@ impl SketchApp {
     }
 
     // ---------------- About ----------------
+
+    // ---------------- Rename dialog (layers / brushes) ----------------
+
+    fn win_rename(&mut self, ctx: &egui::Context) {
+        let Some(mut dlg) = self.rename_dialog.take() else { return };
+        let mut done = false;
+        let mut commit = false;
+        egui::Window::new("Rename")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(260.0);
+                let what = match dlg.kind {
+                    crate::app::RenameKind::Layer(_) => "Layer name",
+                    crate::app::RenameKind::Brush(_) => "Brush preset name",
+                };
+                ui.label(egui::RichText::new(what).size(11.0).color(MUTED));
+                let resp = ui.add(egui::TextEdit::singleline(&mut dlg.text).desired_width(240.0));
+                resp.request_focus();
+                if dlg.select_all {
+                    let len = dlg.text.chars().count();
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
+                        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(len),
+                        )));
+                        state.store(ui.ctx(), resp.id);
+                    }
+                    dlg.select_all = false;
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    commit = true;
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    done = true;
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new(egui::RichText::new("Rename").color(Color32::WHITE)).fill(ACCENT)).clicked() {
+                        commit = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        done = true;
+                    }
+                });
+            });
+        if commit && !dlg.text.trim().is_empty() {
+            self.commit_rename(dlg.kind, dlg.text.clone());
+            done = true;
+        }
+        if !done {
+            self.rename_dialog = Some(dlg);
+        }
+    }
 
     fn win_about(&mut self, ctx: &egui::Context) {
         let mut open = self.show_about;

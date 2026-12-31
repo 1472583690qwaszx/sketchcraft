@@ -9,6 +9,8 @@ mod history;
 mod io;
 mod skbrushes;
 mod store;
+mod settings;
+mod tablet;
 mod tools;
 mod ui;
 mod windows;

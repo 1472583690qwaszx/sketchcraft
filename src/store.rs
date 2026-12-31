@@ -44,6 +44,10 @@ pub fn recent_path() -> Option<PathBuf> {
     Some(data_dir()?.join(RECENT_NAME))
 }
 
+pub fn settings_path() -> Option<PathBuf> {
+    Some(data_dir()?.join(crate::settings::SETTINGS_NAME))
+}
+
 /// Delete the autosave snapshot (called after a real save or when the user discards it).
 pub fn clear_autosave() {
     if let Some(p) = autosave_path() {
