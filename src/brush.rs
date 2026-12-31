@@ -594,6 +594,28 @@ fn smudge_single(
     touched
 }
 
+/// Symmetry mode used while stamping brush dabs.
+/// `X` mirrors across the horizontal centre line (top/bottom), `Y` across the vertical
+/// centre line (left/right), `Radial` stamps the 4-way mirrored set.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SymMode {
+    Off,
+    X,
+    Y,
+    Radial,
+}
+
+impl SymMode {
+    pub fn from_code(v: u8) -> Self {
+        match v {
+            1 => Self::Y,
+            2 => Self::X,
+            3 => Self::Radial,
+            _ => Self::Off,
+        }
+    }
+}
+
 pub struct Stroke {
     pub blend: DabBlend,
     pub params: BrushParams,
@@ -613,7 +635,7 @@ pub struct Stroke {
     pub rng: Rng,
     pub angle_rad: f32,
     pub bbox: Option<BBox>,
-    pub sym: bool,
+    pub sym_mode: SymMode,
     pub stamp: Option<std::sync::Arc<StampTex>>,
     /// Current pen pressure (0..=1); set by the input layer before each segment.
     pub pressure: f32,
@@ -629,6 +651,7 @@ impl Stroke {
     pub fn new(params: &BrushParams, color: [u8; 3], opacity: f32, seed: u64, sym: bool) -> Self {
         let angle_rad = params.angle.to_radians();
         Self {
+            sym_mode: if sym { SymMode::Y } else { SymMode::Off },
             blend: params.blend,
             params: params.clamped(),
             rgb: [color[0] as f32 / 255.0, color[1] as f32 / 255.0, color[2] as f32 / 255.0],
@@ -643,7 +666,6 @@ impl Stroke {
             rng: Rng::new(seed),
             angle_rad,
             bbox: None,
-            sym,
             stamp: None,
             pressure: 1.0,
             pressure_prev: 1.0,
@@ -662,6 +684,11 @@ impl Stroke {
     pub fn set_pressure_response(&mut self, size_min: f32, alpha_min: f32) {
         self.pressure_size_min = size_min.clamp(0.02, 1.0);
         self.pressure_alpha_min = alpha_min.clamp(0.02, 1.0);
+    }
+
+    /// Set the symmetry mode used by subsequent dabs (X / Y / Radial 4-way mirror).
+    pub fn set_sym_mode(&mut self, mode: SymMode) {
+        self.sym_mode = mode;
     }
 
     /// Attach (or clear) an image stamp; when set the dab coverage comes from the stamp texture.
@@ -809,7 +836,7 @@ impl Stroke {
         } else {
             None
         };
-        let sym = self.sym;
+        let sym = self.sym_mode;
         let mut acc: Option<BBox> = None;
         {
             let blend = self.blend;
@@ -830,11 +857,36 @@ impl Stroke {
             if let Some(b) = paint(px, py, shift) {
                 union(&mut acc, b);
             }
-            if sym && ctx.w > 1 {
-                let mx = (ctx.w as f32) - px;
-                let msh = shift.map(|(sx, sy)| (-sx, sy));
-                if let Some(b) = paint(mx, py, msh) {
+            let mut mirrored = |cx: f32, cy: f32, fx: bool, fy: bool| {
+                let msh = shift.map(|(sx, sy)| (if fx { -sx } else { sx }, if fy { -sy } else { sy }));
+                if let Some(b) = paint(cx, cy, msh) {
                     union(&mut acc, b);
+                }
+            };
+            let wf = ctx.w as f32;
+            let hf = ctx.h as f32;
+            match sym {
+                SymMode::Off => {}
+                SymMode::Y => {
+                    if ctx.w > 1 {
+                        mirrored(wf - px, py, true, false);
+                    }
+                }
+                SymMode::X => {
+                    if ctx.h > 1 {
+                        mirrored(px, hf - py, false, true);
+                    }
+                }
+                SymMode::Radial => {
+                    if ctx.w > 1 {
+                        mirrored(wf - px, py, true, false);
+                    }
+                    if ctx.h > 1 {
+                        mirrored(px, hf - py, false, true);
+                    }
+                    if ctx.w > 1 && ctx.h > 1 {
+                        mirrored(wf - px, hf - py, true, true);
+                    }
                 }
             }
         }

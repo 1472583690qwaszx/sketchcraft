@@ -34,6 +34,15 @@ pub struct Settings {
     pub pressure_opacity: bool,
     pub pressure_min_size: f32,
     pub pressure_min_opacity: f32,
+    // ---- interaction (round-8) ----
+    /// Two-finger pan / pinch / rotate and multi-finger taps & swipes.
+    pub touch_gestures: bool,
+    /// When on, finger touch never draws (only pen / mouse draws); gestures still work.
+    pub pen_mode: bool,
+    /// Brush outline mode: 0 = auto, 1 = always, 2 = off.
+    pub brush_outline_mode: u8,
+    pub brush_crosshair: bool,
+    pub brush_stamp: bool,
 }
 
 impl Default for Settings {
@@ -53,6 +62,11 @@ impl Default for Settings {
             pressure_opacity: false,
             pressure_min_size: 0.20,
             pressure_min_opacity: 0.35,
+            touch_gestures: true,
+            pen_mode: false,
+            brush_outline_mode: 0,
+            brush_crosshair: false,
+            brush_stamp: false,
         }
     }
 }
@@ -62,6 +76,7 @@ impl Settings {
         self.lagoon_corner = self.lagoon_corner.min(CORNER_TOP_RIGHT);
         self.pressure_min_size = self.pressure_min_size.clamp(0.05, 1.0);
         self.pressure_min_opacity = self.pressure_min_opacity.clamp(0.05, 1.0);
+        self.brush_outline_mode = self.brush_outline_mode.min(2);
         self
     }
 

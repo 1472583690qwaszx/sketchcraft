@@ -93,3 +93,44 @@ cargo test --release                          # 48 项内核测试
 ## 工程格式
 
 `.skcraft`：`SKCRAFT1`（8 字节） + u32 LE JSON 头长度 + `DocMeta` JSON + 每图层 u32 LE PNG 长度 + PNG 字节。
+
+## round-8：交互对齐原版（展开环 / 标记菜单 / 导航 Puck / 引导 / 对称 / 触控手势）
+
+### 右键/长按展开的 Puck 环（Lagoon Menu）
+- **右键按住 Brush Puck 或 Color Puck**（或**长按 Lagoon 菜单图标**约 0.35 秒）弹出 8 槽环形快捷面板，按钮为方块图标：`Ruler (R)`、`Ellipse (E)`、`Layers`、`Symmetry X (X)`、`Symmetry Y (Y)`、`Actual Size (Ctrl+Alt+0)`、`Zoom / Rotate / Move Canvas (Spacebar)`、`Fit to View (Ctrl+0)`；拖到槽位高亮并显示 `名称 (快捷键)` 胶囊提示，松开执行，松开在空白处则收起。
+- 环与标记菜单位于**前景层**，浮在 Layer Editor 等浮动窗口之上。
+
+### 轻按长按标记菜单（marking menu）
+- **长按 Lagoon 任一图标**弹出径向子菜单（原版 Tap-hold 行为）：适配/旋转/全屏/切换 UI；笔刷预设（按当前分组取 8 支）；8 个颜色色卡；指针/选区/裁剪/文字工具；图层操作。**长按 Layer Editor 的图层行**同样弹出 8 槽图层菜单（New / Duplicate / Delete / Rename / Move Up / Move Down / Merge Down / Lock-Unlock），松开在按钮上执行并吞掉该次行点击。
+- 中心圆显示被按住的 Lagoon 图标；悬停按钮高亮并显示底部胶囊标签。
+
+### 空格导航 Puck（Zoom / Rotate / Move Canvas）
+- **按住空格**在指针处（不在画布则在画布中心）显示导航 Puck：**蓝色中心放大镜圆**拖动 = 缩放；**外环**拖动 = 平移（四向小三角）；**底部旋钮**拖动 = 旋转视图；外圈 `×` 关闭固定（持久）的 Puck。松开空格收起。
+- 视图旋转 `self.view_rot` 参与 `doc_to_screen / screen_to_doc / zoom_at / rotate_about / fit_view`；画布用 4 顶点 Mesh 贴图随旋转绘制，选区轮廓/预览/裁剪全部经同一变换。`9` 左旋、`0` 右旋 90°（toast 提示），View 菜单 `Reset Rotation`。
+- `Ctrl+0` Fit to View，`Ctrl+Alt+0` Actual Size，`Ctrl+Alt+J` 切换全屏。
+
+### 引导（Ruler / Ellipse）与对称
+- `R` 切换直尺引导（刻度线 + 两个端点手柄旋转/缩放 + 中心点拖动），`E` 切换椭圆引导（轮廓 + 长短轴手柄 + 中心点）；二者互斥。自由笔触（Brush/Eraser/Smudge）实时吸附到引导轮廓（`guide.rs` 纯函数约束，端到端单测覆盖）。
+- 对称扩展为 `SymMode { Off, X, Y, Radial }`：`X` 上下镜像、`Y` 左右镜像、`Radial` 四向；`brush.rs` 镜像 dab 并对 smudge 位移向量按轴翻转向量。Image ▸ Symmetry ▸ 与 View 菜单、工具栏按钮同步开关。
+
+### 菜单栏补齐（对齐原版条目）
+- **File**：New ▸（New Empty Flipbook… / New Flipbook from Image Sequence… / 新画布尺寸）、Open…、Open Recent ▸、Save、Save As…、Send a Copy As…、Add Image…、Add Images as Frames、Import Brush Pack、Export ▸、Page Setup…、Print…、Send Mail…、Exit；保留原版快捷键标注（Ctrl+N/O/S/Shift+S/P、Ctrl+Q）。
+- **Edit**：Undo / Redo / Cut / Copy / **Copy Merged (Ctrl+Shift+C)** / Paste / Clear / Select All / Deselect / Invert Selection / Fill Selection / Transform Selection ▸ / **Stylus Responsiveness…** / Preferences… (Ctrl+,)。
+- **Image**：**Image Size…**、**Canvas Size…**（居中）、Crop (C)、Crop to Selection、Apply Crop、**Adjust ▸**（Brightness/Contrast…、Hue/Saturation…、Color Balance…、Grayscale、Invert）、Rotate Image 90° CCW / CW、Mirror Canvas、Flip Canvas Vertically、Mirror Layer、Flip Layer Vertically、Symmetry ▸（X / Y / Radial / Free Symmetry / Off）、Flatten Image、Merge Down。
+- **View**：Zoom In / Out、100% / Fit to View / Actual Size、Rotate Canvas Left (9) / Right (0) / Reset Rotation、Toggle Fullscreen (Ctrl+Alt+J)、Toggle UI (T)、Symmetry X / Y、**Brush Crosshair**、**Brush Stamp**、**Brush Outline ▸（Auto / Always / Off）**、**Guides ▸（Ruler / Ellipse）**。
+- **Window**：Toolbar / Lagoon / Color Puck / Brush Puck / Brush Palette / Brush Library / Layer Editor / Color Editor / Custom Colors、Collect Windows、Default Layout。
+- **Help**：Sketchcraft Help (F1)、What's New、Sketchbook Blog、Download Free Extras、About Sketchcraft。
+- 对话框：`win_size_dialog`（Image Size / Canvas Size，当前/半/双快捷按钮，校验整数像素）、`win_adjust_dialog`（滑块实时调参 + Apply/Cancel，Esc 关闭）、`win_stylus`（Stylus Responsiveness：压感开关与最小倍率）；应用后统一入历史可 Undo。像素变换抽为 `tools::adjust_pixel` 纯函数单测覆盖。
+
+### 触控手势（对照 Sketchbook Pro 手势文档）
+- `gesture.rs`：`two_finger_delta(prev, cur)` 由两指质心/距离/角度差给出 `{pan, zoom, rot}`（zoom 限 0.5..2.0）；`TapTracker` 分类 2/3 指轻点、双击与三指滑动。
+- 手势 → 动作：**双指拖 = 平移、张开/捏合 = 缩放、扭转 = 旋转视图**；**双指双击 = Fit to View**；**三指单击 = Undo**；**三指双击 = 切换全屏**；**三指左滑 = Undo、右滑 = Redo、上滑 = Color Editor、下滑 = Brush Library**。
+- **单指在画布上可绘制**（带 `Event::Touch.force` 压感）；多指落下时立即取消单指笔触并吞掉后续单指直到全部抬起（`cancel_touch_stroke`）；首选项 `Touch & Gestures` 可关闭触控手势或开启 **Pen Mode**（忽略单指绘制，仅用于手势/平移缩放）。手势期间状态条显示 `缩放% · 角度°`。
+- 设置持久化：`touch_gestures / pen_mode / brush_outline_mode / brush_crosshair / brush_stamp` 写入 `settings.json`。
+
+### 快捷键（对齐原版）
+`R` Ruler 引导、`E` Ellipse 引导、`X` / `Y` 对称 X / Y、`T` 切换 UI、`9` / `0` 旋转视图、`F1` 帮助、`C` 裁剪工具、`Space` 按住导航 Puck（仍可空格拖动平移）、`Ctrl+,` 首选项、`Ctrl+Shift+C` Copy Merged、`Ctrl+Alt+0` 实际大小、`Ctrl+Alt+J` 全屏；`Tab` 仍为隐藏/恢复面板。原先冲突的矩形(R)/橡皮(E)/文字(T)工具快捷键让位给原版语义，仍可从工具栏与标记菜单选择。
+
+### 验证
+- `cargo test --release`：**54 passed**（新增 6 项：`two_finger_delta_pan_zoom_rotate`、`tap_tracker_three_finger_tap_and_swipes`、`symmetry_x_and_radial_mirror_dabs`、`ruler_and_ellipse_guides_constrain`、`ring_and_marking_slot_hit_tests`、`adjust_pixel_kinds`）。
+- Xvfb + xdotool 走查截图见 `checks/round-8/`；Windows 交叉编译在 Wine 下 `--screenshot` 通过。

@@ -81,20 +81,20 @@ impl Tool {
         match self {
             Tool::Crop => "C",
             Tool::Brush => "B",
-            Tool::Eraser => "E",
+            Tool::Eraser => "",
             Tool::Smudge => "S",
             Tool::Pick => "I",
             Tool::Bucket => "F",
             Tool::Gradient => "G",
             Tool::Line => "L",
-            Tool::Rect => "R",
+            Tool::Rect => "",
             Tool::Ellipse => "O",
             Tool::SelectRect => "M",
             Tool::SelectEllipse => "N",
             Tool::Lasso => "Q",
             Tool::MagicWand => "W",
             Tool::Move => "V",
-            Tool::Text => "T",
+            Tool::Text => "",
         }
     }
 }
@@ -1032,4 +1032,42 @@ pub fn rotate_clip_ccw(c: &Clip) -> Clip {
         }
     }
     Clip { w: nw, h: nh, rgba, mask, ox: c.ox, oy: c.oy }
+}
+
+/// Colour-adjust one RGBA pixel for Image ▸ Adjust.
+///
+/// `kind`: 0 Brightness/Contrast (`p0` brightness −100..100, `p1` contrast −100..100),
+/// 1 Hue/Saturation (`p0` hue shift °, `p1` saturation −100..100), 2 Color Balance
+/// (`p0` cyan↔red, `p1` magenta↔green, `p2` yellow↔blue), 3 Grayscale, 4 Invert.
+/// Alpha is preserved; fully transparent pixels are returned unchanged.
+pub fn adjust_pixel(kind: u8, px: [u8; 4], p0: f32, p1: f32, p2: f32) -> [u8; 4] {
+    let (r, g, b, a) = (px[0], px[1], px[2], px[3]);
+    if a == 0 {
+        return px;
+    }
+    let out = match kind {
+        0 => {
+            let add = p0 * 2.55;
+            let f = if p1 >= 0.0 { (1.0 + p1 / 100.0).powi(2) } else { (1.0 + p1 / 100.0).max(0.0) };
+            let map = |v: u8| -> u8 { ((v as f32 - 128.0) * f + 128.0 + add).clamp(0.0, 255.0) as u8 };
+            [map(r), map(g), map(b)]
+        }
+        1 => {
+            let (h, s, v) = crate::app::rgb_to_hsv([r, g, b]);
+            let nh = (h + p0 / 360.0).rem_euclid(1.0);
+            let ns = (s * (1.0 + p1 / 100.0)).clamp(0.0, 1.0);
+            crate::app::hsv_to_rgb(nh, ns, v)
+        }
+        2 => [
+            (r as f32 + p0 * 2.55).clamp(0.0, 255.0) as u8,
+            (g as f32 + p1 * 2.55).clamp(0.0, 255.0) as u8,
+            (b as f32 + p2 * 2.55).clamp(0.0, 255.0) as u8,
+        ],
+        3 => {
+            let l = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32 + 0.5) as u8;
+            [l, l, l]
+        }
+        _ => [255 - r, 255 - g, 255 - b],
+    };
+    [out[0], out[1], out[2], a]
 }

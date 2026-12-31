@@ -2,7 +2,10 @@
 //! the on-canvas Brush Puck and Color Puck, the bottom-left Lagoon arc and radial menu,
 //! plus the transient toast pill and view hint.
 
-use crate::app::{hsv_to_rgb, DragAxis, LayoutTarget, SketchApp, WORKSPACE_BG};
+use crate::app::{
+    hsv_to_rgb, mark_slot_pos, ring_slot_pos, DragAxis, GuidePart, LayoutTarget, MarkIcon, MarkingKind, NavMode, SketchApp,
+    MARK_BUTTON, MARK_RADIUS, NAV_RADIUS, RING_BUTTON, RING_RADIUS, RING_SLOTS, WORKSPACE_BG,
+};
 use crate::tools::Tool;
 use crate::ui::ACCENT;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
@@ -80,7 +83,7 @@ pub fn lagoon_center(canvas: Rect, corner: u8) -> Pos2 {
 /// Six mode buttons sitting on the Lagoon band, from one edge down to the corner.
 pub fn lagoon_band_items(canvas: Rect, corner: u8) -> [(Pos2, &'static str); 6] {
     let angles = [-86.0f32, -73.5, -61.0, -48.5, -36.0, -24.0];
-    let labels = ["Reset View", "Vertical Symmetry", "Brush Library", "Color Editor", "Pointer Tool", "Layer Editor"];
+    let labels = ["Fit to View", "Lagoon Menu", "Brush Library", "Color Editor", "Pointer Tool", "Layer Editor"];
     let mut out = [Pos2::ZERO, Pos2::ZERO, Pos2::ZERO, Pos2::ZERO, Pos2::ZERO, Pos2::ZERO];
     for i in 0..6 {
         let (u, v) = local_arc(LAGOON_R_MID, angles[i]);
@@ -183,33 +186,41 @@ impl SketchApp {
         let painter = ui.painter_at(canvas);
         painter.rect_filled(canvas, 0, WORKSPACE_BG);
 
-        // document rect on screen
-        let origin = canvas.min + self.pan;
-        let doc_size = Vec2::new(self.doc.width as f32 * self.zoom, self.doc.height as f32 * self.zoom);
-        let doc_rect = Rect::from_min_size(origin, doc_size);
+        // document quad on screen (rotated by view_rot around the view centre)
+        let wf = self.doc.width as f32;
+        let hf = self.doc.height as f32;
+        let c00 = self.doc_to_screen(canvas, 0.0, 0.0);
+        let c10 = self.doc_to_screen(canvas, wf, 0.0);
+        let c11 = self.doc_to_screen(canvas, wf, hf);
+        let c01 = self.doc_to_screen(canvas, 0.0, hf);
 
-        // soft shadow + border + image
-        painter.rect_filled(
-            Rect::from_min_size(origin + Vec2::new(2.0, 3.0), doc_size),
-            1,
-            Color32::from_black_alpha(26),
-        );
-        painter.rect_filled(
-            Rect::from_min_size(origin + Vec2::new(0.0, 1.5), doc_size),
-            1,
-            Color32::from_black_alpha(14),
-        );
-        if let Some(tex) = &self.tex {
-            painter.image(
-                tex.id(),
-                doc_rect,
-                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
+        // soft shadow (two offset quads) + image + border
+        for (off, alpha) in [(Vec2::new(2.0, 3.0), 26u8), (Vec2::new(0.0, 1.5), 14u8)] {
+            let mut m = egui::Mesh::default();
+            let col = Color32::from_black_alpha(alpha);
+            for pt in [c00 + off, c10 + off, c11 + off, c01 + off] {
+                m.vertices.push(egui::epaint::Vertex { pos: pt, uv: egui::epaint::WHITE_UV, color: col });
+            }
+            m.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+            painter.add(m);
         }
-        painter.rect_stroke(doc_rect, 0, Stroke::new(1.0, Color32::from_rgb(0xC3, 0xC6, 0xCA)), StrokeKind::Outside);
+        if let Some(tex) = &self.tex {
+            let mut m = egui::Mesh::default();
+            let uvs = [Pos2::new(0.0, 0.0), Pos2::new(1.0, 0.0), Pos2::new(1.0, 1.0), Pos2::new(0.0, 1.0)];
+            for (pt, uv) in [c00, c10, c11, c01].iter().zip(uvs.iter()) {
+                m.vertices.push(egui::epaint::Vertex { pos: *pt, uv: *uv, color: Color32::WHITE });
+            }
+            m.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+            m.texture_id = tex.id();
+            painter.add(m);
+        }
+        let border = Stroke::new(1.0, Color32::from_rgb(0xC3, 0xC6, 0xCA));
+        painter.line_segment([c00, c10], border);
+        painter.line_segment([c10, c11], border);
+        painter.line_segment([c11, c01], border);
+        painter.line_segment([c01, c00], border);
 
-        let to_screen = |x: f32, y: f32| -> Pos2 { canvas.min + self.pan + Vec2::new(x * self.zoom, y * self.zoom) };
+        let to_screen = |x: f32, y: f32| -> Pos2 { self.doc_to_screen(canvas, x, y) };
 
         // ---- selection outline: true mask contour so add/subtract, lasso and wand shapes show correctly ----
         if let Some(sel) = &self.selection {
@@ -364,11 +375,18 @@ impl SketchApp {
         let lag_inner = lagoon_inner(canvas, lag_corner);
         let hover = hover_pos(ctx);
 
+        // ---- guide overlays (Ruler / Ellipse snap guides) ----
+        self.draw_guides(&painter, canvas);
+
         // ---- brush outline cursor ----
-        if self.show_brush_cursor
-            && self.stroke.is_none()
-            && self.drag_tool.is_none()
+        let outline_ok = self.outline_mode != 2
+            && (self.outline_mode == 1 || (self.stroke.is_none() && self.drag_tool.is_none()));
+        if outline_ok
+            && self.show_brush_cursor
             && self.lagoon.is_none()
+            && self.puck_ring.is_none()
+            && self.marking.is_none()
+            && self.nav_drag.is_none()
             && !self.ui_hidden
         {
             if let (Some(p), Some((dx, dy))) = (self.cursor_screen, self.cursor_doc) {
@@ -377,10 +395,29 @@ impl SketchApp {
                     || (self.show_color_puck
                         && (p.distance(color_puck) < 44.0 || p.distance(color_puck_grip(color_puck)) < PUCK_GRIP_RADIUS + 3.0));
                 let over_arc = self.show_lagoon && over_lagoon(canvas, lag_corner, p);
-                if canvas.contains(p) && !over_puck && !over_arc && matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Smudge) {
+                let over_nav = self.nav_puck.map_or(false, |np| p.distance(np.pos) <= 92.0);
+                let over_ring = self.puck_ring.as_ref().map_or(false, |r| p.distance(r.center) <= 96.0);
+                if self.brush_crosshair && canvas.contains(p) && !over_puck && !over_arc && !over_nav && !over_ring {
+                    let ch = Color32::from_rgb(20, 20, 20);
+                    let arm = 7.0;
+                    painter.line_segment([p + Vec2::new(-arm, 0.0), p + Vec2::new(arm, 0.0)], Stroke::new(1.2, ch));
+                    painter.line_segment([p + Vec2::new(0.0, -arm), p + Vec2::new(0.0, arm)], Stroke::new(1.2, ch));
+                    painter.circle_stroke(p, 1.6, Stroke::new(1.0, Color32::WHITE));
+                }
+                if canvas.contains(p) && !over_puck && !over_arc && !over_nav && !over_ring && matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Smudge) {
                     let params = self.active_params();
                     let r = (params.size * 0.5 * self.zoom).clamp(1.5, 600.0);
                     let c = to_screen(dx.round(), dy.round());
+                    if self.brush_stamp {
+                        // Brush Stamp: show the active tip colour / opacity inside the outline
+                        let col = match self.tool {
+                            Tool::Eraser => Color32::from_rgb(0x7C, 0x83, 0x8C),
+                            Tool::Smudge => Color32::from_rgb(0x6E, 0x8A, 0xA8),
+                            _ => Color32::from_rgb(self.fg[0], self.fg[1], self.fg[2]),
+                        };
+                        let a = (params.opacity * 0.55 * 255.0).clamp(0.0, 255.0) as u8;
+                        painter.circle_filled(c, r, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), a));
+                    }
                     painter.circle_stroke(c, r, Stroke::new(1.3, Color32::from_rgba_unmultiplied(20, 20, 20, 210)));
                     painter.circle_stroke(c, r + 1.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 190)));
                     if r < 3.0 {
@@ -525,7 +562,10 @@ impl SketchApp {
             let params = self.active_params();
             let dragging = self.puck_drag.is_some();
             let moving = matches!(self.layout_drag, Some(d) if d.target == LayoutTarget::BrushPuck);
-            let hot = dragging || moving || hover.map_or(false, |p| p.distance(bp) <= 43.0);
+            let hot = (dragging || moving || hover.map_or(false, |p| p.distance(bp) <= 43.0))
+                && self.puck_ring.is_none()
+                && self.marking.is_none()
+                && self.lagoon.is_none();
             painter.circle_filled(bp + Vec2::new(0.0, 3.0), 40.0, Color32::from_black_alpha(38));
             painter.circle_filled(bp, 39.0, Color32::from_rgb(0xE9, 0xEB, 0xEE));
             painter.circle_filled(bp, 36.5, Color32::from_rgb(0xFA, 0xFB, 0xFC));
@@ -627,7 +667,10 @@ impl SketchApp {
             let cp = color_puck;
             let grip = color_puck_grip(cp);
             let moving = matches!(self.layout_drag, Some(d) if d.target == LayoutTarget::ColorPuck);
-            let hot = moving || hover.map_or(false, |p| p.distance(cp) <= 41.0);
+            let hot = (moving || hover.map_or(false, |p| p.distance(cp) <= 41.0))
+                && self.puck_ring.is_none()
+                && self.marking.is_none()
+                && self.lagoon.is_none();
             painter.circle_filled(cp + Vec2::new(0.0, 3.0), 39.0, Color32::from_black_alpha(38));
             painter.circle_filled(cp, 38.0, Color32::from_rgb(0xE9, 0xEB, 0xEE));
             // hue ring (drag around it to change hue)
@@ -772,6 +815,324 @@ impl SketchApp {
         let _ = ui.allocate_rect(canvas, egui::Sense::hover());
     }
 
+
+    /// Overlays that must sit above floating windows (expanded Puck ring, marking menus, nav puck).
+    pub fn ui_overlays_foreground(&self, ctx: &egui::Context) {
+        if self.puck_ring.is_none() && self.marking.is_none() && self.nav_puck.is_none() {
+            return;
+        }
+        let canvas = self.last_canvas;
+        if !canvas.is_positive() || self.ui_hidden {
+            return;
+        }
+        let hover = ctx.input(|i| i.pointer.hover_pos());
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("sc_overlays")));
+        self.draw_nav_puck(&painter, canvas, hover);
+        self.draw_puck_ring(&painter, canvas);
+        self.draw_marking(&painter, canvas);
+    }
+
+    /// Guide overlays: Ruler (straight edge) and Ellipse snap guides with drag handles.
+    fn draw_guides(&self, painter: &egui::Painter, canvas: Rect) {
+        let accent = Color32::from_rgb(0x2E, 0x7C, 0xD6);
+        if let Some(r) = self.ruler {
+            let ((ax, ay), (bx, by)) = r.endpoints();
+            let a = self.doc_to_screen(canvas, ax, ay);
+            let b = self.doc_to_screen(canvas, bx, by);
+            painter.line_segment([a, b], Stroke::new(5.0, Color32::from_rgba_unmultiplied(255, 255, 255, 160)));
+            painter.line_segment([a, b], Stroke::new(1.6, accent));
+            let seg = b - a;
+            let total = seg.length();
+            if total > 1.0 {
+                let dir = seg / total;
+                let nrm = Vec2::new(-dir.y, dir.x);
+                let ticks = (total / 18.0).floor().max(1.0) as usize;
+                for i in 0..=ticks {
+                    let t = i as f32 / ticks as f32;
+                    let p = a + seg * t;
+                    let h = if i % 5 == 0 { 7.0 } else { 3.5 };
+                    painter.line_segment([p - nrm * h, p + nrm * h], Stroke::new(1.0, Color32::from_rgba_unmultiplied(46, 124, 214, 210)));
+                }
+            }
+            for pt in [a, b] {
+                let hot = self.guide_drag.is_some() && (self.guide_drag.map_or(false, |d| !d.ellipse));
+                let _ = hot;
+                painter.circle_filled(pt + Vec2::new(0.0, 1.0), 7.5, Color32::from_black_alpha(50));
+                painter.circle_filled(pt, 7.0, Color32::WHITE);
+                painter.circle_stroke(pt, 7.0, Stroke::new(1.6, accent));
+                painter.circle_filled(pt, 2.4, accent);
+            }
+            let c = self.doc_to_screen(canvas, r.cx, r.cy);
+            painter.circle_filled(c, 4.5, accent);
+            painter.circle_stroke(c, 4.5, Stroke::new(1.2, Color32::WHITE));
+            let dragging = self.guide_drag.map_or(false, |d| !d.ellipse);
+            if dragging || self.guide_hover_hint(canvas, c) {
+                let lx = c.x.clamp(canvas.left() + 170.0, canvas.right() - 170.0);
+                let ly = (c.y + 16.0).clamp(canvas.top() + 20.0, canvas.bottom() - 24.0);
+                draw_pill(painter, Pos2::new(lx, ly), "Ruler guide — drag body to move, handles to rotate/resize (R to hide)", Align2::CENTER_TOP, 10.0);
+            }
+        }
+        if let Some(e) = self.ellipse_guide {
+            let steps = 84usize;
+            let pts: Vec<Pos2> = (0..=steps)
+                .map(|i| {
+                    let t = std::f32::consts::TAU * (i as f32 / steps as f32);
+                    let (x, y) = e.point_at(t);
+                    self.doc_to_screen(canvas, x, y)
+                })
+                .collect();
+            painter.add(egui::Shape::line(pts.clone(), Stroke::new(4.0, Color32::from_rgba_unmultiplied(255, 255, 255, 160))));
+            painter.add(egui::Shape::line(pts, Stroke::new(1.5, accent)));
+            let (x0, y0) = e.point_at(0.0);
+            let (x1, y1) = e.point_at(-std::f32::consts::FRAC_PI_2);
+            let hx = self.doc_to_screen(canvas, x0, y0);
+            let hy = self.doc_to_screen(canvas, x1, y1);
+            let c = self.doc_to_screen(canvas, e.cx, e.cy);
+            // dashed major axes
+            painter.add(egui::Shape::dashed_line(&[c - (hx - c), hx], Stroke::new(1.0, Color32::from_rgba_unmultiplied(46, 124, 214, 140)), 5.0, 4.0));
+            painter.add(egui::Shape::dashed_line(&[c - (hy - c), hy], Stroke::new(1.0, Color32::from_rgba_unmultiplied(46, 124, 214, 140)), 5.0, 4.0));
+            for pt in [hx, hy] {
+                painter.circle_filled(pt + Vec2::new(0.0, 1.0), 7.5, Color32::from_black_alpha(50));
+                painter.circle_filled(pt, 7.0, Color32::WHITE);
+                painter.circle_stroke(pt, 7.0, Stroke::new(1.6, accent));
+                painter.circle_filled(pt, 2.4, accent);
+            }
+            painter.circle_filled(c + Vec2::new(0.0, 1.0), 5.5, Color32::from_black_alpha(50));
+            painter.circle_filled(c, 5.0, Color32::WHITE);
+            painter.circle_stroke(c, 5.0, Stroke::new(1.4, accent));
+            let dragging = self.guide_drag.map_or(false, |d| d.ellipse);
+            if dragging || self.guide_hover_hint(canvas, c) {
+                let lx = c.x.clamp(canvas.left() + 170.0, canvas.right() - 170.0);
+                let ly = (c.y + 16.0).clamp(canvas.top() + 20.0, canvas.bottom() - 24.0);
+                draw_pill(painter, Pos2::new(lx, ly), "Ellipse guide — drag centre to move, handles to set width / height (E to hide)", Align2::CENTER_TOP, 10.0);
+            }
+        }
+    }
+
+    fn guide_hover_hint(&self, canvas: Rect, _c: Pos2) -> bool {
+        let _ = canvas;
+        false
+    }
+
+    /// Spacebar / ring navigation puck: blue zoom centre, pan ring, rotate knob, close badge.
+    fn draw_nav_puck(&self, painter: &egui::Painter, canvas: Rect, hover: Option<Pos2>) {
+        let Some(np) = self.nav_puck else { return };
+        let c = np.pos;
+        let mode = self.nav_drag.map(|d| d.mode);
+        let hot = |p: Pos2, rad: f32| hover.map_or(false, |h| h.distance(p) <= rad);
+        // outer plate
+        painter.circle_filled(c + Vec2::new(0.0, 4.0), NAV_RADIUS + 3.0, Color32::from_black_alpha(40));
+        painter.circle_filled(c, NAV_RADIUS, Color32::from_rgba_unmultiplied(0xF7, 0xF8, 0xFA, 240));
+        painter.circle_stroke(c, NAV_RADIUS, Stroke::new(1.4, Color32::from_rgba_unmultiplied(0xA9, 0xAD, 0xB4, 220)));
+        // four pan triangles (ring area)
+        let pan_hot = mode == Some(NavMode::Pan) || hot([c + Vec2::new(NAV_RADIUS - 8.0, 0.0), c - Vec2::new(NAV_RADIUS - 8.0, 0.0)][0], 9999.0) && false;
+        let _ = pan_hot;
+        for k in 0..4 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_2;
+            let dir = Vec2::new(a.cos(), a.sin());
+            let tip = c + dir * (NAV_RADIUS - 7.0);
+            let base = c + dir * (NAV_RADIUS - 17.0);
+            let nrm = Vec2::new(-dir.y, dir.x) * 4.5;
+            let col = if mode == Some(NavMode::Pan) {
+                Color32::from_rgb(0x3F, 0x8F, 0xD8)
+            } else {
+                Color32::from_rgb(0x7A, 0x80, 0x88)
+            };
+            painter.add(egui::Shape::convex_polygon(vec![tip, base + nrm, base - nrm], col, Stroke::NONE));
+        }
+        // pan hover ring
+        if mode == Some(NavMode::Pan) || (mode.is_none() && hover.map_or(false, |h| {
+            let r = h.distance(c);
+            r > 32.0 && r <= NAV_RADIUS && (h - c).x.abs() > 0.0 || (h - c).y.abs() > 0.0
+        })) {
+        }
+        // centre zoom disc
+        let centre_hot = mode == Some(NavMode::Zoom) || hot(c, 31.0);
+        painter.circle_filled(c + Vec2::new(0.0, 1.5), 29.0, Color32::from_black_alpha(45));
+        painter.circle_filled(
+            c,
+            28.0,
+            if centre_hot { Color32::from_rgb(0x5A, 0xA3, 0xE4) } else { Color32::from_rgb(0x3F, 0x8F, 0xD8) },
+        );
+        painter.circle_stroke(c, 28.0, Stroke::new(1.4, if centre_hot { Color32::WHITE } else { Color32::from_rgba_unmultiplied(255, 255, 255, 180) }));
+        // magnifier glyph
+        let mag = Color32::WHITE;
+        painter.circle_stroke(c + Vec2::new(-2.0, -2.0), 8.5, Stroke::new(2.2, mag));
+        painter.line_segment([c + Vec2::new(4.2, 4.2), c + Vec2::new(10.0, 10.0)], Stroke::new(2.6, mag));
+        // rotate knob at the bottom of the ring
+        let knob = c + Vec2::new(0.0, NAV_RADIUS - 11.0);
+        let knob_hot = mode == Some(NavMode::Rotate) || hot(knob, 16.0);
+        painter.circle_filled(knob + Vec2::new(0.0, 1.4), 15.0, Color32::from_black_alpha(42));
+        painter.circle_filled(knob, 14.0, if knob_hot { Color32::from_rgb(0x3F, 0x8F, 0xD8) } else { Color32::WHITE });
+        painter.circle_stroke(knob, 14.0, Stroke::new(1.3, if knob_hot { ACCENT_LIGHT } else { Color32::from_rgb(0xA9, 0xAD, 0xB4) }));
+        let kink = if knob_hot { Color32::WHITE } else { Color32::from_rgb(0x3A, 0x3E, 0x45) };
+        // curved arrow
+        let arc: Vec<Pos2> = (0..=12)
+            .map(|i| {
+                let a = -2.2 + 3.9 * (i as f32 / 12.0);
+                knob + Vec2::new(a.cos(), a.sin()) * 6.5
+            })
+            .collect();
+        painter.add(egui::Shape::line(arc.clone(), Stroke::new(1.8, kink)));
+        if let (Some(end), Some(prev)) = (arc.last(), arc.get(arc.len() - 3)) {
+            let d = (*end - *prev).normalized();
+            let n = Vec2::new(-d.y, d.x);
+            painter.add(egui::Shape::convex_polygon(
+                vec![*end + d * 4.5, *end + n * 3.0, *end - n * 3.0],
+                kink,
+                Stroke::NONE,
+            ));
+        }
+        // persistent close badge
+        if np.persistent {
+            let cb = c + Vec2::new(56.0, -56.0);
+            let cb_hot = hot(cb, 13.0);
+            painter.circle_filled(cb + Vec2::new(0.0, 1.2), 12.0, Color32::from_black_alpha(40));
+            painter.circle_filled(cb, 11.5, if cb_hot { Color32::from_rgb(0xE0, 0x55, 0x50) } else { Color32::WHITE });
+            painter.circle_stroke(cb, 11.5, Stroke::new(1.2, if cb_hot { ACCENT_LIGHT } else { Color32::from_rgb(0xA9, 0xAD, 0xB4) }));
+            let xc = if cb_hot { Color32::WHITE } else { Color32::from_rgb(0x3A, 0x3E, 0x45) };
+            for (a, b) in [((-3.5, -3.5), (3.5, 3.5)), ((-3.5, 3.5), (3.5, -3.5))] {
+                painter.line_segment([cb + Vec2::new(a.0, a.1), cb + Vec2::new(b.0, b.1)], Stroke::new(1.8, xc));
+            }
+        }
+        // status pill while dragging (or hover hint)
+        let label = match mode {
+            Some(NavMode::Zoom) => format!("Zoom {:.0}%", self.zoom * 100.0),
+            Some(NavMode::Pan) => "Move Canvas".to_string(),
+            Some(NavMode::Rotate) => format!("Rotate {:.0}°", self.view_rot.to_degrees()),
+            None => String::new(),
+        };
+        if !label.is_empty() {
+            let ly = (c.y + NAV_RADIUS + 10.0).clamp(canvas.top() + 10.0, canvas.bottom() - 30.0);
+            draw_pill(painter, Pos2::new(c.x, ly), &label, Align2::CENTER_TOP, 11.0);
+        }
+    }
+
+    /// Expanded 8-slot ring around a Puck or Lagoon Menu icon (right-click hold / tap-hold).
+    fn draw_puck_ring(&self, painter: &egui::Painter, canvas: Rect) {
+        let Some(ring) = &self.puck_ring else { return };
+        let c = ring.center;
+        painter.circle_stroke(c, RING_RADIUS, Stroke::new(1.0, Color32::from_rgba_unmultiplied(90, 95, 102, 110)));
+        // centre hub
+        painter.circle_filled(c + Vec2::new(0.0, 2.0), 18.0, Color32::from_black_alpha(45));
+        painter.circle_filled(c, 17.0, Color32::from_rgb(0xF6, 0xF7, 0xF9));
+        painter.circle_stroke(c, 17.0, Stroke::new(1.3, Color32::from_rgb(0xB0, 0xB4, 0xBA)));
+        painter.circle_filled(c, 5.0, Color32::from_rgb(0x36, 0x3A, 0x40));
+        for i in 0..8 {
+            let sp = ring_slot_pos(c, i);
+            let hot = ring.hover == Some(i);
+            let r = Rect::from_center_size(sp, Vec2::splat(RING_BUTTON));
+            painter.rect_filled(r.translate(Vec2::new(0.0, 2.0)), 6.0, Color32::from_black_alpha(45));
+            painter.rect_filled(r, 6.0, if hot { Color32::from_rgb(0x3F, 0x8F, 0xD8) } else { Color32::from_rgb(0xF6, 0xF7, 0xF9) });
+            painter.rect_stroke(
+                r,
+                6.0,
+                Stroke::new(1.3, if hot { ACCENT_LIGHT } else { Color32::from_rgb(0xB0, 0xB4, 0xBA) }),
+                StrokeKind::Inside,
+            );
+            draw_ring_glyph(painter, sp, i, if hot { Color32::WHITE } else { Color32::from_rgb(0x2F, 0x33, 0x3A) });
+        }
+        if let Some(i) = ring.hover {
+            if let Some((name, key)) = RING_SLOTS.get(i) {
+                let label = if key.is_empty() { (*name).to_string() } else { format!("{name} ({key})") };
+                let sp = ring_slot_pos(c, i);
+                let (anchor, align) = if sp.y >= c.y {
+                    (Pos2::new(sp.x, sp.y + RING_BUTTON * 0.5 + 8.0), Align2::CENTER_TOP)
+                } else {
+                    (Pos2::new(sp.x, sp.y - RING_BUTTON * 0.5 - 8.0), Align2::CENTER_BOTTOM)
+                };
+                let ax = anchor.x.clamp(canvas.left() + 150.0, canvas.right() - 150.0);
+                let ay = anchor.y.clamp(canvas.top() + 26.0, canvas.bottom() - 26.0);
+                draw_pill(painter, Pos2::new(ax, ay), &label, align, 11.0);
+            }
+        }
+    }
+
+    /// Tap-hold marking menu around the pressed Lagoon icon or layer row.
+    fn draw_marking(&self, painter: &egui::Painter, canvas: Rect) {
+        let Some(mm) = &self.marking else { return };
+        let c = mm.center;
+        let n = mm.items.len().max(1);
+        painter.circle_stroke(c, MARK_RADIUS, Stroke::new(1.0, Color32::from_rgba_unmultiplied(90, 95, 102, 90)));
+        // centre glyph of the pressed target
+        painter.circle_filled(c + Vec2::new(0.0, 2.5), 25.0, Color32::from_black_alpha(45));
+        painter.circle_filled(c, 24.0, Color32::from_rgb(0x3A, 0x3E, 0x45));
+        painter.circle_stroke(c, 24.0, Stroke::new(1.6, Color32::WHITE));
+        let glyph = match mm.kind {
+            MarkingKind::LagoonView => 0,
+            MarkingKind::LagoonBrush => 2,
+            MarkingKind::LagoonColor => 3,
+            MarkingKind::LagoonPointer => 4,
+            MarkingKind::LagoonLayer | MarkingKind::LayerRow(_) => 5,
+        };
+        draw_lagoon_glyph(painter, c, glyph, Color32::WHITE, 11.5);
+        for (i, item) in mm.items.iter().enumerate() {
+            let sp = mark_slot_pos(c, i, n);
+            let hot = mm.hover == Some(i);
+            let r = MARK_BUTTON * 0.5;
+            painter.circle_filled(sp + Vec2::new(0.0, 2.0), r, Color32::from_black_alpha(45));
+            painter.circle_filled(sp, r, if hot { Color32::from_rgb(0x3F, 0x8F, 0xD8) } else { Color32::from_rgb(0xF6, 0xF7, 0xF9) });
+            painter.circle_stroke(
+                sp,
+                r,
+                Stroke::new(1.3, if hot { ACCENT_LIGHT } else { Color32::from_rgb(0xB0, 0xB4, 0xBA) }),
+            );
+            let ink = if hot { Color32::WHITE } else { Color32::from_rgb(0x2F, 0x33, 0x3A) };
+            match item.icon {
+                MarkIcon::Text(t) => {
+                    painter.text(sp, Align2::CENTER_CENTER, t, FontId::proportional(11.5), ink);
+                }
+                MarkIcon::Swatch(rgb) => {
+                    let rr = Rect::from_center_size(sp, Vec2::splat(19.0));
+                    painter.rect_filled(rr, 3.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+                    painter.rect_stroke(
+                        rr,
+                        3.0,
+                        Stroke::new(1.2, if hot { Color32::WHITE } else { Color32::from_rgb(0x6C, 0x71, 0x78) }),
+                        StrokeKind::Inside,
+                    );
+                }
+                MarkIcon::BrushDab => {
+                    let base = if hot { Color32::WHITE } else { Color32::from_rgb(self.fg[0], self.fg[1], self.fg[2]) };
+                    for k in (1..=4).rev() {
+                        let f = k as f32 / 4.0;
+                        painter.circle_filled(sp, 11.0 * f, Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), (f * 0.85 * 255.0) as u8));
+                    }
+                }
+                MarkIcon::ToolGlyph(t) => {
+                    let ch = match t {
+                        Tool::Move => "M",
+                        Tool::SelectRect => "▭",
+                        Tool::SelectEllipse => "◯",
+                        Tool::Lasso => "∿",
+                        Tool::MagicWand => "✦",
+                        Tool::Crop => "⧉",
+                        Tool::Text => "T",
+                        _ => "·",
+                    };
+                    painter.text(sp, Align2::CENTER_CENTER, ch, FontId::proportional(13.5), ink);
+                }
+            }
+            // small text label below the button
+            let galley = painter.layout_no_wrap(item.label.clone(), FontId::proportional(8.5), Color32::from_rgb(0x2C, 0x30, 0x36));
+            let gsz = galley.size();
+            let mut gr = Rect::from_min_size(Pos2::new(sp.x - gsz.x * 0.5, sp.y + r + 2.0), gsz);
+            gr = gr.translate(Vec2::new(0.0, 0.0));
+            if gr.bottom() > canvas.bottom() - 2.0 {
+                gr = gr.translate(Vec2::new(0.0, -(sp.y + r + 2.0 - gr.top()) + (sp.y - r - 2.0 - gr.height()) + 0.0));
+                gr = Rect::from_min_size(Pos2::new(sp.x - gsz.x * 0.5, sp.y - r - 2.0 - gsz.y), gsz);
+            }
+            painter.rect_filled(gr.expand2(Vec2::new(3.0, 1.0)), 3.0, Color32::from_rgba_unmultiplied(255, 255, 255, 205));
+            painter.galley(gr.min, galley, Color32::from_rgb(0x2C, 0x30, 0x36));
+        }
+        if let Some(i) = mm.hover {
+            if let Some(item) = mm.items.get(i) {
+                let ly = (c.y + MARK_RADIUS + 14.0).clamp(canvas.top() + 20.0, canvas.bottom() - 30.0);
+                draw_pill(painter, Pos2::new(c.x, ly), &item.label, Align2::CENTER_TOP, 11.0);
+            }
+        }
+    }
+
     /// Draw a small preview dot colour (used for quick reference).
     #[allow(dead_code)]
     pub fn preview_color(&self, h: f32, s: f32, v: f32) -> Color32 {
@@ -896,6 +1257,69 @@ fn draw_pill(painter: &egui::Painter, anchor: Pos2, text: &str, align: Align2, s
     let rect = align.anchor_size(anchor, sz);
     painter.rect_filled(rect, sz.y * 0.5, Color32::from_rgba_unmultiplied(40, 43, 48, 228));
     painter.galley(rect.min + pad, galley, Color32::WHITE);
+}
+
+/// Vector glyphs for the 8 slots of the expanded Puck ring (`RING_SLOTS` order).
+fn draw_ring_glyph(p: &egui::Painter, c: Pos2, i: usize, color: Color32) {
+    let half = 11.0f32;
+    let pt = |x: f32, y: f32| -> Pos2 { Pos2::new(c.x + x * half, c.y + y * half) };
+    let st = Stroke::new(1.5, color);
+    match i {
+        0 => {
+            // ruler: diagonal bar with ticks
+            p.line_segment([pt(-0.85, 0.85), pt(0.85, -0.85)], Stroke::new(2.2, color));
+            for k in 0..4 {
+                let t = -0.5 + k as f32 * 0.34;
+                let x = t;
+                let y = -t;
+                p.line_segment([pt(x, y), pt(x - 0.30, y - 0.30)], st);
+            }
+        }
+        1 => {
+            // ellipse
+            p.add(egui::Shape::ellipse_stroke(c, Vec2::new(half * 0.95, half * 0.66), st));
+        }
+        2 => {
+            // layers: stacked sheets
+            for k in 0..2 {
+                let oy = -0.28 + k as f32 * 0.52;
+                let r = Rect::from_min_max(pt(-0.85, oy - 0.22), pt(0.85, oy + 0.22));
+                p.rect_stroke(r, 1.0, st, StrokeKind::Inside);
+            }
+        }
+        3 => {
+            // symmetry X (mirror across horizontal axis)
+            p.line_segment([pt(-0.9, 0.0), pt(0.9, 0.0)], st);
+            p.line_segment([pt(-0.45, -0.75), pt(0.45, -0.75)], Stroke::new(2.0, color));
+            p.line_segment([pt(-0.45, 0.75), pt(0.45, 0.75)], Stroke::new(2.0, color));
+        }
+        4 => {
+            // symmetry Y (mirror across vertical axis)
+            p.line_segment([pt(0.0, -0.9), pt(0.0, 0.9)], st);
+            p.line_segment([pt(-0.75, -0.45), pt(-0.75, 0.45)], Stroke::new(2.0, color));
+            p.line_segment([pt(0.75, -0.45), pt(0.75, 0.45)], Stroke::new(2.0, color));
+        }
+        5 => {
+            // 1:1 actual size
+            p.text(c, Align2::CENTER_CENTER, "1:1", FontId::proportional(11.0), color);
+        }
+        6 => {
+            // magnifier (Zoom / Rotate / Move Canvas)
+            p.circle_stroke(pt(-0.15, -0.15), half * 0.52, Stroke::new(1.8, color));
+            p.line_segment([pt(0.25, 0.25), pt(0.78, 0.78)], Stroke::new(2.3, color));
+        }
+        _ => {
+            // fit to view: four corner brackets
+            for sx in [-1.0f32, 1.0] {
+                for sy in [-1.0f32, 1.0] {
+                    let cx = sx * 0.82;
+                    let cy = sy * 0.82;
+                    p.line_segment([pt(cx, cy), pt(cx - sx * 0.42, cy)], st);
+                    p.line_segment([pt(cx, cy), pt(cx, cy - sy * 0.42)], st);
+                }
+            }
+        }
+    }
 }
 
 pub const ACCENT_LIGHT: Color32 = Color32::from_rgb(0x8C, 0xBF, 0xF0);

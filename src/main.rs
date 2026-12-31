@@ -5,6 +5,8 @@ mod brush;
 mod canvas_ui;
 mod doc;
 mod fonts;
+mod gesture;
+mod guide;
 mod history;
 mod io;
 mod skbrushes;

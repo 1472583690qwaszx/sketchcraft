@@ -35,6 +35,9 @@ impl SketchApp {
         self.win_dialog(ctx);
         self.win_text(ctx);
         self.win_rename(ctx);
+        self.win_size_dialog(ctx);
+        self.win_adjust_dialog(ctx);
+        self.win_stylus(ctx);
     }
 
     // ---------------- Recover unsaved work ----------------
@@ -741,7 +744,8 @@ impl SketchApp {
 
     fn win_prefs(&mut self, ctx: &egui::Context) {
         let mut open = self.show_prefs;
-        egui::Window::new("Preferences").open(&mut open).default_size([400.0, 560.0]).resizable(false).show(ctx, |ui| {
+        egui::Window::new("Preferences").open(&mut open).default_size([430.0, 620.0]).resizable(false).show(ctx, |ui| {
+            egui::ScrollArea::vertical().max_height(560.0).auto_shrink([false, false]).show(ui, |ui| {
             ui.label(egui::RichText::new("Tools").size(12.0).strong().color(TEXT));
             ui.add_space(2.0);
             ui.horizontal(|ui| {
@@ -749,7 +753,35 @@ impl SketchApp {
                 ui.add(egui::Slider::new(&mut self.tolerance, 0..=255));
             });
             ui.checkbox(&mut self.show_brush_cursor, "Show brush outline");
-            ui.checkbox(&mut self.sym, "Vertical symmetry");
+            ui.horizontal(|ui| {
+                ui.label("Brush outline");
+                let prev = self.outline_mode;
+                egui::ComboBox::from_id_salt("outline_mode")
+                    .selected_text(match self.outline_mode {
+                        0 => "Auto (hide while painting)",
+                        1 => "Always",
+                        _ => "Off",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.outline_mode, 0, "Auto (hide while painting)");
+                        ui.selectable_value(&mut self.outline_mode, 1, "Always");
+                        ui.selectable_value(&mut self.outline_mode, 2, "Off");
+                    });
+                if prev != self.outline_mode {
+                    self.show_brush_cursor = self.outline_mode != 2;
+                    self.mark_settings_dirty();
+                }
+            });
+            if ui.checkbox(&mut self.brush_crosshair, "Brush crosshair").changed() {
+                self.mark_settings_dirty();
+            }
+            if ui.checkbox(&mut self.brush_stamp, "Brush stamp (show tip preview at cursor)").changed() {
+                self.mark_settings_dirty();
+            }
+            ui.checkbox(&mut (self.sym_mode == 1), "Vertical symmetry (Y)");
+            if ui.checkbox(&mut (self.sym_mode == 2), "Horizontal symmetry (X)").clicked() {
+                self.toggle_sym(2);
+            }
             ui.checkbox(&mut self.autosave_enabled, "Autosave every 15 s while there are unsaved changes");
             if let Some(p) = crate::store::autosave_path() {
                 ui.label(egui::RichText::new(format!("Autosave: {}", p.display())).size(10.0).color(MUTED));
@@ -807,12 +839,238 @@ impl SketchApp {
                 self.mark_settings_dirty();
             }
             ui.separator();
+            ui.label(egui::RichText::new("Touch & Gestures").size(12.0).strong().color(TEXT));
+            ui.add_space(2.0);
+            let mut tchanged = false;
+            tchanged |= ui.checkbox(&mut self.touch_gestures, "Enable touch gestures (2-finger pan / pinch / rotate, 3-finger shortcuts)").changed();
+            tchanged |= ui.checkbox(&mut self.pen_mode, "Pen Mode — ignore single-finger drawing (fingers only pan / zoom)").changed();
+            if tchanged {
+                self.mark_settings_dirty();
+            }
+            ui.label(
+                egui::RichText::new("2 fingers: drag = pan · pinch = zoom · twist = rotate · double-tap = Fit to View\n3 fingers: tap = Undo · double-tap = Fullscreen · swipe left/right = Undo/Redo · swipe up = Color Editor · swipe down = Brush Library\n1 finger draws on the canvas unless Pen Mode is on.")
+                    .size(10.0)
+                    .color(MUTED),
+            );
+            ui.separator();
             ui.label(egui::RichText::new("Controls").size(12.0).strong().color(TEXT));
-            ui.label(egui::RichText::new("Space + drag or middle-drag: pan  ·  Scroll: zoom  ·  [ ]: brush size  ·  Tab: hide panels\nShift + drag: straight line  ·  Right-click canvas: Lagoon menu  ·  Ctrl+Z / Ctrl+Shift+Z: undo / redo\nCtrl+A select all  ·  Ctrl+Shift+I invert  ·  Ctrl+D deselect  ·  Shift/Alt while selecting: add / subtract\nCtrl+S save project  ·  Ctrl+Shift+S export PNG  ·  Enter apply crop  ·  Esc cancel\nDrag ⋮⋮ grips / hollow Lagoon to rearrange components  ·  Right-click layers & brushes for menus").size(10.5).color(MUTED));
+            ui.label(egui::RichText::new("Space + drag / middle-drag: pan  ·  Scroll: zoom  ·  [ ]: brush size  ·  Tab: toggle UI  ·  T: toggle panels\nShift + drag: straight line  ·  Right-click canvas: Lagoon menu  ·  Right-click hold a Puck: expanded Puck ring\nTap-hold a Lagoon icon or layer row: marking menu  ·  R: Ruler guide  ·  E: Ellipse guide  ·  X / Y: symmetry\n9 / 0: rotate view left / right  ·  Ctrl+0: Fit to View  ·  Ctrl+Alt+0: Actual Size  ·  Ctrl+Alt+J: Fullscreen\nCtrl+Z / Ctrl+Y: undo / redo  ·  Ctrl+A select all  ·  Ctrl+Shift+I invert  ·  Ctrl+D deselect  ·  C: Crop\nCtrl+S save  ·  Ctrl+Shift+S export PNG  ·  Ctrl+, Preferences  ·  Enter apply crop  ·  Esc cancel\nDrag ⋮⋮ grips / hollow Lagoon to rearrange components  ·  Right-click layers & brushes for menus").size(10.0).color(MUTED));
+            });
         });
         if !open {
             self.show_prefs = false;
         }
+    }
+
+    // ---------------- Image Size / Canvas Size dialog ----------------
+
+    fn win_size_dialog(&mut self, ctx: &egui::Context) {
+        let Some(d) = self.size_dialog.as_ref() else { return };
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.size_dialog = None;
+            return;
+        }
+        let canvas_mode = d.canvas;
+        let (mut w, mut h) = (d.w.clone(), d.h.clone());
+        let mut open = true;
+        let mut apply = false;
+        let mut cancel = false;
+        let title = if canvas_mode { "Canvas Size" } else { "Image Size" };
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(290.0);
+                ui.label(
+                    egui::RichText::new(if canvas_mode {
+                        "New canvas size in pixels. Artwork stays centred; extra area is transparent."
+                    } else {
+                        "New image size in pixels. Every layer is resampled."
+                    })
+                    .size(11.0)
+                    .color(TEXT),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Width");
+                    ui.add(egui::TextEdit::singleline(&mut w).desired_width(62.0));
+                    ui.label("Height");
+                    ui.add(egui::TextEdit::singleline(&mut h).desired_width(62.0));
+                    ui.label(egui::RichText::new("px").size(10.0).color(MUTED));
+                });
+                ui.horizontal(|ui| {
+                    if ui.button(format!("Current {} × {}", self.doc.width, self.doc.height)).clicked() {
+                        w = self.doc.width.to_string();
+                        h = self.doc.height.to_string();
+                    }
+                    if ui.button("Half").clicked() {
+                        w = (self.doc.width / 2).max(1).to_string();
+                        h = (self.doc.height / 2).max(1).to_string();
+                    }
+                    if ui.button("Double").clicked() {
+                        w = (self.doc.width * 2).min(8192).to_string();
+                        h = (self.doc.height * 2).min(8192).to_string();
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new("Apply").color(Color32::WHITE)).fill(ACCENT))
+                        .clicked()
+                    {
+                        apply = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        let parsed = (w.trim().parse::<usize>().ok(), h.trim().parse::<usize>().ok());
+        if apply {
+            if let (Some(nw), Some(nh)) = parsed {
+                if canvas_mode {
+                    self.apply_canvas_size(ctx, nw, nh);
+                } else {
+                    self.apply_image_size(ctx, nw, nh);
+                }
+                self.size_dialog = None;
+                return;
+            }
+            self.toast(ctx, "Width and height must be whole numbers");
+            if let Some(d) = self.size_dialog.as_mut() {
+                d.w = w;
+                d.h = h;
+            }
+            return;
+        }
+        if cancel || !open {
+            self.size_dialog = None;
+        } else if let Some(d) = self.size_dialog.as_mut() {
+            d.w = w;
+            d.h = h;
+        }
+    }
+
+    // ---------------- Adjust dialog (Brightness/Contrast, Hue/Saturation, Color Balance, …) ----------------
+
+    fn win_adjust_dialog(&mut self, ctx: &egui::Context) {
+        let Some(d) = self.adjust_dialog.as_ref() else { return };
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.adjust_dialog = None;
+            return;
+        }
+        let kind = d.kind;
+        let (mut a, mut b, mut c) = (d.a, d.b, d.c);
+        let mut open = true;
+        let mut apply = false;
+        let mut cancel = false;
+        let title = match kind {
+            0 => "Brightness / Contrast",
+            1 => "Hue / Saturation",
+            2 => "Color Balance",
+            3 => "Grayscale",
+            _ => "Invert",
+        };
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(310.0);
+                let scope = if self.selection.is_some() { "the current selection" } else { "the active layer" };
+                ui.label(egui::RichText::new(format!("Applied to {scope}.")).size(10.5).color(MUTED));
+                ui.add_space(4.0);
+                match kind {
+                    0 => {
+                        ui.add(egui::Slider::new(&mut a, -100.0..=100.0).text("Brightness"));
+                        ui.add(egui::Slider::new(&mut b, -100.0..=100.0).text("Contrast"));
+                    }
+                    1 => {
+                        ui.add(egui::Slider::new(&mut a, -180.0..=180.0).text("Hue shift (°)"));
+                        ui.add(egui::Slider::new(&mut b, -100.0..=100.0).text("Saturation"));
+                    }
+                    2 => {
+                        ui.add(egui::Slider::new(&mut a, -100.0..=100.0).text("Cyan ↔ Red"));
+                        ui.add(egui::Slider::new(&mut b, -100.0..=100.0).text("Magenta ↔ Green"));
+                        ui.add(egui::Slider::new(&mut c, -100.0..=100.0).text("Yellow ↔ Blue"));
+                    }
+                    3 => {
+                        ui.label(egui::RichText::new("Converts colours to grayscale with perceptual luma weights.").size(11.0).color(TEXT));
+                    }
+                    _ => {
+                        ui.label(egui::RichText::new("Inverts every colour channel (alpha is preserved).").size(11.0).color(TEXT));
+                    }
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new("Apply").color(Color32::WHITE)).fill(ACCENT))
+                        .clicked()
+                    {
+                        apply = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if !open && !apply {
+            cancel = true;
+        }
+        if apply {
+            self.apply_adjust(ctx, kind, a, b, c);
+            self.adjust_dialog = None;
+        } else if cancel {
+            self.adjust_dialog = None;
+        } else if let Some(d) = self.adjust_dialog.as_mut() {
+            d.a = a;
+            d.b = b;
+            d.c = c;
+        }
+    }
+
+    // ---------------- Stylus Responsiveness ----------------
+
+    fn win_stylus(&mut self, ctx: &egui::Context) {
+        if !self.show_stylus {
+            return;
+        }
+        let mut open = self.show_stylus;
+        egui::Window::new("Stylus Responsiveness")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_size([320.0, 200.0])
+            .show(ctx, |ui| {
+                ui.set_width(310.0);
+                let mut changed = false;
+                changed |= ui.checkbox(&mut self.pressure_enabled, "Enable pen pressure").changed();
+                ui.add_enabled_ui(self.pressure_enabled, |ui| {
+                    changed |= ui.checkbox(&mut self.pressure_size, "Pressure controls size").changed();
+                    ui.horizontal(|ui| {
+                        ui.label("Min size");
+                        changed |= ui.add(egui::Slider::new(&mut self.pressure_min_size, 0.05..=1.0)).changed();
+                    });
+                    changed |= ui.checkbox(&mut self.pressure_opacity, "Pressure controls opacity").changed();
+                    ui.horizontal(|ui| {
+                        ui.label("Min opacity");
+                        changed |= ui.add(egui::Slider::new(&mut self.pressure_min_opacity, 0.05..=1.0)).changed();
+                    });
+                });
+                ui.separator();
+                ui.label(
+                    egui::RichText::new("Lower minimums make the pen more responsive to light strokes; raise them for firmer, more consistent lines. Test with the slider in Preferences.")
+                        .size(10.0)
+                        .color(MUTED),
+                );
+                if changed {
+                    self.mark_settings_dirty();
+                }
+            });
+        self.show_stylus = open;
     }
 
     // ---------------- About ----------------
@@ -913,7 +1171,12 @@ impl SketchApp {
                 ("Colours", "Click the round colour puck (top right) or the swatches in the toolbar to open the Color Editor: HSV square, hue bar, RGB/HEX, harmonies, palette and recent colours."),
                 ("Lagoon menu", "Click the dark puck at the bottom-left or right-click the canvas to open the radial Lagoon menu: Undo, Redo, Brushes, Colors, Layers, Fit, Save PNG and Preferences."),
                 ("Files", "File > Save Project writes a .skcraft file with all layers; Export PNG flattens to an image. Import Image opens a picture as a new document."),
-                ("View", "Scroll to zoom around the cursor; Space+drag or middle-drag to pan. Ctrl+0 fits the canvas, Ctrl+1 shows 100%."),
+                ("View", "Scroll to zoom around the cursor; Space+drag or middle-drag to pan. Ctrl+0 fits the canvas, Ctrl+Alt+0 is Actual Size (100%), 9 / 0 rotate the view left / right."),
+                ("Expanded Puck ring", "Right-click and hold a Puck (or tap-hold the Lagoon Menu icon) to open its 8-slot ring: Ruler, Ellipse, Layers, Symmetry X / Y, Actual Size, Zoom/Rotate/Move Canvas and Fit to View. Drag to a slot and release to run it."),
+                ("Marking menus", "Tap-hold any Lagoon icon to open its radial marking menu (Fit / Rotate / Fullscreen, brushes, colours, tools, layers). Tap-hold a layer row in the Layer Editor for the layer menu."),
+                ("Navigation puck", "Hold Space (or pick Zoom / Rotate / Move Canvas from the ring) to show the navigation puck: drag the blue centre to zoom, the ring to pan, the bottom knob to rotate, and click × to dismiss a pinned puck."),
+                ("Guides & symmetry", "R toggles the straight-edge Ruler guide, E the Ellipse guide — drag the handles to position them and freehand strokes snap to the guide outline. X mirrors top / bottom, Y mirrors left / right; Image > Symmetry also offers Radial (4-way)."),
+                ("Touch gestures", "Two fingers: drag = pan, pinch = zoom, twist = rotate, double-tap = Fit to View. Three fingers: tap = Undo, double-tap = Fullscreen, swipe left / right = Undo / Redo, up = Color Editor, down = Brush Library. One finger paints unless Pen Mode is on (Preferences > Touch & Gestures)."),
             ];
             for (title, body) in text {
                 ui.label(egui::RichText::new(title).size(13.0).strong().color(TEXT));

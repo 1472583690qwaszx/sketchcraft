@@ -346,12 +346,32 @@ impl SketchApp {
 
     pub fn ui_menubar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         egui::MenuBar::new().ui(ui, |ui| {
+            // ================= File =================
             ui.menu_button("File", |ui| {
-                if ui.button("New            Ctrl+N").clicked() {
-                    self.new_document(1280, 800);
-                    ui.close();
-                }
-                if ui.button("Open Project…   Ctrl+O").clicked() {
+                ui.menu_button("New ▸", |ui| {
+                    if ui.button("New Empty Flipbook…").clicked() {
+                        self.new_document(1280, 800);
+                        ui.close();
+                    }
+                    if ui.button("New Flipbook from Image Sequence…").clicked() {
+                        self.dialog = Some(self.make_dialog_now(DialogKind::OpenImage));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("New Canvas 1280 × 800").clicked() {
+                        self.new_document(1280, 800);
+                        ui.close();
+                    }
+                    if ui.button("New Canvas 1600 × 1000").clicked() {
+                        self.new_document(1600, 1000);
+                        ui.close();
+                    }
+                    if ui.button("New Canvas 800 × 800").clicked() {
+                        self.new_document(800, 800);
+                        ui.close();
+                    }
+                });
+                if ui.button("Open…            Ctrl+O").clicked() {
                     self.dialog = Some(self.make_dialog_now(DialogKind::OpenProject));
                     ui.close();
                 }
@@ -374,7 +394,30 @@ impl SketchApp {
                         }
                     }
                 });
-                if ui.button("Import Image…").clicked() {
+                ui.separator();
+                if ui.button("Save             Ctrl+S").clicked() {
+                    if let Some(p) = self.doc.file.clone() {
+                        self.save_project_path(ctx, &p);
+                    } else {
+                        self.dialog = Some(self.make_dialog_now(DialogKind::SaveProject));
+                    }
+                    ui.close();
+                }
+                if ui.button("Save As…         Ctrl+Shift+S").clicked() {
+                    self.dialog = Some(self.make_dialog_now(DialogKind::SaveProject));
+                    ui.close();
+                }
+                if ui.button("Send a Copy As…").clicked() {
+                    self.toast(ctx, "Send a Copy: choose a folder and name in the Save dialog, then share the file");
+                    self.dialog = Some(self.make_dialog_now(DialogKind::SaveProject));
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Add Image…").clicked() {
+                    self.dialog = Some(self.make_dialog_now(DialogKind::OpenImage));
+                    ui.close();
+                }
+                if ui.button("Add Images as Frames").clicked() {
                     self.dialog = Some(self.make_dialog_now(DialogKind::OpenImage));
                     ui.close();
                 }
@@ -383,20 +426,8 @@ impl SketchApp {
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Save Project    Ctrl+S").clicked() {
-                    if let Some(p) = self.doc.file.clone() {
-                        self.save_project_path(ctx, &p);
-                    } else {
-                        self.dialog = Some(self.make_dialog_now(DialogKind::SaveProject));
-                    }
-                    ui.close();
-                }
-                if ui.button("Save Project As…").clicked() {
-                    self.dialog = Some(self.make_dialog_now(DialogKind::SaveProject));
-                    ui.close();
-                }
                 ui.menu_button("Export ▸", |ui| {
-                    if ui.button("PNG Image…     Ctrl+Shift+S").clicked() {
+                    if ui.button("PNG Image…").clicked() {
                         self.dialog = Some(self.make_dialog_now(DialogKind::ExportPng));
                         ui.close();
                     }
@@ -406,61 +437,76 @@ impl SketchApp {
                     }
                 });
                 ui.separator();
-                if ui.button("Quit").clicked() {
+                if ui.button("Page Setup…      Ctrl+Shift+P").clicked() {
+                    self.toast(ctx, format!("Page setup: canvas {} × {} px is used as the page size", self.doc.width, self.doc.height));
+                    ui.close();
+                }
+                if ui.button("Print…           Ctrl+P").clicked() {
+                    self.toast(ctx, "Printing is not built in — export PNG/TIFF and print from your image viewer");
+                    ui.close();
+                }
+                if ui.button("Send Mail…").clicked() {
+                    self.toast(ctx, "Mail export is not built in — use Export ▸ PNG Image… instead");
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Exit             Ctrl+Q").clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
+
+            // ================= Edit =================
             ui.menu_button("Edit", |ui| {
                 let can_undo = self.history.can_undo();
                 let can_redo = self.history.can_redo();
-                if ui.add_enabled(can_undo, egui::Button::new("Undo            Ctrl+Z")).clicked() {
+                if ui.add_enabled(can_undo, egui::Button::new("Undo             Ctrl+Z")).clicked() {
                     self.undo();
                     ui.close();
                 }
-                if ui.add_enabled(can_redo, egui::Button::new("Redo            Ctrl+Shift+Z")).clicked() {
+                if ui.add_enabled(can_redo, egui::Button::new("Redo             Ctrl+Y")).clicked() {
                     self.redo();
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Copy            Ctrl+C").clicked() {
-                    self.copy_selection(ctx);
-                    ui.close();
-                }
-                if ui.button("Cut             Ctrl+X").clicked() {
+                if ui.button("Cut              Ctrl+X").clicked() {
                     self.cut_selection(ctx);
                     ui.close();
                 }
-                if ui.add_enabled(self.clipboard.is_some(), egui::Button::new("Paste           Ctrl+V")).clicked() {
+                if ui.button("Copy             Ctrl+C").clicked() {
+                    self.copy_selection(ctx);
+                    ui.close();
+                }
+                if ui.button("Copy Merged      Ctrl+Shift+C").clicked() {
+                    self.copy_merged(ctx);
+                    ui.close();
+                }
+                if ui.add_enabled(self.clipboard.is_some(), egui::Button::new("Paste            Ctrl+V")).clicked() {
                     self.paste_clipboard(ctx);
                     ui.close();
                 }
-                ui.menu_button("Selection ▸", |ui| {
-                    let has_sel = self.selection.is_some();
-                    if ui.button("Select All        Ctrl+A").clicked() {
-                        self.select_all(ctx);
-                        ui.close();
-                    }
-                    if ui.button("Invert Selection   Ctrl+Shift+I").clicked() {
-                        self.invert_selection(ctx);
-                        ui.close();
-                    }
-                    if ui.add_enabled(has_sel, egui::Button::new("Deselect        Ctrl+D")).clicked() {
-                        self.selection = None;
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.add_enabled(has_sel, egui::Button::new("Delete Selected        Del")).clicked() {
-                        self.delete_selection(ctx);
-                        ui.close();
-                    }
-                    if ui.add_enabled(has_sel, egui::Button::new("Fill Selection with Foreground")).clicked() {
-                        self.fill_selection_with_fg(ctx);
-                        ui.close();
-                    }
-                    ui.add_space(2.0);
-                    ui.label(egui::RichText::new("Shift-drag selection: add · Alt-drag: subtract").size(10.0).color(MUTED));
-                });
-                ui.menu_button("Transform ▸", |ui| {
+                if ui.button("Clear            Del").clicked() {
+                    self.delete_selection(ctx);
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Select All       Ctrl+A").clicked() {
+                    self.select_all(ctx);
+                    ui.close();
+                }
+                if ui.add_enabled(self.selection.is_some(), egui::Button::new("Deselect         Ctrl+D")).clicked() {
+                    self.selection = None;
+                    ui.close();
+                }
+                if ui.add_enabled(self.selection.is_some(), egui::Button::new("Invert Selection Ctrl+Shift+I")).clicked() {
+                    self.invert_selection(ctx);
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Fill Selection with Foreground").clicked() {
+                    self.fill_selection_with_fg(ctx);
+                    ui.close();
+                }
+                ui.menu_button("Transform Selection ▸", |ui| {
                     if ui.button("Flip Horizontal").clicked() {
                         self.transform_selection(ctx, crate::app::TransformKind::FlipH);
                         ui.close();
@@ -478,16 +524,41 @@ impl SketchApp {
                         self.transform_selection(ctx, crate::app::TransformKind::Rotate90Ccw);
                         ui.close();
                     }
-                    ui.add_space(2.0);
-                    ui.label(egui::RichText::new("Applies to the selection when one exists,\notherwise to the whole active layer.").size(10.0).color(MUTED));
                 });
                 ui.separator();
-                if ui.button("Preferences…").clicked() {
+                if ui.button("Stylus Responsiveness…").clicked() {
+                    self.show_stylus = true;
+                    ui.close();
+                }
+                if ui.button("Preferences…     Ctrl+,").clicked() {
                     self.show_prefs = true;
                     ui.close();
                 }
             });
+
+            // ================= Image =================
             ui.menu_button("Image", |ui| {
+                if ui.button("Image Size…").clicked() {
+                    self.size_dialog = Some(crate::app::SizeDialog {
+                        canvas: false,
+                        w: self.doc.width.to_string(),
+                        h: self.doc.height.to_string(),
+                    });
+                    ui.close();
+                }
+                if ui.button("Canvas Size…").clicked() {
+                    self.size_dialog = Some(crate::app::SizeDialog {
+                        canvas: true,
+                        w: self.doc.width.to_string(),
+                        h: self.doc.height.to_string(),
+                    });
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Crop             C").clicked() {
+                    self.set_tool(Tool::Crop);
+                    ui.close();
+                }
                 if ui.add_enabled(self.selection.is_some(), egui::Button::new("Crop to Selection")).clicked() {
                     if let Some(s) = &self.selection {
                         let (x0, y0, x1, y1) = s.bounds;
@@ -496,10 +567,83 @@ impl SketchApp {
                     self.apply_crop(ctx);
                     ui.close();
                 }
-                if ui.add_enabled(self.crop_rect.is_some(), egui::Button::new("Apply Crop        Enter")).clicked() {
+                if ui.add_enabled(self.crop_rect.is_some(), egui::Button::new("Apply Crop       Enter")).clicked() {
                     self.apply_crop(ctx);
                     ui.close();
                 }
+                ui.separator();
+                ui.menu_button("Adjust ▸", |ui| {
+                    if ui.button("Brightness / Contrast…").clicked() {
+                        self.adjust_dialog = Some(crate::app::AdjustDialog { kind: 0, a: 0.0, b: 0.0, c: 0.0 });
+                        ui.close();
+                    }
+                    if ui.button("Hue / Saturation…").clicked() {
+                        self.adjust_dialog = Some(crate::app::AdjustDialog { kind: 1, a: 0.0, b: 0.0, c: 0.0 });
+                        ui.close();
+                    }
+                    if ui.button("Color Balance…").clicked() {
+                        self.adjust_dialog = Some(crate::app::AdjustDialog { kind: 2, a: 0.0, b: 0.0, c: 0.0 });
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Grayscale").clicked() {
+                        self.apply_adjust(ctx, 3, 0.0, 0.0, 0.0);
+                        ui.close();
+                    }
+                    if ui.button("Invert").clicked() {
+                        self.apply_adjust(ctx, 4, 0.0, 0.0, 0.0);
+                        ui.close();
+                    }
+                });
+                ui.separator();
+                if ui.button("Rotate Image 90° CCW").clicked() {
+                    self.rotate_image(ctx, false);
+                    ui.close();
+                }
+                if ui.button("Rotate Image 90° CW").clicked() {
+                    self.rotate_image(ctx, true);
+                    ui.close();
+                }
+                if ui.button("Mirror Canvas").clicked() {
+                    self.flip_image(ctx, true, true);
+                    ui.close();
+                }
+                if ui.button("Flip Canvas Vertically").clicked() {
+                    self.flip_image(ctx, false, true);
+                    ui.close();
+                }
+                if ui.button("Mirror Layer").clicked() {
+                    self.flip_image(ctx, true, false);
+                    ui.close();
+                }
+                if ui.button("Flip Layer Vertically").clicked() {
+                    self.flip_image(ctx, false, false);
+                    ui.close();
+                }
+                ui.separator();
+                ui.menu_button("Symmetry ▸", |ui| {
+                    if ui.add(egui::Button::new("Symmetry X (top / bottom)   X").selected(self.sym_mode == 2)).clicked() {
+                        self.toggle_sym(2);
+                        ui.close();
+                    }
+                    if ui.add(egui::Button::new("Symmetry Y (left / right)   Y").selected(self.sym_mode == 1)).clicked() {
+                        self.toggle_sym(1);
+                        ui.close();
+                    }
+                    if ui.add(egui::Button::new("Radial Symmetry (4-way)").selected(self.sym_mode == 3)).clicked() {
+                        self.toggle_sym(3);
+                        ui.close();
+                    }
+                    if ui.add(egui::Button::new("Free Symmetry (Ruler / Ellipse guides)").selected(false)).clicked() {
+                        self.toggle_ruler(ctx);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.add(egui::Button::new("Off").selected(self.sym_mode == 0)).clicked() {
+                        self.sym_mode = 0;
+                        ui.close();
+                    }
+                });
                 ui.separator();
                 if ui.button("Flatten Image").clicked() {
                     let before = self.doc.clone();
@@ -515,104 +659,178 @@ impl SketchApp {
                     self.apply_layer_action(ctx, a, crate::app::LayerAction::MergeDown);
                     ui.close();
                 }
+            });
+
+            // ================= View =================
+            ui.menu_button("View", |ui| {
+                if ui.button("Zoom In          Ctrl++").clicked() {
+                    let r = self.last_canvas;
+                    self.zoom_at(r, self.view_center_screen(r), 1.25);
+                    ui.close();
+                }
+                if ui.button("Zoom Out         Ctrl+-").clicked() {
+                    let r = self.last_canvas;
+                    self.zoom_at(r, self.view_center_screen(r), 0.8);
+                    ui.close();
+                }
+                if ui.button("100%             Ctrl+0").clicked() {
+                    self.actual_size();
+                    ui.close();
+                }
+                if ui.button("Fit to View").clicked() {
+                    let r = self.last_canvas;
+                    self.fit_view(r);
+                    ui.close();
+                }
+                if ui.button("Actual Size      Ctrl+Alt+0").clicked() {
+                    self.actual_size();
+                    ui.close();
+                }
                 ui.separator();
-                ui.menu_button("Rotate / Flip ▸", |ui| {
-                    if ui.button("Flip Horizontal").clicked() {
-                        self.transform_selection(ctx, crate::app::TransformKind::FlipH);
+                if ui.button("Rotate Canvas Left   9").clicked() {
+                    self.rotate_view_left(ctx);
+                    ui.close();
+                }
+                if ui.button("Rotate Canvas Right  0").clicked() {
+                    self.rotate_view_right(ctx);
+                    ui.close();
+                }
+                if ui.button("Reset Rotation").clicked() {
+                    self.view_rot = 0.0;
+                    let r = self.last_canvas;
+                    self.fit_view(r);
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button(if self.is_fullscreen { "Toggle Fullscreen Ctrl+Alt+J  ✓" } else { "Toggle Fullscreen Ctrl+Alt+J" }).clicked() {
+                    self.toggle_fullscreen(ctx);
+                    ui.close();
+                }
+                if ui.button("Toggle UI        T").clicked() {
+                    self.ui_hidden = !self.ui_hidden;
+                    self.flyout = None;
+                    ui.close();
+                }
+                ui.separator();
+                if ui.checkbox(&mut (self.sym_mode == 1), "Symmetry Y (left / right)").clicked() {
+                    self.toggle_sym(1);
+                    ui.close();
+                }
+                if ui.checkbox(&mut (self.sym_mode == 2), "Symmetry X (top / bottom)").clicked() {
+                    self.toggle_sym(2);
+                    ui.close();
+                }
+                ui.separator();
+                let cross = self.brush_crosshair;
+                if ui.checkbox(&mut self.brush_crosshair, "Brush Crosshair").changed() && cross != self.brush_crosshair {
+                    self.mark_settings_dirty();
+                }
+                let stamp = self.brush_stamp;
+                if ui.checkbox(&mut self.brush_stamp, "Brush Stamp").changed() && stamp != self.brush_stamp {
+                    self.mark_settings_dirty();
+                }
+                ui.menu_button("Brush Outline ▸", |ui| {
+                    let cur = self.outline_mode;
+                    if ui.add(egui::Button::new("Auto").selected(cur == 0)).clicked() {
+                        self.outline_mode = 0;
+                        self.show_brush_cursor = true;
+                        self.mark_settings_dirty();
                         ui.close();
                     }
-                    if ui.button("Flip Vertical").clicked() {
-                        self.transform_selection(ctx, crate::app::TransformKind::FlipV);
+                    if ui.add(egui::Button::new("Always").selected(cur == 1)).clicked() {
+                        self.outline_mode = 1;
+                        self.show_brush_cursor = true;
+                        self.mark_settings_dirty();
+                        ui.close();
+                    }
+                    if ui.add(egui::Button::new("Off").selected(cur == 2)).clicked() {
+                        self.outline_mode = 2;
+                        self.show_brush_cursor = false;
+                        self.mark_settings_dirty();
+                        ui.close();
+                    }
+                });
+                ui.menu_button("Guides ▸", |ui| {
+                    if ui.add(egui::Button::new("Ruler Guide          R").selected(self.ruler.is_some())).clicked() {
+                        self.toggle_ruler(ctx);
+                        ui.close();
+                    }
+                    if ui.add(egui::Button::new("Ellipse Guide        E").selected(self.ellipse_guide.is_some())).clicked() {
+                        self.toggle_ellipse_guide(ctx);
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Rotate 90° Clockwise").clicked() {
-                        self.transform_selection(ctx, crate::app::TransformKind::Rotate90Cw);
-                        ui.close();
-                    }
-                    if ui.button("Rotate 90° Counter-clockwise").clicked() {
-                        self.transform_selection(ctx, crate::app::TransformKind::Rotate90Ccw);
-                        ui.close();
-                    }
+                    ui.label(egui::RichText::new("Drag the centre dot to move a guide;\ndrag its end / axis handles to resize and rotate.\nFreehand strokes snap to the guide edge.").size(10.0).color(MUTED));
                 });
-                ui.separator();
-                if ui.button("New Canvas 1280 × 800").clicked() {
-                    self.new_document(1280, 800);
-                    ui.close();
-                }
             });
-            ui.menu_button("View", |ui| {
-                ui.menu_button("Zoom ▸", |ui| {
-                    if ui.button("Fit to Window   Ctrl+0").clicked() {
-                        let r = self.last_canvas;
-                        self.fit_view(r);
-                        ui.close();
-                    }
-                    if ui.button("Actual Size      Ctrl+1").clicked() {
-                        self.zoom = 1.0;
-                        ui.close();
-                    }
-                    if ui.button("Zoom In").clicked() {
-                        self.zoom = (self.zoom * 1.25).clamp(0.05, 32.0);
-                        ui.close();
-                    }
-                    if ui.button("Zoom Out").clicked() {
-                        self.zoom = (self.zoom * 0.8).clamp(0.05, 32.0);
-                        ui.close();
-                    }
-                });
-                ui.separator();
-                ui.checkbox(&mut self.sym, "Vertical Symmetry");
-                ui.checkbox(&mut self.show_brush_cursor, "Show Brush Outline");
-                if ui.button("Hide Panels        Tab").clicked() {
-                    self.ui_hidden = true;
-                    ui.close();
-                }
-            });
+
+            // ================= Window =================
             ui.menu_button("Window", |ui| {
                 ui.checkbox(&mut self.show_toolbar, "Toolbar");
                 ui.checkbox(&mut self.show_lagoon, "Lagoon");
                 ui.checkbox(&mut self.show_color_puck, "Color Puck");
                 ui.checkbox(&mut self.show_brush_puck, "Brush Puck");
+                ui.separator();
                 ui.checkbox(&mut self.show_brush_palette, "Brush Palette");
                 ui.checkbox(&mut self.show_brush_library, "Brush Library");
                 ui.checkbox(&mut self.show_layers, "Layer Editor");
                 ui.checkbox(&mut self.show_color_editor, "Color Editor");
                 ui.checkbox(&mut self.show_custom_colors, "Custom Colors");
                 ui.separator();
-                ui.menu_button("Layout ▸", |ui| {
-                    if ui.button("Reset Panel Positions").clicked() {
-                        self.reset_layout_positions();
-                        self.toast(ctx, "Panel positions reset");
-                        ui.close();
-                    }
-                    if ui.button("Default Layout").clicked() {
-                        self.show_toolbar = true;
-                        self.show_lagoon = true;
-                        self.show_color_puck = true;
-                        self.show_brush_puck = true;
-                        self.show_brush_palette = true;
-                        self.show_layers = false;
-                        self.show_brush_library = false;
-                        self.show_color_editor = false;
-                        self.show_custom_colors = false;
-                        self.show_prefs = false;
-                        self.lagoon = None;
-                        self.reset_layout_positions();
-                        let r = self.last_canvas;
-                        self.fit_view(r);
-                        self.toast(ctx, "Default layout restored");
-                        ui.close();
-                    }
-                    ui.add_space(2.0);
-                    ui.label(egui::RichText::new("Drag the ⋮⋮ grips to move the toolbar, palette and pucks;\ndrag the Lagoon hollow to dock it in another corner;\ndrag window title bars to move panels.").size(10.0).color(MUTED));
-                });
+                if ui.button("Collect Windows").clicked() {
+                    self.reset_layout_positions();
+                    self.toast(ctx, "Windows collected to their default positions");
+                    ui.close();
+                }
+                if ui.button("Default Layout").clicked() {
+                    self.show_toolbar = true;
+                    self.show_lagoon = true;
+                    self.show_color_puck = true;
+                    self.show_brush_puck = true;
+                    self.show_brush_palette = true;
+                    self.show_layers = false;
+                    self.show_brush_library = false;
+                    self.show_color_editor = false;
+                    self.show_custom_colors = false;
+                    self.show_prefs = false;
+                    self.lagoon = None;
+                    self.puck_ring = None;
+                    self.marking = None;
+                    self.nav_puck = None;
+                    self.sym_mode = 0;
+                    self.ruler = None;
+                    self.ellipse_guide = None;
+                    self.reset_layout_positions();
+                    let r = self.last_canvas;
+                    self.fit_view(r);
+                    self.toast(ctx, "Default layout restored");
+                    ui.close();
+                }
+                ui.add_space(2.0);
+                ui.label(egui::RichText::new("Drag the ⋮⋮ grips to move the toolbar, palette and pucks;\ndrag the Lagoon hollow to dock it in another corner;\ndrag window title bars to move panels.").size(10.0).color(MUTED));
             });
+
+            // ================= Help =================
             ui.menu_button("Help", |ui| {
-                if ui.button("Quick Guide").clicked() {
+                if ui.button("Sketchcraft Help         F1").clicked() {
                     self.show_guide = true;
                     ui.close();
                 }
+                if ui.button("What's New").clicked() {
+                    self.show_guide = true;
+                    self.toast(ctx, "Round 8: expanded Puck rings, marking menus, touch gestures, guides & new adjustments");
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Sketchbook Blog").clicked() {
+                    self.toast(ctx, "https://help.sketchbook.com");
+                    ui.close();
+                }
+                if ui.button("Download Free Extras").clicked() {
+                    self.toast(ctx, "Import brush packs with File ▸ Import Brush Pack (.skbrushes)…");
+                    ui.close();
+                }
+                ui.separator();
                 if ui.button("About Sketchcraft").clicked() {
                     self.show_about = true;
                     ui.close();
@@ -826,15 +1044,15 @@ impl SketchApp {
                         tool_btn(ui, self, Tool::Rect, None);
                         tool_btn(ui, self, Tool::Ellipse, None);
                         // Symmetry toggle
-                        let sym = self.sym;
-                        if icon_button(ui, icon_w, sym, "Vertical Symmetry · hold Shift while painting mirrors the stroke", |p, r, c| {
+                        let sym = self.sym_mode == 1;
+                        if icon_button(ui, icon_w, sym, "Vertical Symmetry (Y) · mirrors left / right", |p, r, c| {
                             draw_symmetry_icon(p, r, c);
                         })
                         .clicked()
                         {
-                            self.sym = !sym;
-                            let on = self.sym;
-                            self.toast(ctx, if on { "Vertical symmetry on" } else { "Vertical symmetry off" });
+                            self.toggle_sym(1);
+                            let on = self.sym_mode != 0;
+                            self.toast(ctx, if on { "Symmetry on" } else { "Symmetry off" });
                         }
                         sep(ui);
                         // Panels
@@ -1274,6 +1492,25 @@ impl SketchApp {
                 };
                 let thumb = self.layer_thumb(ctx, idx);
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 46.0), Sense::click());
+                // Tap-hold on a layer row opens its radial marking menu (original behaviour).
+                let now_t = ctx.input(|i| i.time);
+                if resp.is_pointer_button_down_on()
+                    && ctx.input(|i| i.pointer.primary_pressed())
+                    && self.press_hold.is_none()
+                    && self.marking.is_none()
+                    && self.puck_ring.is_none()
+                {
+                    if let Some(q) = resp.interact_pointer_pos() {
+                        if q.x >= rect.left() + 24.0 && q.x <= rect.right() - 24.0 {
+                            self.press_hold = Some(crate::app::PressHold {
+                                kind: crate::app::HoldKind::LayerRow(idx),
+                                start: q,
+                                t0: now_t,
+                                opened: false,
+                            });
+                        }
+                    }
+                }
                 let p = ui.painter().clone();
                 let bg = if is_active {
                     Color32::from_rgb(0xD8, 0xE8, 0xF8)
@@ -1326,7 +1563,10 @@ impl SketchApp {
                     FontId::proportional(12.5),
                     if lock_hot { ACCENT } else if locked { TEXT } else { MUTED },
                 );
-                if resp.clicked() {
+                if self.layer_click_suppress && !self.marking.as_ref().map_or(false, |m| m.swallow_row) {
+                    self.layer_click_suppress = false;
+                }
+                if resp.clicked() && !self.layer_click_suppress && self.marking.as_ref().map_or(true, |m| !m.swallow_row) {
                     if let Some(q) = resp.interact_pointer_pos() {
                         if q.x < rect.left() + 24.0 {
                             row_action = Some((idx, crate::app::LayerAction::ToggleVisible));

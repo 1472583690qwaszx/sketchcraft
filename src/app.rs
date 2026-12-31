@@ -234,6 +234,230 @@ pub struct FlyoutState {
     pub opened_at: f64,
 }
 
+
+// ---------------- round-8 interaction state ----------------
+
+/// The expanded Puck ring ("Lagoon Menu"): 8 quick slots around a puck (or Lagoon icon).
+///
+/// Slot order clockwise in screen space, starting at 3 o'clock (`index * 45°`):
+/// 0 Ruler, 1 Ellipse, 2 Layers, 3 Symmetry X, 4 Symmetry Y, 5 Actual Size,
+/// 6 Zoom / Rotate / Move Canvas, 7 Fit to View.
+#[derive(Clone, Debug)]
+pub struct PuckRing {
+    pub center: Pos2,
+    pub hover: Option<usize>,
+    /// Persistent rings stay open until an item / outside is clicked (opened from the Lagoon icon).
+    pub sticky: bool,
+    /// Opened by holding the left button (Lagoon icon) vs holding the right button (Puck).
+    pub via_primary: bool,
+    pub opened: f64,
+    /// Pointer position when the ring opened.
+    pub anchor: Pos2,
+}
+
+pub const RING_RADIUS: f32 = 86.0;
+pub const RING_BUTTON: f32 = 34.0;
+
+pub fn ring_slot_pos(center: Pos2, i: usize) -> Pos2 {
+    let a = i as f32 * std::f32::consts::FRAC_PI_4;
+    center + Vec2::new(a.cos(), a.sin()) * RING_RADIUS
+}
+
+/// Slot under `p`, if any.
+pub fn ring_hit(center: Pos2, p: Pos2) -> Option<usize> {
+    let r = (p - center).length();
+    if r < RING_RADIUS - 28.0 || r > RING_RADIUS + 28.0 {
+        return None;
+    }
+    (0..8).find(|&i| p.distance(ring_slot_pos(center, i)) <= 22.0)
+}
+
+/// Slot labels (name, shortcut) matching the original "Lagoon menu".
+pub const RING_SLOTS: [(&str, &str); 8] = [
+    ("Ruler", "R"),
+    ("Ellipse", "E"),
+    ("Layers", ""),
+    ("Symmetry X", "X"),
+    ("Symmetry Y", "Y"),
+    ("Actual Size", "Ctrl+Alt+0"),
+    ("Zoom / Rotate / Move Canvas", "Spacebar"),
+    ("Fit to View", "Ctrl+0"),
+];
+
+/// Pending press-and-hold candidate on a marking-menu-capable target.
+#[derive(Clone, Copy, Debug)]
+pub enum HoldKind {
+    Lagoon(usize),
+    LayerRow(usize),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PressHold {
+    pub kind: HoldKind,
+    pub start: Pos2,
+    pub t0: f64,
+    pub opened: bool,
+}
+
+/// Marking-menu kinds (the radial sub-menus that open on tap-hold / long-press).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkingKind {
+    LagoonView,
+    LagoonBrush,
+    LagoonColor,
+    LagoonPointer,
+    LagoonLayer,
+    LayerRow(usize),
+}
+
+/// What an item of a marking menu does when executed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkAct {
+    FitView,
+    ActualSize,
+    RotateLeft,
+    RotateRight,
+    ToggleUi,
+    ToggleFullscreen,
+    OpenRingAtLagoon(usize),
+    SelectBrush(usize),
+    SetColor([u8; 3]),
+    SetTool(Tool),
+    Deselect,
+    LayerAction(LayerAction),
+    OpenColorEditor,
+    OpenBrushLibrary,
+}
+
+/// Visual of one marking-menu button.
+#[derive(Clone, Copy, Debug)]
+pub enum MarkIcon {
+    Text(&'static str),
+    Swatch([u8; 3]),
+    BrushDab,
+    ToolGlyph(Tool),
+}
+
+#[derive(Clone, Debug)]
+pub struct MarkItem {
+    pub icon: MarkIcon,
+    pub label: String,
+    pub act: MarkAct,
+}
+
+#[derive(Clone, Debug)]
+pub struct MarkingMenu {
+    pub kind: MarkingKind,
+    pub center: Pos2,
+    pub items: Vec<MarkItem>,
+    pub hover: Option<usize>,
+    pub opened_at: f64,
+    /// Row index the Layer actions apply to (active layer for Lagoon menus).
+    pub layer_idx: usize,
+    /// If the menu belongs to the Layer Editor row, clicks on that row are swallowed while open.
+    pub swallow_row: bool,
+}
+
+pub const MARK_RADIUS: f32 = 74.0;
+pub const MARK_BUTTON: f32 = 38.0;
+
+pub fn mark_slot_pos(center: Pos2, i: usize, n: usize) -> Pos2 {
+    let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / n.max(1) as f32;
+    center + Vec2::new(a.cos(), a.sin()) * MARK_RADIUS
+}
+
+pub fn mark_hit(center: Pos2, n: usize, p: Pos2) -> Option<usize> {
+    (0..n).find(|&i| p.distance(mark_slot_pos(center, i, n)) <= MARK_BUTTON * 0.62)
+}
+
+/// Spacebar / ring "Zoom · Rotate · Move" navigation puck.
+#[derive(Clone, Copy, Debug)]
+pub struct NavPuck {
+    pub pos: Pos2,
+    pub persistent: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavMode {
+    Zoom,
+    Pan,
+    Rotate,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NavDrag {
+    pub mode: NavMode,
+    pub last: Pos2,
+    pub start_angle: f32,
+    pub start_rot: f32,
+}
+
+pub const NAV_RADIUS: f32 = 72.0;
+
+/// Dragging a Ruler or Ellipse guide handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuidePart {
+    Move,
+    EndpointA,
+    EndpointB,
+    AxisX,
+    AxisY,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct GuideDrag {
+    pub ellipse: bool,
+    pub part: GuidePart,
+    pub start_pointer: Pos2,
+    pub start_cx: f32,
+    pub start_cy: f32,
+    pub start_angle: f32,
+    pub start_rx: f32,
+    pub start_ry: f32,
+    pub start_len: f32,
+}
+
+/// Image / Canvas size dialog state.
+pub struct SizeDialog {
+    pub canvas: bool,
+    pub w: String,
+    pub h: String,
+}
+
+/// Colour adjustment dialog state (kinds see `tools::apply_adjust`).
+pub struct AdjustDialog {
+    pub kind: u8,
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
+}
+
+/// Touch input runtime state (active touches + gesture bookkeeping).
+pub struct TouchState {
+    pub touches: Vec<(u64, Pos2, Option<f32>)>,
+    pub prev_pair: Option<(Pos2, Pos2)>,
+    pub tracker: crate::gesture::TapTracker,
+    pub single_draw: bool,
+    pub last_doc: Option<(bool, f32, f32)>,
+    pub started: bool,
+    /// After a multi-finger gesture, ignore the remaining finger until every finger lifts.
+    pub suppress: bool,
+}
+
+impl Default for TouchState {
+    fn default() -> Self {
+        Self {
+            touches: Vec::new(),
+            prev_pair: None,
+            tracker: crate::gesture::TapTracker::default(),
+            single_draw: false,
+            last_doc: None,
+            started: false,
+            suppress: false,
+        }
+    }
+}
+
 pub struct SketchApp {
     pub doc: Document,
     pub history: History,
@@ -254,7 +478,9 @@ pub struct SketchApp {
     pub bg: [u8; 3],
     pub color_history: Vec<[u8; 3]>,
     pub palette: Vec<[u8; 3]>,
-    pub sym: bool,
+    /// Symmetry mode: 0 off, 1 Y (vertical axis, left/right mirror), 2 X (horizontal axis,
+    /// top/bottom mirror), 3 Radial (4-way mirror).
+    pub sym_mode: u8,
     pub tolerance: u32,
     pub panel_opacity: f32,
 
@@ -290,6 +516,7 @@ pub struct SketchApp {
     pub show_prefs: bool,
     pub show_about: bool,
     pub show_guide: bool,
+    pub show_stylus: bool,
     pub show_toolbar: bool,
     pub show_lagoon: bool,
     pub show_color_puck: bool,
@@ -362,6 +589,29 @@ pub struct SketchApp {
     pub last_title: String,
     pub dialog: Option<DialogState>,
     pub lagoon: Option<LagoonState>,
+    // ---- round-8 interaction state ----
+    /// Canvas view rotation in radians (clockwise positive, screen space).
+    pub view_rot: f32,
+    /// 0 auto, 1 always, 2 off.
+    pub outline_mode: u8,
+    pub brush_crosshair: bool,
+    pub brush_stamp: bool,
+    pub is_fullscreen: bool,
+    pub ruler: Option<crate::guide::RulerGuide>,
+    pub ellipse_guide: Option<crate::guide::EllipseGuide>,
+    pub guide_drag: Option<GuideDrag>,
+    pub nav_puck: Option<NavPuck>,
+    pub nav_drag: Option<NavDrag>,
+    pub puck_ring: Option<PuckRing>,
+    pub press_hold: Option<PressHold>,
+    pub marking: Option<MarkingMenu>,
+    pub size_dialog: Option<SizeDialog>,
+    pub adjust_dialog: Option<AdjustDialog>,
+    pub touch_state: TouchState,
+    pub touch_gestures: bool,
+    pub pen_mode: bool,
+    /// Set for one frame after a layer-row marking menu fires, so the row's own click is ignored.
+    pub layer_click_suppress: bool,
     pub text_draft: Option<TextDraft>,
     pub status: String,
     pub status_time: f64,
@@ -412,7 +662,7 @@ impl SketchApp {
                 [70, 110, 220], [60, 160, 235], [70, 200, 220], [80, 215, 180], [90, 195, 110], [160, 210, 70],
                 [228, 190, 140], [205, 150, 105], [170, 110, 80], [120, 80, 60], [90, 80, 70], [40, 40, 42],
             ],
-            sym: false,
+            sym_mode: 0,
             tolerance: 28,
             panel_opacity: 0.9,
             zoom: 1.0,
@@ -443,6 +693,7 @@ impl SketchApp {
             show_prefs: false,
             show_about: false,
             show_guide: false,
+            show_stylus: false,
             show_toolbar: true,
             show_lagoon: true,
             show_color_puck: true,
@@ -492,6 +743,25 @@ impl SketchApp {
             last_title: String::new(),
             dialog: None,
             lagoon: None,
+            view_rot: 0.0,
+            outline_mode: settings.brush_outline_mode,
+            brush_crosshair: settings.brush_crosshair,
+            brush_stamp: settings.brush_stamp,
+            is_fullscreen: false,
+            ruler: None,
+            ellipse_guide: None,
+            guide_drag: None,
+            nav_puck: None,
+            nav_drag: None,
+            puck_ring: None,
+            press_hold: None,
+            marking: None,
+            size_dialog: None,
+            adjust_dialog: None,
+            touch_state: TouchState::default(),
+            touch_gestures: settings.touch_gestures,
+            pen_mode: settings.pen_mode,
+            layer_click_suppress: false,
             text_draft: None,
             status: String::new(),
             status_time: 0.0,
@@ -502,7 +772,7 @@ impl SketchApp {
             preview_tex: HashMap::new(),
             palette_tex: None,
             thumbs: HashMap::new(),
-            show_brush_cursor: true,
+            show_brush_cursor: settings.brush_outline_mode != 2,
             autosave_enabled: true,
             last_autosave: 0.0,
             recover_prompt: None,
@@ -570,6 +840,11 @@ impl SketchApp {
             pressure_opacity: self.pressure_opacity,
             pressure_min_size: self.pressure_min_size,
             pressure_min_opacity: self.pressure_min_opacity,
+            touch_gestures: self.touch_gestures,
+            pen_mode: self.pen_mode,
+            brush_outline_mode: self.outline_mode,
+            brush_crosshair: self.brush_crosshair,
+            brush_stamp: self.brush_stamp,
         }
     }
 
@@ -783,6 +1058,191 @@ impl SketchApp {
         }
     }
 
+    // ---------- round-8: Image menu operations (size / rotate / mirror / adjust) ----------
+
+    /// Resample every layer to a new pixel size (premultiplied bilinear) for Image ▸ Image Size.
+    pub fn apply_image_size(&mut self, ctx: &egui::Context, new_w: usize, new_h: usize) {
+        let new_w = new_w.clamp(1, 8192);
+        let new_h = new_h.clamp(1, 8192);
+        if new_w == self.doc.width && new_h == self.doc.height {
+            return;
+        }
+        let before = self.doc.clone();
+        let ow = self.doc.width;
+        let oh = self.doc.height;
+        for l in &mut self.doc.layers {
+            let mut px = vec![0u8; new_w * new_h * 4];
+            for y in 0..new_h {
+                let sy = ((y as f32 + 0.5) * oh as f32 / new_h as f32 - 0.5).clamp(0.0, oh as f32 - 1.0);
+                let y0 = sy.floor() as usize;
+                let y1 = (y0 + 1).min(oh - 1);
+                let fy = sy - y0 as f32;
+                for x in 0..new_w {
+                    let sx = ((x as f32 + 0.5) * ow as f32 / new_w as f32 - 0.5).clamp(0.0, ow as f32 - 1.0);
+                    let x0 = sx.floor() as usize;
+                    let x1 = (x0 + 1).min(ow - 1);
+                    let fx = sx - x0 as f32;
+                    let mut acc = [0f32; 4];
+                    for (cx, cy, wgt) in [
+                        (x0, y0, (1.0 - fx) * (1.0 - fy)),
+                        (x1, y0, fx * (1.0 - fy)),
+                        (x0, y1, (1.0 - fx) * fy),
+                        (x1, y1, fx * fy),
+                    ] {
+                        let s = (cy * ow + cx) * 4;
+                        let a = l.px[s + 3] as f32;
+                        acc[0] += l.px[s] as f32 * a * wgt;
+                        acc[1] += l.px[s + 1] as f32 * a * wgt;
+                        acc[2] += l.px[s + 2] as f32 * a * wgt;
+                        acc[3] += a * wgt;
+                    }
+                    let d = (y * new_w + x) * 4;
+                    if acc[3] > 0.5 {
+                        px[d] = (acc[0] / acc[3] + 0.5).clamp(0.0, 255.0) as u8;
+                        px[d + 1] = (acc[1] / acc[3] + 0.5).clamp(0.0, 255.0) as u8;
+                        px[d + 2] = (acc[2] / acc[3] + 0.5).clamp(0.0, 255.0) as u8;
+                        px[d + 3] = (acc[3] + 0.5).clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+            l.px = px;
+        }
+        self.doc.width = new_w;
+        self.doc.height = new_h;
+        self.doc.modified = true;
+        self.history.push_snapshot(before);
+        self.selection = None;
+        self.crop_rect = None;
+        self.resize_buffers();
+        self.view_ready = false;
+        self.toast(ctx, format!("Image resized to {} × {}", new_w, new_h));
+    }
+
+    /// Change the canvas size keeping the artwork centred (Image ▸ Canvas Size).
+    pub fn apply_canvas_size(&mut self, ctx: &egui::Context, new_w: usize, new_h: usize) {
+        let new_w = new_w.clamp(1, 8192);
+        let new_h = new_h.clamp(1, 8192);
+        if new_w == self.doc.width && new_h == self.doc.height {
+            return;
+        }
+        let before = self.doc.clone();
+        let ox = (new_w as i64 - self.doc.width as i64) / 2;
+        let oy = (new_h as i64 - self.doc.height as i64) / 2;
+        self.doc.resize_canvas(new_w, new_h, ox, oy);
+        self.history.push_snapshot(before);
+        self.selection = None;
+        self.crop_rect = None;
+        self.resize_buffers();
+        self.view_ready = false;
+        self.toast(ctx, format!("Canvas resized to {} × {}", new_w, new_h));
+    }
+
+    /// Rotate every layer 90° clockwise or counter-clockwise (Image ▸ Rotate Image).
+    pub fn rotate_image(&mut self, ctx: &egui::Context, cw: bool) {
+        let before = self.doc.clone();
+        let w = self.doc.width;
+        let h = self.doc.height;
+        for l in &mut self.doc.layers {
+            let mut px = vec![0u8; w * h * 4];
+            for y in 0..h {
+                for x in 0..w {
+                    let s = (y * w + x) * 4;
+                    let (nx, ny) = if cw { (h - 1 - y, x) } else { (y, w - 1 - x) };
+                    let d = (ny * h + nx) * 4;
+                    px[d..d + 4].copy_from_slice(&l.px[s..s + 4]);
+                }
+            }
+            l.px = px;
+        }
+        self.doc.width = h;
+        self.doc.height = w;
+        self.doc.modified = true;
+        self.history.push_snapshot(before);
+        self.selection = None;
+        self.crop_rect = None;
+        self.resize_buffers();
+        self.view_ready = false;
+        self.toast(ctx, if cw { "Image rotated 90° clockwise" } else { "Image rotated 90° counter-clockwise" });
+    }
+
+    /// Mirror (horizontal flip) or flip vertically, either the whole canvas (all layers) or the active layer.
+    pub fn flip_image(&mut self, ctx: &egui::Context, horizontal: bool, all_layers: bool) {
+        if self.doc.layers.is_empty() {
+            return;
+        }
+        let before = self.doc.clone();
+        let w = self.doc.width;
+        let h = self.doc.height;
+        let idxs: Vec<usize> = if all_layers {
+            (0..self.doc.layers.len()).collect()
+        } else {
+            vec![self.doc.active.min(self.doc.layers.len() - 1)]
+        };
+        for li in idxs {
+            let l = &mut self.doc.layers[li];
+            let src = l.px.clone();
+            for y in 0..h {
+                for x in 0..w {
+                    let (nx, ny) = if horizontal { (w - 1 - x, y) } else { (x, h - 1 - y) };
+                    let s = (y * w + x) * 4;
+                    let d = (ny * w + nx) * 4;
+                    l.px[d..d + 4].copy_from_slice(&src[s..s + 4]);
+                }
+            }
+        }
+        self.doc.modified = true;
+        self.history.push_snapshot(before);
+        self.mark_full_dirty();
+        let msg = match (all_layers, horizontal) {
+            (true, true) => "Canvas mirrored",
+            (true, false) => "Canvas flipped vertically",
+            (false, true) => "Layer mirrored",
+            (false, false) => "Layer flipped vertically",
+        };
+        self.toast(ctx, msg);
+    }
+
+    /// Colour adjustments (Image ▸ Adjust ▸ …). `kind`: 0 Brightness/Contrast, 1 Hue/Saturation,
+    /// 2 Color Balance, 3 Grayscale, 4 Invert. Applied to the active layer through the selection mask.
+    pub fn apply_adjust(&mut self, ctx: &egui::Context, kind: u8, a: f32, b: f32, c: f32) {
+        if self.doc.layers.is_empty() {
+            return;
+        }
+        let w = self.doc.width;
+        let h = self.doc.height;
+        let mask = self.selection_mask().map(|m| m.to_vec());
+        let before = self.doc.clone();
+        let ai = self.doc.active.min(self.doc.layers.len() - 1);
+        let layer = &mut self.doc.layers[ai];
+        for y in 0..h {
+            for x in 0..w {
+                if let Some(m) = &mask {
+                    if m[y * w + x] <= 127 {
+                        continue;
+                    }
+                }
+                let i = (y * w + x) * 4;
+                let px = [layer.px[i], layer.px[i + 1], layer.px[i + 2], layer.px[i + 3]];
+                let out = tools::adjust_pixel(kind, px, a, b, c);
+                layer.px[i] = out[0];
+                layer.px[i + 1] = out[1];
+                layer.px[i + 2] = out[2];
+                layer.px[i + 3] = out[3];
+            }
+        }
+        self.doc.modified = true;
+        self.history.push_snapshot(before);
+        self.mark_full_dirty();
+        let name = match kind {
+            0 => "Brightness / Contrast",
+            1 => "Hue / Saturation",
+            2 => "Color Balance",
+            3 => "Grayscale",
+            _ => "Invert",
+        };
+        self.toast(ctx, format!("{name} applied"));
+    }
+
     pub fn undo(&mut self) {
         if self.history.undo(&mut self.doc) {
             self.selection = self.selection.take().filter(|s| s.mask.len() == self.doc.width * self.doc.height);
@@ -894,6 +1354,21 @@ impl SketchApp {
         // Paste event when the system clipboard holds text, so this keeps the shortcut alive.
         ctx.copy_text(format!("sketchcraft-clip {cw}x{ch}"));
         self.toast(ctx, format!("Copied {cw} × {ch} px"));
+    }
+
+    /// Edit ▸ Copy Merged: copy the flattened composite (through the selection) to the clipboard.
+    pub fn copy_merged(&mut self, ctx: &egui::Context) {
+        let w = self.doc.width;
+        let h = self.doc.height;
+        let bounds = self.selection.as_ref().map(|s| s.bounds).unwrap_or((0, 0, w, h));
+        let mask = self.selection.as_ref().map(|s| s.mask.clone());
+        let mut d = self.doc.clone();
+        d.flatten();
+        let clip = tools::extract_clip(&d.layers[0], w, h, bounds, mask.as_deref());
+        let (cw, ch) = (clip.w, clip.h);
+        self.clipboard = Some(clip);
+        ctx.copy_text(format!("sketchcraft-clip {cw}x{ch}"));
+        self.toast(ctx, format!("Copied merged {cw} × {ch} px"));
     }
 
     /// Copy, then clear the selected pixels (or the whole active layer when nothing is selected).
@@ -1052,27 +1527,624 @@ impl SketchApp {
     pub fn fit_view(&mut self, canvas: Rect) {
         let avail_w = (canvas.width() - 48.0).max(60.0);
         let avail_h = (canvas.height() - 48.0).max(60.0);
-        let zx = avail_w / self.doc.width as f32;
-        let zy = avail_h / self.doc.height as f32;
+        let (s, c) = self.view_rot.sin_cos();
+        let bw = c.abs() * self.doc.width as f32 + s.abs() * self.doc.height as f32;
+        let bh = s.abs() * self.doc.width as f32 + c.abs() * self.doc.height as f32;
+        let zx = avail_w / bw.max(1.0);
+        let zy = avail_h / bh.max(1.0);
         self.zoom = zx.min(zy).clamp(0.05, 4.0);
-        let sz = Vec2::new(self.doc.width as f32 * self.zoom, self.doc.height as f32 * self.zoom);
+        let sz = Vec2::new(bw * self.zoom, bh * self.zoom);
         self.pan = Vec2::new((canvas.width() - sz.x) * 0.5, (canvas.height() - sz.y) * 0.5).max(Vec2::new(20.0, 20.0));
         self.view_ready = true;
     }
 
-    pub fn doc_to_screen(&self, canvas: Rect, x: f32, y: f32) -> Pos2 {
-        canvas.min + self.pan + Vec2::new(x * self.zoom, y * self.zoom)
+    /// Screen position of the document centre (rotation pivot).
+    pub fn view_center_screen(&self, canvas: Rect) -> Pos2 {
+        canvas.min
+            + self.pan
+            + Vec2::new(
+                self.doc.width as f32 * self.zoom * 0.5,
+                self.doc.height as f32 * self.zoom * 0.5,
+            )
     }
 
+    /// Map a document pixel position to screen space, honouring pan / zoom / canvas rotation.
+    pub fn doc_to_screen(&self, canvas: Rect, x: f32, y: f32) -> Pos2 {
+        let w = self.doc.width as f32;
+        let h = self.doc.height as f32;
+        let c = self.view_center_screen(canvas);
+        let v = Vec2::new((x - w * 0.5) * self.zoom, (y - h * 0.5) * self.zoom);
+        let (s, co) = self.view_rot.sin_cos();
+        c + Vec2::new(v.x * co - v.y * s, v.x * s + v.y * co)
+    }
+
+    /// Inverse of [`Self::doc_to_screen`].
     pub fn screen_to_doc(&self, canvas: Rect, p: Pos2) -> (f32, f32) {
-        let v = p - canvas.min - self.pan;
-        (v.x / self.zoom, v.y / self.zoom)
+        let w = self.doc.width as f32;
+        let h = self.doc.height as f32;
+        let c = self.view_center_screen(canvas);
+        let v = p - c;
+        let (s, co) = self.view_rot.sin_cos();
+        let ux = v.x * co + v.y * s;
+        let uy = -v.x * s + v.y * co;
+        (ux / self.zoom + w * 0.5, uy / self.zoom + h * 0.5)
+    }
+
+    /// Zoom by `factor`, keeping the document point under `screen_p` fixed on screen.
+    pub fn zoom_at(&mut self, canvas: Rect, screen_p: Pos2, factor: f32) {
+        let before = self.screen_to_doc(canvas, screen_p);
+        self.zoom = (self.zoom * factor).clamp(0.05, 32.0);
+        let q = self.doc_to_screen(canvas, before.0, before.1);
+        self.pan += screen_p - q;
+    }
+
+    /// Rotate the view by `delta` radians, keeping the document point under `pivot` fixed.
+    pub fn rotate_about(&mut self, canvas: Rect, pivot: Pos2, delta: f32) {
+        if delta.abs() < 1e-6 {
+            return;
+        }
+        let before = self.screen_to_doc(canvas, pivot);
+        self.view_rot = crate::gesture::normalize_angle(self.view_rot + delta);
+        let q = self.doc_to_screen(canvas, before.0, before.1);
+        self.pan += pivot - q;
+    }
+
+    /// Rotate Canvas Left (`9`): quarter turn counter-clockwise around the view centre.
+    pub fn rotate_view_left(&mut self, ctx: &egui::Context) {
+        self.rotate_about(self.last_canvas, self.view_center_screen(self.last_canvas), -std::f32::consts::FRAC_PI_2);
+        self.toast(ctx, "Rotated canvas left");
+    }
+
+    /// Rotate Canvas Right (`0`): quarter turn clockwise around the view centre.
+    pub fn rotate_view_right(&mut self, ctx: &egui::Context) {
+        self.rotate_about(self.last_canvas, self.view_center_screen(self.last_canvas), std::f32::consts::FRAC_PI_2);
+        self.toast(ctx, "Rotated canvas right");
+    }
+
+    /// Zoom to 100 %, keeping the view centre fixed.
+    pub fn actual_size(&mut self) {
+        let c = self.last_canvas;
+        let center = c.center();
+        let before = self.screen_to_doc(c, center);
+        self.zoom = 1.0;
+        let q = self.doc_to_screen(c, before.0, before.1);
+        self.pan += center - q;
+    }
+
+    pub fn sym_mode_brush(&self) -> crate::brush::SymMode {
+        crate::brush::SymMode::from_code(self.sym_mode)
+    }
+
+    /// Toggle a symmetry mode (1 = Y vertical axis, 2 = X horizontal axis, 3 = Radial 4-way).
+    pub fn toggle_sym(&mut self, mode: u8) {
+        self.sym_mode = if self.sym_mode == mode { 0 } else { mode };
+    }
+
+    /// Toggle the straight-edge Ruler guide (R). Exclusive with the Ellipse guide.
+    pub fn toggle_ruler(&mut self, ctx: &egui::Context) {
+        if self.ruler.is_some() {
+            self.ruler = None;
+            self.guide_drag = None;
+            self.toast(ctx, "Ruler off");
+        } else {
+            let w = self.doc.width as f32;
+            let h = self.doc.height as f32;
+            self.ruler = Some(crate::guide::RulerGuide {
+                cx: w * 0.5,
+                cy: h * 0.5,
+                angle: 0.0,
+                len: w.min(h) * 0.72,
+            });
+            self.ellipse_guide = None;
+            self.guide_drag = None;
+            self.toast(ctx, "Ruler on — drag it onto the canvas, strokes snap to its edge (R to hide)");
+        }
+    }
+
+    /// Toggle the Ellipse guide (E). Exclusive with the Ruler guide.
+    pub fn toggle_ellipse_guide(&mut self, ctx: &egui::Context) {
+        if self.ellipse_guide.is_some() {
+            self.ellipse_guide = None;
+            self.guide_drag = None;
+            self.toast(ctx, "Ellipse guide off");
+        } else {
+            let w = self.doc.width as f32;
+            let h = self.doc.height as f32;
+            self.ellipse_guide = Some(crate::guide::EllipseGuide {
+                cx: w * 0.5,
+                cy: h * 0.5,
+                rx: w * 0.30,
+                ry: h * 0.22,
+                angle: 0.0,
+            });
+            self.ruler = None;
+            self.guide_drag = None;
+            self.toast(ctx, "Ellipse guide on — strokes follow the ellipse (E to hide)");
+        }
+    }
+
+    /// Snap a freehand stroke point to the active guide (Ruler or Ellipse), if any.
+    pub fn constrain_point(&self, x: f32, y: f32) -> (f32, f32) {
+        let w = self.doc.width;
+        let h = self.doc.height;
+        if let Some(g) = &self.ruler {
+            return g.constrain(x, y, w, h);
+        }
+        if let Some(g) = &self.ellipse_guide {
+            return g.constrain(x, y, w, h);
+        }
+        (x, y)
+    }
+
+
+
+    // ---------- round-8: expanded puck ring, marking menus, guides ----------
+
+    /// Open a marking menu (radial sub-menu) around a press point.
+    pub fn open_marking(&mut self, kind: MarkingKind, center: Pos2, now: f64, layer_idx: usize) {
+        let items = self.marking_items(kind);
+        let swallow_row = matches!(kind, MarkingKind::LayerRow(_));
+        self.marking = Some(MarkingMenu {
+            kind,
+            center,
+            items,
+            hover: None,
+            opened_at: now,
+            layer_idx,
+            swallow_row,
+        });
+    }
+
+    fn marking_items(&self, kind: MarkingKind) -> Vec<MarkItem> {
+        let mk = |ic: MarkIcon, label: &str, act: MarkAct| MarkItem { icon: ic, label: label.to_string(), act };
+        match kind {
+            MarkingKind::LagoonView => vec![
+                mk(MarkIcon::Text("1:1"), "Actual Size", MarkAct::ActualSize),
+                mk(MarkIcon::Text("⊡"), "Fit to View", MarkAct::FitView),
+                mk(MarkIcon::Text("↺"), "Rotate Canvas Left", MarkAct::RotateLeft),
+                mk(MarkIcon::Text("↻"), "Rotate Canvas Right", MarkAct::RotateRight),
+                mk(MarkIcon::Text("◐"), "Toggle UI", MarkAct::ToggleUi),
+                mk(MarkIcon::Text("▣"), "Toggle Fullscreen", MarkAct::ToggleFullscreen),
+            ],
+            MarkingKind::LagoonBrush => {
+                let n = self.presets.len();
+                let mut out = Vec::new();
+                if n > 0 {
+                    let count = 8usize.min(n);
+                    for k in 0..count {
+                        let idx = if count == 1 { 0 } else { k * (n - 1) / (count - 1) };
+                        out.push(mk(MarkIcon::BrushDab, &self.presets[idx].name.clone(), MarkAct::SelectBrush(idx)));
+                    }
+                }
+                out
+            }
+            MarkingKind::LagoonColor => {
+                let sw: [([u8; 3], &str); 8] = [
+                    ([20, 20, 22], "Black"),
+                    ([78, 80, 86], "Dark Gray"),
+                    ([140, 142, 148], "Gray"),
+                    ([205, 207, 212], "Light Gray"),
+                    ([255, 255, 255], "White"),
+                    ([222, 52, 58], "Red"),
+                    ([52, 176, 88], "Green"),
+                    ([46, 112, 226], "Blue"),
+                ];
+                sw.iter().map(|(c, name)| mk(MarkIcon::Swatch(*c), name, MarkAct::SetColor(*c))).collect()
+            }
+            MarkingKind::LagoonPointer => vec![
+                mk(MarkIcon::Text("V"), "Move (V)", MarkAct::SetTool(Tool::Move)),
+                mk(MarkIcon::Text("M"), "Rect Select (M)", MarkAct::SetTool(Tool::SelectRect)),
+                mk(MarkIcon::Text("N"), "Ellipse Select (N)", MarkAct::SetTool(Tool::SelectEllipse)),
+                mk(MarkIcon::Text("Q"), "Lasso (Q)", MarkAct::SetTool(Tool::Lasso)),
+                mk(MarkIcon::Text("W"), "Magic Wand (W)", MarkAct::SetTool(Tool::MagicWand)),
+                mk(MarkIcon::Text("C"), "Crop (C)", MarkAct::SetTool(Tool::Crop)),
+                mk(MarkIcon::Text("T"), "Text (T)", MarkAct::SetTool(Tool::Text)),
+                mk(MarkIcon::Text("✕"), "Deselect", MarkAct::Deselect),
+            ],
+            MarkingKind::LagoonLayer | MarkingKind::LayerRow(_) => vec![
+                mk(MarkIcon::Text("+"), "New Layer", MarkAct::LayerAction(LayerAction::Add)),
+                mk(MarkIcon::Text("D"), "Duplicate", MarkAct::LayerAction(LayerAction::Duplicate)),
+                mk(MarkIcon::Text("×"), "Delete", MarkAct::LayerAction(LayerAction::Delete)),
+                mk(MarkIcon::Text("R"), "Rename", MarkAct::LayerAction(LayerAction::Rename)),
+                mk(MarkIcon::Text("↑"), "Move Up", MarkAct::LayerAction(LayerAction::MoveUp)),
+                mk(MarkIcon::Text("↓"), "Move Down", MarkAct::LayerAction(LayerAction::MoveDown)),
+                mk(MarkIcon::Text("M"), "Merge Down", MarkAct::LayerAction(LayerAction::MergeDown)),
+                mk(MarkIcon::Text("▣"), "Lock / Unlock", MarkAct::LayerAction(LayerAction::ToggleLock)),
+            ],
+        }
+    }
+
+    pub fn run_marking_action(&mut self, ctx: &egui::Context, act: MarkAct) {
+        match act {
+            MarkAct::FitView => {
+                let c = self.last_canvas;
+                self.fit_view(c);
+                self.toast(ctx, "Fit to view");
+            }
+            MarkAct::ActualSize => {
+                self.actual_size();
+                self.toast(ctx, "Actual size (100%)");
+            }
+            MarkAct::RotateLeft => self.rotate_view_left(ctx),
+            MarkAct::RotateRight => self.rotate_view_right(ctx),
+            MarkAct::ToggleUi => {
+                self.ui_hidden = !self.ui_hidden;
+                let msg = if self.ui_hidden { "Panels hidden — press T to restore" } else { "Panels restored" };
+                self.toast(ctx, msg);
+            }
+            MarkAct::ToggleFullscreen => self.toggle_fullscreen(ctx),
+            MarkAct::OpenRingAtLagoon(i) => self.open_lagoon_ring(i),
+            MarkAct::SelectBrush(i) => {
+                if let Some(p) = self.presets.get(i) {
+                    let name = p.name.clone();
+                    let blend = p.params.blend;
+                    self.brush_idx = i;
+                    self.tool = if blend == DabBlend::Erase { Tool::Eraser } else { Tool::Brush };
+                    self.toast(ctx, format!("Brush: {name}"));
+                }
+            }
+            MarkAct::SetColor(rgb) => {
+                self.set_fg(rgb);
+                self.push_history_color(rgb);
+                self.toast(ctx, format!("{}  ·  {}", crate::ui::hex(rgb), self.color_name_hint(rgb)));
+            }
+            MarkAct::SetTool(t) => {
+                self.set_tool(t);
+                self.toast(ctx, t.label());
+            }
+            MarkAct::Deselect => {
+                self.selection = None;
+                self.toast(ctx, "Deselected");
+            }
+            MarkAct::LayerAction(a) => {
+                let idx = self.marking.as_ref().map(|m| m.layer_idx).unwrap_or(self.doc.active);
+                self.apply_layer_action(ctx, idx, a);
+            }
+            MarkAct::OpenColorEditor => {
+                self.show_color_editor = true;
+            }
+            MarkAct::OpenBrushLibrary => {
+                self.show_brush_library = true;
+            }
+        }
+    }
+
+    fn color_name_hint(&self, rgb: [u8; 3]) -> &'static str {
+        match rgb {
+            [20, 20, 22] => "Black",
+            [78, 80, 86] => "Dark Gray",
+            [140, 142, 148] => "Gray",
+            [205, 207, 212] => "Light Gray",
+            [255, 255, 255] => "White",
+            [222, 52, 58] => "Red",
+            [52, 176, 88] => "Green",
+            [46, 112, 226] => "Blue",
+            _ => "Color",
+        }
+    }
+
+    /// Open the expanded Puck ring (Lagoon menu) anchored at Lagoon icon `i` (persistent).
+    pub fn open_lagoon_ring(&mut self, i: usize) {
+        let c = crate::canvas_ui::lagoon_band_items(self.last_canvas, self.lagoon_corner)[i.min(5)].0;
+        self.puck_ring = Some(PuckRing {
+            center: c,
+            hover: None,
+            sticky: true,
+            via_primary: false,
+            opened: 0.0,
+            anchor: c,
+        });
+    }
+
+    fn toggle_nav_puck(&mut self, ctx: &egui::Context) {
+        if self.nav_puck.is_some() {
+            self.nav_puck = None;
+            self.nav_drag = None;
+        } else {
+            let c = self.last_canvas;
+            self.nav_puck = Some(NavPuck { pos: c.center(), persistent: true });
+            self.toast(ctx, "Zoom / Rotate / Move canvas — drag centre: zoom · ring: pan · bottom knob: rotate");
+        }
+    }
+
+    /// Execute one of the 8 expanded Puck ring slots.
+    pub fn run_ring_action(&mut self, ctx: &egui::Context, i: usize) {
+        match i {
+            0 => self.toggle_ruler(ctx),
+            1 => self.toggle_ellipse_guide(ctx),
+            2 => {
+                self.show_layers = !self.show_layers;
+                let msg = if self.show_layers { "Layer Editor" } else { "Layer Editor closed" };
+                self.toast(ctx, msg);
+            }
+            3 => {
+                self.toggle_sym(2);
+                let on = self.sym_mode == 2;
+                self.toast(ctx, if on { "Symmetry X on (mirror top / bottom)" } else { "Symmetry off" });
+            }
+            4 => {
+                self.toggle_sym(1);
+                let on = self.sym_mode == 1;
+                self.toast(ctx, if on { "Symmetry Y on (mirror left / right)" } else { "Symmetry off" });
+            }
+            5 => {
+                self.actual_size();
+                self.toast(ctx, "Actual size (100%)");
+            }
+            6 => self.toggle_nav_puck(ctx),
+            _ => {
+                let c = self.last_canvas;
+                self.fit_view(c);
+                self.toast(ctx, "Fit to view");
+            }
+        }
+    }
+
+    /// Tap (short press) on a Lagoon band icon — original semantics.
+    fn run_lagoon_tap(&mut self, ctx: &egui::Context, i: usize) {
+        match i {
+            0 => {
+                let c = self.last_canvas;
+                self.fit_view(c);
+                self.toast(ctx, "Fit to view");
+            }
+            1 => self.open_lagoon_ring(1),
+            2 => {
+                self.show_brush_library = !self.show_brush_library;
+                let msg = if self.show_brush_library { "Brush Library" } else { "Brush Library closed" };
+                self.toast(ctx, msg);
+            }
+            3 => {
+                self.show_color_editor = !self.show_color_editor;
+                let msg = if self.show_color_editor { "Color Editor" } else { "Color Editor closed" };
+                self.toast(ctx, msg);
+            }
+            4 => {
+                self.set_tool(Tool::Move);
+                self.toast(ctx, "Pointer tool (Move layer)");
+            }
+            _ => {
+                self.show_layers = !self.show_layers;
+                let msg = if self.show_layers { "Layer Editor" } else { "Layer Editor closed" };
+                self.toast(ctx, msg);
+            }
+        }
+    }
+
+    // ---------- round-8: touch input, fullscreen, tap actions ----------
+
+    pub fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+        self.is_fullscreen = !self.is_fullscreen;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_fullscreen));
+    }
+
+    /// True when a screen point lies over the menu bar or a floating panel/window.
+    fn over_floating_ui(&self, p: Pos2) -> bool {
+        if p.y < 28.0 {
+            return true;
+        }
+        if !self.ui_hidden {
+            if !self.palette_rect.is_negative() && self.palette_rect.expand(1.0).contains(p) {
+                return true;
+            }
+            if !self.toolbar_rect.is_negative() && self.toolbar_rect.expand(1.0).contains(p) {
+                return true;
+            }
+        }
+        if self.show_layers && !self.layers_rect.is_negative() && self.layers_rect.expand(1.0).contains(p) {
+            return true;
+        }
+        false
+    }
+
+    fn run_tap_action(&mut self, ctx: &egui::Context, a: crate::gesture::TapAction) {
+        use crate::gesture::TapAction::*;
+        match a {
+            FitView => {
+                let c = self.last_canvas;
+                self.fit_view(c);
+                self.toast(ctx, "Fit to view");
+            }
+            Undo => self.undo(),
+            Redo => self.redo(),
+            ToggleFullscreen => self.toggle_fullscreen(ctx),
+            OpenColorEditor => {
+                self.show_color_editor = !self.show_color_editor;
+                self.toast(ctx, if self.show_color_editor { "Color Editor" } else { "Color Editor closed" });
+            }
+            OpenBrushLibrary => {
+                self.show_brush_library = !self.show_brush_library;
+                self.toast(ctx, if self.show_brush_library { "Brush Library" } else { "Brush Library closed" });
+            }
+        }
+    }
+
+    /// Abort a touch-started stroke/tool-drag without leaving marks (when a 2nd finger lands).
+    fn cancel_touch_stroke(&mut self) {
+        if !self.touch_state.single_draw {
+            return;
+        }
+        if let Some(_stroke) = self.stroke.take() {
+            if let Some(before) = self.stroke_before.take() {
+                let a = self.stroke_layer;
+                if let Some(layer) = self.doc.layers.get_mut(a) {
+                    if layer.px.len() == before.len() {
+                        layer.px.copy_from_slice(&before);
+                    }
+                }
+                self.mark_full_dirty();
+            }
+        }
+        if self.drag_tool.is_some() {
+            if let Some(before) = self.drag_before.take() {
+                let a = self.doc.active;
+                if let Some(layer) = self.doc.layers.get_mut(a) {
+                    if layer.px.len() == before.len() {
+                        layer.px.copy_from_slice(&before);
+                    }
+                }
+                self.mark_full_dirty();
+            }
+            self.drag_tool = None;
+            self.drag_start = None;
+            self.drag_current = None;
+            self.lasso_pts.clear();
+        }
+        self.touch_state.single_draw = false;
+        self.touch_state.last_doc = None;
+        self.stroke_smooth = None;
+        self.pen_pressure = None;
+    }
+
+    /// Process raw touch events: single-finger draw, two-finger pan/zoom/rotate, multi-finger taps & swipes.
+    /// Returns true while touches are being handled (canvas pointer logic is skipped).
+    fn handle_touch(&mut self, ctx: &egui::Context, canvas: Rect) -> bool {
+        let (events, now) = ctx.input(|i| {
+            let mut ev = Vec::new();
+            for e in &i.events {
+                if let egui::Event::Touch { id, phase, pos, force, .. } = e {
+                    ev.push((id.0, *phase, *pos, *force));
+                }
+            }
+            (ev, i.time)
+        });
+        {
+            let ts = &mut self.touch_state;
+            for (id, phase, pos, force) in events {
+                match phase {
+                    egui::TouchPhase::Start | egui::TouchPhase::Move => {
+                        if let Some(t) = ts.touches.iter_mut().find(|t| t.0 == id) {
+                            t.1 = pos;
+                            if force.is_some() {
+                                t.2 = force;
+                            }
+                        } else {
+                            ts.touches.push((id, pos, force));
+                        }
+                    }
+                    egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                        ts.touches.retain(|t| t.0 != id);
+                    }
+                }
+            }
+            ts.touches.sort_by_key(|t| t.0);
+        }
+        let positions: Vec<Pos2> = self.touch_state.touches.iter().map(|t| t.1).collect();
+        let actions = self.touch_state.tracker.set_touches(&positions, now);
+        for a in actions {
+            self.run_tap_action(ctx, a);
+        }
+        let n = self.touch_state.touches.len();
+        if n == 0 {
+            if self.touch_state.single_draw {
+                let (x, y) = self.touch_state.last_doc.map(|(_, x, y)| (x, y)).unwrap_or((0.0, 0.0));
+                if matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Smudge) {
+                    let (cx, cy) = self.constrain_point(x, y);
+                    self.on_pointer_up(ctx, cx, cy, false);
+                } else {
+                    self.on_pointer_up(ctx, x, y, false);
+                }
+            }
+            self.touch_state.single_draw = false;
+            self.touch_state.last_doc = None;
+            self.touch_state.prev_pair = None;
+            self.touch_state.started = false;
+            self.touch_state.suppress = false;
+            self.pen_pressure = None;
+            return false;
+        }
+        if n >= 2 {
+            if self.touch_state.single_draw {
+                self.cancel_touch_stroke();
+            }
+            self.touch_state.suppress = true;
+            self.touch_state.started = true;
+            if !self.touch_gestures {
+                self.touch_state.prev_pair = Some((positions[0], positions[1]));
+                return true;
+            }
+            if n == 2 {
+                let a = positions[0];
+                let b = positions[1];
+                if let Some(prev) = self.touch_state.prev_pair {
+                    let d = crate::gesture::two_finger_delta(prev, (a, b));
+                    let centroid = Pos2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+                    if d.pan.length_sq() > 0.0001 {
+                        self.pan += d.pan;
+                    }
+                    if (d.zoom - 1.0).abs() > 1e-4 {
+                        self.zoom_at(canvas, centroid, d.zoom);
+                    }
+                    if d.rot.abs() > 1e-5 {
+                        self.rotate_about(canvas, centroid, d.rot);
+                    }
+                    if d.zoom != 1.0 || d.rot != 0.0 {
+                        self.status = format!("{:.0}%  ·  {:.0}°", self.zoom * 100.0, self.view_rot.to_degrees());
+                        self.status_time = f64::MAX;
+                        ctx.request_repaint();
+                    }
+                }
+                self.touch_state.prev_pair = Some((a, b));
+            } else {
+                self.touch_state.prev_pair = None;
+            }
+            return true;
+        }
+        // single active touch
+        self.touch_state.prev_pair = None;
+        let (_, pos, force) = self.touch_state.touches[0];
+        self.touch_state.started = true;
+        if self.touch_state.suppress || self.pen_mode {
+            return true;
+        }
+        let in_canvas = canvas.contains(pos) && !self.over_floating_ui(pos);
+        if !self.touch_state.single_draw {
+            if !in_canvas || self.marking.is_some() || self.puck_ring.is_some() || self.press_hold.is_some() {
+                return true;
+            }
+            if let Some(f) = force {
+                self.pen_pressure = Some(f.clamp(0.0, 1.0));
+                crate::tablet::note_seen();
+            } else {
+                self.pen_pressure = None;
+            }
+            let (x, y) = self.screen_to_doc(canvas, pos);
+            let (x, y) = if matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Smudge) {
+                self.constrain_point(x, y)
+            } else {
+                (x, y)
+            };
+            let shift = ctx.input(|i| i.modifiers.shift);
+            let alt = ctx.input(|i| i.modifiers.alt);
+            self.on_pointer_down(ctx, x, y, shift, alt);
+            self.touch_state.single_draw = true;
+            self.touch_state.last_doc = Some((false, x, y));
+            return true;
+        }
+        if let Some(f) = force {
+            self.pen_pressure = Some(f.clamp(0.0, 1.0));
+        }
+        let (x, y) = self.screen_to_doc(canvas, pos);
+        let (x, y) = if matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Smudge) {
+            self.constrain_point(x, y)
+        } else {
+            (x, y)
+        };
+        self.touch_state.last_doc = Some((false, x, y));
+        let shift = ctx.input(|i| i.modifiers.shift);
+        let alt = ctx.input(|i| i.modifiers.alt);
+        self.on_pointer_move(ctx, x, y, shift, alt);
+        ctx.request_repaint();
+        true
     }
 
     // ---------- frame input handling (canvas) ----------
 
     pub fn handle_canvas(&mut self, ctx: &egui::Context, canvas: Rect) {
         self.last_canvas = canvas;
+        if self.handle_touch(ctx, canvas) {
+            return;
+        }
         let brush_puck = crate::canvas_ui::brush_puck_pos(canvas, self.brush_puck_offset());
         let color_puck = crate::canvas_ui::color_puck_pos(canvas, self.color_puck_offset());
         let lag_corner = self.lagoon_corner;
@@ -1080,7 +2152,7 @@ impl SketchApp {
         let lag_buttons = crate::canvas_ui::lagoon_band_items(canvas, lag_corner);
         let lag_inner = crate::canvas_ui::lagoon_inner(canvas, lag_corner);
 
-        let (pointer, primary_down, primary_pressed, primary_released, secondary_pressed, middle_down, modifiers, scroll, delta, moves, touch_force, touch_ended) = ctx.input(|i| {
+        let (pointer, primary_down, primary_pressed, primary_released, secondary_pressed, secondary_down, secondary_released, middle_down, modifiers, scroll, delta, moves, touch_force, touch_ended) = ctx.input(|i| {
             // Use every pointer-move event of this frame (not just the final cursor
             // position) so fast strokes keep a dense, smooth input trail.
             let mut mv: Vec<Pos2> = Vec::new();
@@ -1107,6 +2179,8 @@ impl SketchApp {
                 i.pointer.primary_pressed(),
                 i.pointer.primary_released(),
                 i.pointer.secondary_pressed(),
+                i.pointer.secondary_down(),
+                i.pointer.secondary_released(),
                 i.pointer.middle_down(),
                 i.modifiers,
                 i.smooth_scroll_delta,
@@ -1133,6 +2207,127 @@ impl SketchApp {
         });
         let want_ui = ctx.wants_pointer_input() || over_overlay;
         let shift = modifiers.shift;
+        let now = ctx.input(|i| i.time);
+
+        // ---- expanded Puck ring (Lagoon Menu) ----
+        if self.puck_ring.is_some() {
+            let mut ring = self.puck_ring.take().unwrap();
+            let mouse = pointer.unwrap_or(ring.center);
+            let held = if ring.via_primary { primary_down } else { secondary_down };
+            ring.hover = ring_hit(ring.center, mouse);
+            if ring.sticky {
+                if primary_pressed {
+                    if let Some(i) = ring.hover {
+                        self.run_ring_action(ctx, i);
+                    } else if (mouse - ring.center).length() <= RING_RADIUS + 26.0 {
+                        self.puck_ring = Some(ring);
+                    }
+                    return;
+                }
+                self.puck_ring = Some(ring);
+                return;
+            }
+            if held {
+                self.puck_ring = Some(ring);
+            } else if let Some(i) = ring.hover {
+                self.run_ring_action(ctx, i);
+            }
+            let _ = secondary_released;
+            return;
+        }
+
+        // ---- marking menu currently open (tap-hold on a Lagoon icon or layer row) ----
+        if self.marking.is_some() {
+            let mut mm = self.marking.take().unwrap();
+            let mouse = pointer.unwrap_or(mm.center);
+            let n = mm.items.len();
+            mm.hover = mark_hit(mm.center, n, mouse);
+            if !primary_down {
+                if let Some(i) = mm.hover {
+                    let act = mm.items[i].act;
+                    let suppress = mm.swallow_row;
+                    // put back so layer actions can read `layer_idx`
+                    self.marking = Some(mm);
+                    self.run_marking_action(ctx, act);
+                    self.marking = None;
+                    if suppress {
+                        self.layer_click_suppress = true;
+                    }
+                } else if mm.swallow_row {
+                    self.layer_click_suppress = true;
+                }
+                self.press_hold = None;
+            } else {
+                self.marking = Some(mm);
+            }
+            return;
+        }
+
+        // ---- pending press-and-hold (Lagoon band icons / Layer Editor rows) ----
+        if let Some(mut ph) = self.press_hold {
+            match ph.kind {
+                HoldKind::Lagoon(i) => {
+                    if primary_down {
+                        let mouse = pointer.unwrap_or(ph.start);
+                        if !ph.opened && (mouse - ph.start).length() > 18.0 {
+                            self.press_hold = None;
+                            return;
+                        }
+                        if !ph.opened && now - ph.t0 >= 0.35 {
+                            ph.opened = true;
+                            if i == 1 {
+                                // Lagoon Menu icon: open the expanded ring anchored on the icon
+                                let c = lag_buttons[1].0;
+                                self.puck_ring = Some(PuckRing {
+                                    center: c,
+                                    hover: None,
+                                    sticky: false,
+                                    via_primary: true,
+                                    opened: now,
+                                    anchor: ph.start,
+                                });
+                                self.press_hold = None;
+                            } else {
+                                let kind = match i {
+                                    0 => MarkingKind::LagoonView,
+                                    2 => MarkingKind::LagoonBrush,
+                                    3 => MarkingKind::LagoonColor,
+                                    4 => MarkingKind::LagoonPointer,
+                                    _ => MarkingKind::LagoonLayer,
+                                };
+                                self.press_hold = None;
+                                self.open_marking(kind, ph.start, now, self.doc.active);
+                            }
+                            return;
+                        }
+                        self.press_hold = Some(ph);
+                        return;
+                    }
+                    // released before the hold threshold → tap action if still over the icon
+                    let mouse = pointer.unwrap_or(ph.start);
+                    self.press_hold = None;
+                    if !ph.opened && (mouse - lag_buttons[i].0).length() <= 24.0 {
+                        self.run_lagoon_tap(ctx, i);
+                    }
+                    return;
+                }
+                HoldKind::LayerRow(idx) => {
+                    if primary_down {
+                        if !ph.opened && now - ph.t0 >= 0.35 {
+                            ph.opened = true;
+                            self.press_hold = None;
+                            self.open_marking(MarkingKind::LayerRow(idx), ph.start, now, idx);
+                            return;
+                        }
+                        self.press_hold = Some(ph);
+                        return;
+                    }
+                    self.press_hold = None;
+                    return;
+                }
+            }
+        }
+        self.layer_click_suppress = false;
 
         // Update hover coordinates
         if over_canvas && !want_ui {
@@ -1149,16 +2344,15 @@ impl SketchApp {
         // Zoom with scroll over canvas
         if over_canvas && !want_ui && scroll.y.abs() > 0.01 {
             let p = pointer.unwrap();
-            let before = self.screen_to_doc(canvas, p);
             let factor = (scroll.y * 0.0016).exp();
-            self.zoom = (self.zoom * factor).clamp(0.05, 32.0);
-            let after = self.screen_to_doc(canvas, p);
-            self.pan.x += (after.0 - before.0) * self.zoom;
-            self.pan.y += (after.1 - before.1) * self.zoom;
+            self.zoom_at(canvas, p, factor);
         }
 
-        // Panning: middle button drag, or Space + primary drag
-        let want_pan = middle_down || (self.space_down && primary_down);
+        // Panning: middle button drag, or Space + primary drag (not when grabbing the nav puck)
+        let on_nav_puck = self
+            .nav_puck
+            .map_or(false, |np| pointer.map_or(false, |p| p.distance(np.pos) <= NAV_RADIUS + 8.0));
+        let want_pan = middle_down || (self.space_down && primary_down && !on_nav_puck);
         if want_pan && (over_canvas || self.panning) {
             self.panning = true;
             self.pan += delta;
@@ -1228,6 +2422,124 @@ impl SketchApp {
             }
             self.lagoon_dragging = false;
             self.mark_settings_dirty();
+            return;
+        }
+
+        // Navigation puck (spacebar / expanded ring "Zoom · Rotate · Move Canvas")
+        if self.nav_puck.is_some() {
+            let np = self.nav_puck.unwrap();
+            if self.nav_drag.is_some() {
+                if primary_down {
+                    if let Some(p) = pointer {
+                        let mut d = self.nav_drag.unwrap();
+                        match d.mode {
+                            NavMode::Zoom => {
+                                let dx = p.x - d.last.x;
+                                if dx.abs() > 0.01 {
+                                    self.zoom_at(canvas, np.pos, (dx * 0.01).exp());
+                                    d.last = p;
+                                    self.status = format!("Zoom {:.0}%", self.zoom * 100.0);
+                                    self.status_time = f64::MAX;
+                                }
+                            }
+                            NavMode::Pan => {
+                                self.pan += p - d.last;
+                                d.last = p;
+                            }
+                            NavMode::Rotate => {
+                                let ang = (p.y - np.pos.y).atan2(p.x - np.pos.x);
+                                let delta = crate::gesture::normalize_angle(ang - d.start_angle);
+                                self.view_rot = crate::gesture::normalize_angle(d.start_rot + delta);
+                                self.status = format!("Rotate {:.0}°", self.view_rot.to_degrees());
+                                self.status_time = f64::MAX;
+                            }
+                        }
+                        self.nav_drag = Some(d);
+                    }
+                    return;
+                }
+                self.nav_drag = None;
+                self.status_time = now + 0.9;
+                return;
+            }
+            if primary_pressed {
+                if let Some(p) = pointer {
+                    if np.persistent && p.distance(np.pos + Vec2::new(56.0, -56.0)) <= 13.0 {
+                        self.nav_puck = None;
+                        self.nav_drag = None;
+                        return;
+                    }
+                    let v = p - np.pos;
+                    let r = v.length();
+                    if r <= 30.0 {
+                        self.nav_drag = Some(NavDrag { mode: NavMode::Zoom, last: p, start_angle: 0.0, start_rot: self.view_rot });
+                        return;
+                    }
+                    let knob = np.pos + Vec2::new(0.0, 61.0);
+                    if p.distance(knob) <= 15.0 {
+                        self.nav_drag = Some(NavDrag { mode: NavMode::Rotate, last: p, start_angle: v.y.atan2(v.x), start_rot: self.view_rot });
+                        return;
+                    }
+                    if r <= NAV_RADIUS + 4.0 {
+                        self.nav_drag = Some(NavDrag { mode: NavMode::Pan, last: p, start_angle: 0.0, start_rot: self.view_rot });
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Dragging a Ruler / Ellipse guide (move or handle resize / rotate)
+        if self.guide_drag.is_some() {
+            if primary_down {
+                if let Some(p) = pointer {
+                    let gd = self.guide_drag.unwrap();
+                    let (x, y) = self.screen_to_doc(canvas, p);
+                    let (sx, sy) = self.screen_to_doc(canvas, gd.start_pointer);
+                    let ddx = (x - sx) as f32;
+                    let ddy = (y - sy) as f32;
+                    if gd.ellipse {
+                        if let Some(mut g) = self.ellipse_guide {
+                            let (s, c) = gd.start_angle.sin_cos();
+                            let lx = ddx * c + ddy * s;
+                            let ly = -ddx * s + ddy * c;
+                            match gd.part {
+                                GuidePart::Move => {
+                                    g.cx = gd.start_cx + ddx;
+                                    g.cy = gd.start_cy + ddy;
+                                }
+                                GuidePart::AxisX => g.rx = (gd.start_rx + lx).clamp(12.0, 8000.0),
+                                _ => g.ry = (gd.start_ry + ly).clamp(12.0, 8000.0),
+                            }
+                            self.ellipse_guide = Some(g);
+                        }
+                    } else if let Some(mut r) = self.ruler {
+                        match gd.part {
+                            GuidePart::Move => {
+                                r.cx = gd.start_cx + ddx;
+                                r.cy = gd.start_cy + ddy;
+                            }
+                            _ => {
+                                let vx = x as f32 - gd.start_cx;
+                                let vy = y as f32 - gd.start_cy;
+                                let mut ang = vy.atan2(vx);
+                                if gd.part == GuidePart::EndpointA {
+                                    ang += std::f32::consts::PI;
+                                }
+                                r.cx = gd.start_cx;
+                                r.cy = gd.start_cy;
+                                r.angle = crate::gesture::normalize_angle(ang);
+                                r.len = (2.0 * vx.hypot(vy)).clamp(40.0, 8000.0);
+                            }
+                        }
+                        self.ruler = Some(r);
+                    }
+                    self.status = if gd.ellipse { "Drag the ellipse guide · handles resize · centre moves".to_string() } else { "Drag the ruler · end handle rotates & resizes".to_string() };
+                    self.status_time = f64::MAX;
+                }
+                return;
+            }
+            self.guide_drag = None;
+            self.status_time = now + 0.9;
             return;
         }
 
@@ -1330,6 +2642,26 @@ impl SketchApp {
             return;
         }
 
+        // Right-press on a Puck opens the expanded Puck ring (Lagoon Menu) instead of the canvas radial
+        if secondary_pressed && over_canvas && !want_ui && !self.ui_hidden {
+            if let Some(p) = pointer {
+                let on_brush = self.show_brush_puck && p.distance(brush_puck) <= 46.0;
+                let on_color = self.show_color_puck && p.distance(color_puck) <= 44.0;
+                if on_brush || on_color {
+                    let c = if on_brush { brush_puck } else { color_puck };
+                    self.puck_ring = Some(PuckRing {
+                        center: c,
+                        hover: None,
+                        sticky: false,
+                        via_primary: false,
+                        opened: now,
+                        anchor: p,
+                    });
+                    return;
+                }
+            }
+        }
+
         // Open lagoon by right-click on the canvas
         if secondary_pressed && over_canvas && !want_ui {
             self.lagoon = Some(LagoonState { center: pointer.unwrap_or(lag_center) });
@@ -1342,26 +2674,13 @@ impl SketchApp {
                 if self.show_lagoon {
                     for (i, (bp, _)) in lag_buttons.iter().enumerate() {
                         if p.distance(*bp) <= 21.0 {
-                            match i {
-                                0 => {
-                                    self.fit_view(canvas);
-                                    self.toast(ctx, "View reset to fit");
-                                }
-                                1 => {
-                                    self.sym = !self.sym;
-                                    let on = self.sym;
-                                    self.toast(ctx, if on { "Vertical symmetry on" } else { "Vertical symmetry off" });
-                                }
-                                2 => self.show_brush_library = !self.show_brush_library,
-                                3 => self.show_color_editor = !self.show_color_editor,
-                                4 => {
-                                    self.set_tool(Tool::Move);
-                                    self.toast(ctx, "Pointer tool (Move layer)");
-                                }
-                                _ => self.show_layers = !self.show_layers,
-                            }
+                            self.press_hold = Some(PressHold { kind: HoldKind::Lagoon(i), start: p, t0: now, opened: false });
                             return;
                         }
+                    }
+                    // Ruler / Ellipse guide handles sit above the canvas but below the pucks
+                    if self.start_guide_drag(canvas, p) {
+                        return;
                     }
                     // mini Brush Puck: drag adjusts size / opacity, a click opens the Brush Library
                     if p.distance(lag_inner.brush) <= 20.0 {
@@ -1386,6 +2705,9 @@ impl SketchApp {
                         self.lagoon_dragging = true;
                         return;
                     }
+                }
+                if !self.show_lagoon && self.start_guide_drag(canvas, p) {
+                    return;
                 }
                 // Brush Puck move grip (checked before the puck body)
                 if self.show_brush_puck && p.distance(crate::canvas_ui::brush_puck_grip(brush_puck)) <= crate::canvas_ui::PUCK_GRIP_RADIUS + 2.0 {
@@ -1475,6 +2797,70 @@ impl SketchApp {
         if touch_ended && self.stroke.is_none() {
             self.pen_pressure = None;
         }
+    }
+
+
+    /// Hit-test Ruler / Ellipse guide handles; starts a guide drag when one is grabbed.
+    fn start_guide_drag(&mut self, canvas: Rect, p: Pos2) -> bool {
+        if let Some(g) = self.ellipse_guide {
+            let c = self.doc_to_screen(canvas, g.cx, g.cy);
+            let (s, co) = g.angle.sin_cos();
+            let hx = self.doc_to_screen(canvas, g.cx + g.rx * co, g.cy + g.rx * s);
+            let hy = self.doc_to_screen(canvas, g.cx - g.ry * s, g.cy + g.ry * co);
+            let mk = |part| GuideDrag {
+                ellipse: true,
+                part,
+                start_pointer: p,
+                start_cx: g.cx,
+                start_cy: g.cy,
+                start_angle: g.angle,
+                start_rx: g.rx,
+                start_ry: g.ry,
+                start_len: 0.0,
+            };
+            if p.distance(hx) <= 14.0 {
+                self.guide_drag = Some(mk(GuidePart::AxisX));
+                return true;
+            }
+            if p.distance(hy) <= 14.0 {
+                self.guide_drag = Some(mk(GuidePart::AxisY));
+                return true;
+            }
+            if p.distance(c) <= 20.0 {
+                self.guide_drag = Some(mk(GuidePart::Move));
+                return true;
+            }
+        }
+        if let Some(r) = self.ruler {
+            let (a, b) = r.endpoints();
+            let sa = self.doc_to_screen(canvas, a.0, a.1);
+            let sb = self.doc_to_screen(canvas, b.0, b.1);
+            let sc = self.doc_to_screen(canvas, r.cx, r.cy);
+            let mk = |part| GuideDrag {
+                ellipse: false,
+                part,
+                start_pointer: p,
+                start_cx: r.cx,
+                start_cy: r.cy,
+                start_angle: r.angle,
+                start_rx: 0.0,
+                start_ry: 0.0,
+                start_len: r.len,
+            };
+            if p.distance(sb) <= 14.0 {
+                self.guide_drag = Some(mk(GuidePart::EndpointB));
+                return true;
+            }
+            if p.distance(sa) <= 14.0 {
+                self.guide_drag = Some(mk(GuidePart::EndpointA));
+                return true;
+            }
+            if p.distance(sc) <= 18.0 {
+                self.guide_drag = Some(mk(GuidePart::Move));
+                return true;
+            }
+        }
+        false
     }
 
     /// Apply a layer action to layer `idx` (making it active first).
@@ -1653,9 +3039,10 @@ impl SketchApp {
                     None => return,
                 };
                 let params = self.active_params();
-                let mut stroke = Stroke::new(&params, self.fg, params.opacity, (ctx.input(|i| i.time) * 1000.0) as u64 + 17, self.sym);
+                let mut stroke = Stroke::new(&params, self.fg, params.opacity, (ctx.input(|i| i.time) * 1000.0) as u64 + 17, false);
                 let (smin, amin) = self.stroke_pressure_minimums();
                 stroke.set_pressure_response(smin, amin);
+                stroke.set_sym_mode(self.sym_mode_brush());
                 stroke.set_pressure(self.effective_pressure());
                 if self.tool == Tool::Brush {
                     if let Some(st) = self.presets.get(self.brush_idx).and_then(|p| p.stamp.clone()) {
@@ -1666,7 +3053,7 @@ impl SketchApp {
                 let w = self.doc.width;
                 let h = self.doc.height;
                 let mask_owned = self.selection.as_ref().map(|s| s.mask.clone());
-                let ctxd = crate::brush::DabCtx { w, h, selection: mask_owned.as_deref(), symmetry: self.sym };
+                let ctxd = crate::brush::DabCtx { w, h, selection: mask_owned.as_deref(), symmetry: self.sym_mode != 0 };
                 let x = x.clamp(0.0, w as f32 - 0.001);
                 let y = y.clamp(0.0, h as f32 - 0.001);
                 self.stroke_smooth = Some((x, y));
@@ -1784,7 +3171,7 @@ impl SketchApp {
             let w = self.doc.width;
             let h = self.doc.height;
             let mask_owned = self.selection.as_ref().map(|s| s.mask.clone());
-            let ctxd = crate::brush::DabCtx { w, h, selection: mask_owned.as_deref(), symmetry: self.sym };
+            let ctxd = crate::brush::DabCtx { w, h, selection: mask_owned.as_deref(), symmetry: self.sym_mode != 0 };
             let a = self.stroke_layer;
             let layer = &mut self.doc.layers[a];
             if shift {
@@ -1844,7 +3231,7 @@ impl SketchApp {
                 let h = self.doc.height;
                 let bbox = {
                     let mask_owned = self.selection.as_ref().map(|s| s.mask.clone());
-                    let ctxd = crate::brush::DabCtx { w, h, selection: mask_owned.as_deref(), symmetry: self.sym };
+                    let ctxd = crate::brush::DabCtx { w, h, selection: mask_owned.as_deref(), symmetry: self.sym_mode != 0 };
                     let layer = &mut self.doc.layers[a];
                     if stroke.params.stabilizer > 0.01 {
                         stroke.to(layer, &ctxd, x, y);
@@ -2099,10 +3486,40 @@ impl SketchApp {
             )
         });
         let _ = keys;
-        if self.space_down != ctx.input(|i| i.key_down(egui::Key::Space)) {
-            self.space_down = ctx.input(|i| i.key_down(egui::Key::Space));
+        // Space toggles the Zoom / Rotate / Move Canvas navigation puck (hold) — original behaviour.
+        let space_now = ctx.input(|i| i.key_down(egui::Key::Space));
+        if self.space_down != space_now {
+            self.space_down = space_now;
+            if space_now {
+                if self.nav_puck.is_none() && self.dialog.is_none() && self.size_dialog.is_none() && self.adjust_dialog.is_none() {
+                    let c = self.last_canvas;
+                    let p = self.cursor_screen.filter(|p| c.contains(*p)).unwrap_or_else(|| c.center());
+                    self.nav_puck = Some(crate::app::NavPuck { pos: p, persistent: false });
+                }
+            } else if let Some(np) = self.nav_puck {
+                if !np.persistent {
+                    self.nav_puck = None;
+                }
+            }
         }
         if ctrl {
+            let alt = ctx.input(|i| i.modifiers.alt);
+            if alt && ctx.input(|i| i.key_pressed(egui::Key::Num0)) {
+                self.actual_size();
+            }
+            if alt && ctx.input(|i| i.key_pressed(egui::Key::J)) {
+                self.toggle_fullscreen(ctx);
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Comma)) {
+                self.show_prefs = true;
+            }
+            if shift && ctx.input(|i| i.key_pressed(egui::Key::C)) {
+                self.copy_merged(ctx);
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num0)) {
+                let r = self.last_canvas;
+                self.fit_view(r);
+            }
             if ctx.input(|i| i.key_pressed(egui::Key::Z)) {
                 if shift {
                     self.redo();
@@ -2152,9 +3569,57 @@ impl SketchApp {
             }
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.lagoon = None;
+                self.puck_ring = None;
+                self.marking = None;
+                self.press_hold = None;
+                self.nav_puck = self.nav_puck.filter(|n| n.persistent);
+                self.guide_drag = None;
                 self.crop_rect = None;
                 self.text_draft = None;
                 self.flyout = None;
+                self.size_dialog = None;
+                self.adjust_dialog = None;
+                if self.show_prefs {
+                    self.show_prefs = false;
+                } else if self.show_guide {
+                    self.show_guide = false;
+                } else if self.show_stylus {
+                    self.show_stylus = false;
+                } else if self.show_about {
+                    self.show_about = false;
+                }
+            }
+            // ---- original single-key shortcuts: guides, symmetry, rotate view, toggle UI ----
+            if ctx.input(|i| i.key_pressed(egui::Key::R)) {
+                self.toggle_ruler(ctx);
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::E)) {
+                self.toggle_ellipse_guide(ctx);
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::X)) {
+                self.toggle_sym(2);
+                let on = self.sym_mode == 2;
+                self.toast(ctx, if on { "Symmetry X on (mirror top / bottom)" } else { "Symmetry X off" });
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Y)) {
+                self.toggle_sym(1);
+                let on = self.sym_mode == 1;
+                self.toast(ctx, if on { "Symmetry Y on (mirror left / right)" } else { "Symmetry Y off" });
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::T)) {
+                self.ui_hidden = !self.ui_hidden;
+                self.flyout = None;
+                let hidden = self.ui_hidden;
+                self.toast(ctx, if hidden { "UI hidden — press T or Tab to restore" } else { "UI restored" });
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num9)) {
+                self.rotate_view_left(ctx);
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num0)) {
+                self.rotate_view_right(ctx);
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
+                self.show_guide = true;
             }
             if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
                 if self.crop_rect.is_some() {
@@ -2173,20 +3638,20 @@ impl SketchApp {
                     let key = match t.shortcut().chars().next() {
                         Some(c) => match c {
                             'B' => egui::Key::B,
-                            'E' => egui::Key::E,
+                            'E' => continue,
                             'S' => egui::Key::S,
                             'I' => egui::Key::I,
                             'F' => egui::Key::F,
                             'G' => egui::Key::G,
                             'L' => egui::Key::L,
-                            'R' => egui::Key::R,
+                            'R' => continue,
                             'O' => egui::Key::O,
                             'M' => egui::Key::M,
                             'N' => egui::Key::N,
                             'Q' => egui::Key::Q,
                             'W' => egui::Key::W,
                             'V' => egui::Key::V,
-                            'T' => egui::Key::T,
+                            'T' => continue,
                             'C' => egui::Key::C,
                             _ => continue,
                         },
@@ -2198,13 +3663,6 @@ impl SketchApp {
                         break;
                     }
                 }
-            }
-            if ctx.input(|i| i.key_pressed(egui::Key::Num0)) {
-                let r = self.last_canvas;
-                self.fit_view(r);
-            }
-            if ctx.input(|i| i.key_pressed(egui::Key::Num1)) {
-                self.zoom = 1.0;
             }
         }
     }
@@ -2525,6 +3983,7 @@ impl eframe::App for SketchApp {
             });
 
         self.ui_windows(ctx);
+        self.ui_overlays_foreground(ctx);
         self.ui_toolbar_floating(ctx);
         self.flush_settings(ctx);
 
@@ -2592,6 +4051,17 @@ impl DialogState {
         }
         self.error.clear();
     }
+}
+
+/// Distance from point `p` to the screen-space segment `a`–`b`.
+fn seg_point_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let l2 = ab.length_sq();
+    if l2 < 1e-4 {
+        return p.distance(a);
+    }
+    let t = ((p - a).dot(ab) / l2).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
 }
 
 // keep unused imports referenced

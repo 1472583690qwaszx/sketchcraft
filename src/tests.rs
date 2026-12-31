@@ -1089,3 +1089,201 @@ fn toolbar_flyouts_group_variants() {
     assert!(FlyoutKind::Zoom.tools().is_empty());
     assert!(!FlyoutKind::Select.label().is_empty() && !FlyoutKind::Shapes.label().is_empty());
 }
+
+// ---------------- round-8: gestures, guides, symmetry, ring/marking hit tests, adjustments ----------------
+
+#[test]
+fn two_finger_delta_pan_zoom_rotate() {
+    use crate::gesture::two_finger_delta;
+    use eframe::egui::Pos2;
+    // translation only
+    let d = two_finger_delta((Pos2::new(100.0, 100.0), Pos2::new(200.0, 100.0)), (Pos2::new(120.0, 110.0), Pos2::new(220.0, 110.0)));
+    assert!((d.pan.x - 20.0).abs() < 1e-4 && (d.pan.y - 10.0).abs() < 1e-4);
+    assert!((d.zoom - 1.0).abs() < 1e-4);
+    assert!(d.rot.abs() < 1e-4);
+    // pinch out: distance 100 -> 150 => zoom 1.5
+    let d = two_finger_delta((Pos2::new(0.0, 0.0), Pos2::new(100.0, 0.0)), (Pos2::new(0.0, 0.0), Pos2::new(150.0, 0.0)));
+    assert!((d.zoom - 1.5).abs() < 1e-4, "zoom={}", d.zoom);
+    assert!(d.pan.x.abs() < 1e-4 || d.pan.x > 0.0);
+    // clamp: extreme ratios are limited to 0.5..2.0
+    let d = two_finger_delta((Pos2::new(0.0, 0.0), Pos2::new(10.0, 0.0)), (Pos2::new(0.0, 0.0), Pos2::new(100.0, 0.0)));
+    assert!(d.zoom <= 2.0 + 1e-4, "clamped zoom={}", d.zoom);
+    // rotation: right vector rotates to down => +90 deg (screen clockwise)
+    let d = two_finger_delta((Pos2::new(0.0, 0.0), Pos2::new(100.0, 0.0)), (Pos2::new(0.0, 0.0), Pos2::new(0.0, 100.0)));
+    assert!((d.rot - std::f32::consts::FRAC_PI_2).abs() < 1e-3, "rot={}", d.rot);
+    // normalise_angle wraps into (-PI, PI]
+    assert!((crate::gesture::normalize_angle(3.5 * std::f32::consts::PI) + 0.5 * std::f32::consts::PI).abs() < 1e-4);
+    assert!((crate::gesture::normalize_angle(3.0 * std::f32::consts::PI) - std::f32::consts::PI).abs() < 1e-4);
+}
+
+#[test]
+fn tap_tracker_three_finger_tap_and_swipes() {
+    use crate::gesture::{TapAction, TapTracker};
+    use eframe::egui::Pos2;
+    let p = |x: f32, y: f32| Pos2::new(x, y);
+    // three-finger single tap -> Undo
+    let mut t = TapTracker::default();
+    let three = [p(300.0, 300.0), p(360.0, 300.0), p(420.0, 300.0)];
+    assert!(t.set_touches(&three, 1.00).is_empty());
+    assert_eq!(t.set_touches(&[], 1.15), vec![TapAction::Undo]);
+    // three-finger double tap within 0.5 s -> ToggleFullscreen
+    let mut t = TapTracker::default();
+    t.set_touches(&three, 2.00);
+    assert_eq!(t.set_touches(&[], 2.10), vec![TapAction::Undo]);
+    t.set_touches(&three, 2.30);
+    assert_eq!(t.set_touches(&[], 2.40), vec![TapAction::ToggleFullscreen]);
+    // two-finger double tap -> Fit to View
+    let mut t = TapTracker::default();
+    let two = [p(200.0, 200.0), p(260.0, 200.0)];
+    t.set_touches(&two, 3.00);
+    assert!(t.set_touches(&[], 3.10).is_empty()); // single 2-finger tap: no action
+    t.set_touches(&two, 3.25);
+    assert_eq!(t.set_touches(&[], 3.35), vec![TapAction::FitView]);
+    // three-finger swipe left -> Undo, right -> Redo, up -> Color Editor, down -> Brush Library
+    let swipe = |dx: f32, dy: f32| -> Vec<TapAction> {
+        let mut t = TapTracker::default();
+        let a = [p(300.0, 300.0), p(360.0, 300.0), p(420.0, 300.0)];
+        assert!(t.set_touches(&a, 4.00).is_empty());
+        let b = [p(300.0 + dx, 300.0 + dy), p(360.0 + dx, 300.0 + dy), p(420.0 + dx, 300.0 + dy)];
+        let r = t.set_touches(&b, 4.20);
+        r
+    };
+    assert_eq!(swipe(-90.0, 0.0), vec![TapAction::Undo]);
+    assert_eq!(swipe(90.0, 0.0), vec![TapAction::Redo]);
+    assert_eq!(swipe(0.0, -90.0), vec![TapAction::OpenColorEditor]);
+    assert_eq!(swipe(0.0, 90.0), vec![TapAction::OpenBrushLibrary]);
+    // two-finger drag never fires a tap
+    let mut t = TapTracker::default();
+    t.set_touches(&two, 5.00);
+    t.set_touches(&[p(230.0, 200.0), p(290.0, 200.0)], 5.10);
+    assert!(t.set_touches(&[], 5.20).is_empty());
+}
+
+#[test]
+fn symmetry_x_and_radial_mirror_dabs() {
+    use crate::brush::{DabCtx, SymMode};
+    let w = 40usize;
+    let h = 30usize;
+    let params = BrushParams { size: 8.0, opacity: 1.0, flow: 1.0, hardness: 1.0, spacing: 0.3, blend: DabBlend::Paint, ..BrushParams::default() };
+    let paint = |mode: SymMode, x: f32, y: f32| -> Layer {
+        let mut layer = Layer::new("t", w, h);
+        let ctx = DabCtx { w, h, selection: None, symmetry: mode != SymMode::Off };
+        let mut st = Stroke::new(&params, [0, 0, 0], 1.0, 11, false);
+        st.set_sym_mode(mode);
+        st.begin(&mut layer, &ctx, x, y);
+        st.to(&mut layer, &ctx, x + 2.0, y);
+        st.finish(&mut layer, &ctx);
+        layer
+    };
+    let alpha_at = |l: &Layer, x: usize, y: usize| -> u8 { l.px[(y * w + x) * 4 + 3] };
+    // X (top/bottom mirror across the horizontal centre line): dab at (8, 5) -> mirror at (8, h-1-5=24)
+    let lx = paint(SymMode::X, 8.0, 5.0);
+    assert!(alpha_at(&lx, 8, 5) > 0, "source dab missing");
+    assert!(alpha_at(&lx, 8, 24) > 0, "X mirror dab missing");
+    assert_eq!(alpha_at(&lx, 31, 5), 0, "no left/right mirror for X mode");
+    // Y (left/right mirror): dab at (8, 5) -> mirror at (w-1-8=31, 5), nothing at the vertical mirror
+    let ly = paint(SymMode::Y, 8.0, 5.0);
+    assert!(alpha_at(&ly, 8, 5) > 0);
+    assert!(alpha_at(&ly, 31, 5) > 0, "Y mirror dab missing");
+    assert_eq!(alpha_at(&ly, 8, 24), 0, "no top/bottom mirror for Y mode");
+    // Radial: 4-way
+    let lr = paint(SymMode::Radial, 8.0, 5.0);
+    assert!(alpha_at(&lr, 8, 5) > 0 && alpha_at(&lr, 31, 5) > 0 && alpha_at(&lr, 8, 24) > 0 && alpha_at(&lr, 31, 24) > 0);
+    // off: only the source
+    let lo = paint(SymMode::Off, 8.0, 5.0);
+    assert!(alpha_at(&lo, 8, 5) > 0 && alpha_at(&lo, 31, 5) == 0 && alpha_at(&lo, 8, 24) == 0);
+}
+
+#[test]
+fn ruler_and_ellipse_guides_constrain() {
+    use crate::guide::{EllipseGuide, RulerGuide};
+    // horizontal ruler through (25, 10): any point snaps to y = 10
+    let r = RulerGuide { cx: 25.0, cy: 10.0, angle: 0.0, len: 40.0 };
+    let (x, y) = r.constrain(50.0, 30.0, 100, 80);
+    assert!((x - 50.0).abs() < 0.01 && (y - 10.0).abs() < 0.01, "got ({x},{y})");
+    // angled 45° ruler through (50,50): point (60,40) projects onto the line exactly
+    let r = RulerGuide { cx: 50.0, cy: 50.0, angle: std::f32::consts::FRAC_PI_4, len: 60.0 };
+    let (x, y) = r.constrain(60.0, 50.0, 100, 100);
+    assert!((x - 55.0).abs() < 0.05 && (y - 55.0).abs() < 0.05, "got ({x},{y})");
+    // clamps to the document bounds
+    let r = RulerGuide { cx: 25.0, cy: 10.0, angle: 0.0, len: 40.0 };
+    let (x, y) = r.constrain(500.0, 30.0, 100, 80);
+    assert!((x - 99.999).abs() < 0.01 && (y - 10.0).abs() < 0.01, "got ({x},{y})");
+    // ellipse centred (25,20) rx=10 ry=5: point to the right snaps to the right edge (35,20)
+    let e = EllipseGuide { cx: 25.0, cy: 20.0, rx: 10.0, ry: 5.0, angle: 0.0 };
+    let (x, y) = e.constrain(40.0, 20.0, 100, 100);
+    assert!((x - 35.0).abs() < 0.05 && (y - 20.0).abs() < 0.05, "got ({x},{y})");
+    // point above the ellipse snaps to the top (25, 16.5?) — actually ry=5 => top (25,15)
+    let (x, y) = e.constrain(25.0, 0.0, 100, 100);
+    assert!((x - 25.0).abs() < 0.05 && (y - 15.0).abs() < 0.05, "got ({x},{y})");
+    // point on the outline is unchanged
+    let (px, py) = e.point_at(1.1);
+    let (x, y) = e.constrain(px, py, 100, 100);
+    assert!((x - px).abs() < 0.05 && (y - py).abs() < 0.05, "got ({x},{y}) vs ({px},{py})");
+}
+
+#[test]
+fn ring_and_marking_slot_hit_tests() {
+    use crate::app::{mark_hit, mark_slot_pos, ring_hit, ring_slot_pos, MARK_RADIUS, RING_RADIUS, RING_SLOTS};
+    use eframe::egui::Pos2;
+    let c = Pos2::new(400.0, 300.0);
+    assert_eq!(RING_SLOTS.len(), 8);
+    // each ring slot is hittable at its centre
+    for i in 0..8 {
+        let sp = ring_slot_pos(c, i);
+        assert!((sp.distance(c) - RING_RADIUS).abs() < 0.01);
+        assert_eq!(ring_hit(c, sp), Some(i), "slot {i}");
+    }
+    // ring centre and far points hit nothing
+    assert_eq!(ring_hit(c, c), None);
+    assert_eq!(ring_hit(c, c + eframe::egui::Vec2::new(0.0, RING_RADIUS + 40.0)), None);
+    // marking menu with 6 and 8 slots
+    for n in [4usize, 6, 8] {
+        for i in 0..n {
+            let sp = mark_slot_pos(c, i, n);
+            assert!((sp.distance(c) - MARK_RADIUS).abs() < 0.01);
+            assert_eq!(mark_hit(c, n, sp), Some(i), "n={n} slot {i}");
+        }
+        assert_eq!(mark_hit(c, n, c), None);
+    }
+}
+
+#[test]
+fn adjust_pixel_kinds() {
+    // grayscale keeps alpha and uses luma weights
+    let g = tools::adjust_pixel(3, [255, 0, 0, 200], 0.0, 0.0, 0.0);
+    assert_eq!(g[0], g[1]);
+    assert_eq!(g[1], g[2]);
+    assert!((g[0] as i32 - 76).abs() <= 1, "red luma -> {}", g[0]);
+    assert_eq!(g[3], 200);
+    // invert
+    let i = tools::adjust_pixel(4, [10, 20, 30, 255], 0.0, 0.0, 0.0);
+    assert_eq!(i, [245, 235, 225, 255]);
+    // transparent pixels stay untouched
+    assert_eq!(tools::adjust_pixel(4, [10, 20, 30, 0], 0.0, 0.0, 0.0), [10, 20, 30, 0]);
+    // brightness +100 pushes mid grey to white; -100 to black
+    let b = tools::adjust_pixel(0, [128, 128, 128, 255], 100.0, 0.0, 0.0);
+    assert_eq!(b[0], 255);
+    let b = tools::adjust_pixel(0, [128, 128, 128, 255], -100.0, 0.0, 0.0);
+    assert_eq!(b[0], 0);
+    // contrast +100 stretches away from 128
+    let c = tools::adjust_pixel(0, [200, 128, 56, 255], 0.0, 100.0, 0.0);
+    assert_eq!(c[0], 255);
+    assert_eq!(c[1], 128);
+    assert_eq!(c[2], 0);
+    // color balance: yellow<->blue shifts only the blue channel by +50% * 255
+    let cb = tools::adjust_pixel(2, [100, 100, 100, 255], 0.0, 0.0, -20.0);
+    assert_eq!(cb[0], 100);
+    assert_eq!(cb[1], 100);
+    assert!((cb[2] as i32 - 49).abs() <= 1, "blue={}", cb[2]);
+    // and +100 clamps to white
+    let cb2 = tools::adjust_pixel(2, [100, 100, 100, 255], 100.0, 100.0, 100.0);
+    assert_eq!(cb2, [255, 255, 255, 255]);
+    // hue shift by 180° turns pure red into cyan-ish (hue 0.5)
+    let hs = tools::adjust_pixel(1, [255, 0, 0, 255], 180.0, 0.0, 0.0);
+    assert!(hs[0] < 10 && hs[1] > 245 && hs[2] > 245, "hue 180 red -> {hs:?}");
+    // saturation -100 turns any colour into grey with the same value
+    let desat = tools::adjust_pixel(1, [200, 50, 50, 255], 0.0, -100.0, 0.0);
+    assert!(desat[0] == desat[1] && desat[1] == desat[2], "{desat:?}");
+    assert!((desat[0] as i32 - 200).abs() <= 1);
+}
