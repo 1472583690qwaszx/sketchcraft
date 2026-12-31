@@ -23,7 +23,7 @@ cargo test --release                          # 35 项内核测试
 | `history.rs` | 撤销/重做栈（32 步）：局部像素矩形差异 + 结构快照 |
 | `fonts.rs` | DejaVu Sans 文本光栅化 + UI 字体回退 |
 | `io.rs` | PNG/JPEG 导入导出、`.skcraft` 工程（`SKCRAFT1` 魔数 + JSON 头 + 每层 PNG） |
-| `store.rs` | 本地数据目录（`SKETCHCRAFT_DATA_DIR` / `$XDG_DATA_HOME/sketchcraft` / `~/.local/share/sketchcraft`）：自动保存快照与最近文件列表 |
+| `store.rs` | 本地数据目录（`SKETCHCRAFT_DATA_DIR` / `$XDG_DATA_HOME/sketchcraft` / `~/.local/share/sketchcraft`，Windows 为 `%APPDATA%\Sketchcraft`）：自动保存快照与最近文件列表 |
 | `skbrushes.rs` | `.skbrushes` 笔刷包导入：ZIP 读取、XML 清单解析（名称/参数/印章引用）、PNG/TIFF 印章解码与覆盖图生成 |
 | `app.rs` | `SketchApp` 状态机：画布输入分派、快捷键、选区修饰键、稳定器平滑、自动保存计时、Lagoon 动作、颜色空间、截图契约 |
 | `ui.rs` | 菜单栏、工具栏、笔刷面板、图层面板、状态栏 |
