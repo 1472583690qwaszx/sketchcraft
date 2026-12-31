@@ -1339,3 +1339,113 @@ fn cjk_text_rasterises() {
     let painted = layer.px.chunks_exact(4).filter(|p| p[3] > 0).count();
     assert!(painted > 30, "CJK painted pixels {painted}");
 }
+
+#[test]
+fn clipping_mask_limits_layer_to_base_alpha() {
+    let mut d = Document::new("t", 16, 16);
+    d.layers[0] = Layer::filled("bg", 16, 16, [255, 255, 255, 255]);
+    // keep the base opaque only on the left half
+    for y in 0..16 {
+        for x in 8..16 {
+            let i = (y * 16 + x) * 4;
+            d.layers[0].px[i..i + 4].copy_from_slice(&[0, 0, 0, 0]);
+        }
+    }
+    d.layers[1] = Layer::filled("paint", 16, 16, [255, 0, 0, 255]);
+    d.layers[1].clip = true;
+    let mut out = Vec::new();
+    d.composite_all(&mut out);
+    let left = (4 * 16 + 4) * 4;
+    let right = (4 * 16 + 12) * 4;
+    assert_eq!(out[left], 255);
+    assert_eq!(out[left + 1], 0);
+    assert_eq!(out[left + 3], 255, "clipped paint shows over the opaque base");
+    assert_eq!(out[right + 3], 0, "clipped paint must be hidden where the base is transparent");
+    // turning the clipping mask off restores the full red layer
+    d.layers[1].clip = false;
+    d.composite_all(&mut out);
+    assert_eq!(out[right + 3], 255);
+    assert_eq!(out[right], 255);
+}
+
+#[test]
+fn radial_gradient_is_centred() {
+    let w = 80;
+    let h = 80;
+    let mut layer = Layer::new("L", w, h);
+    let bb = tools::gradient_fill(
+        &mut layer,
+        w,
+        h,
+        (40.0, 40.0),
+        (40.0, 0.0),
+        crate::app::GradientKind::Radial,
+        [0, 0, 0, 255],
+        [255, 255, 255, 255],
+        None,
+    )
+    .unwrap();
+    assert_eq!(bb.0, 0);
+    assert_eq!(bb.1, 0);
+    assert!(bb.2 >= 79 && bb.3 >= 79);
+    let centre = layer.px[(40 * w + 40) * 4];
+    let edge = layer.px[(40 * w + 79) * 4];
+    let corner = layer.px[(79 * w + 79) * 4];
+    assert!(centre < 20, "centre={centre}");
+    assert!(edge > 225, "edge={edge}");
+    assert_eq!(corner, 255, "outside the radius clamps to the end colour");
+}
+
+#[test]
+fn brush_taper_narrows_start_and_end() {
+    let w = 200;
+    let h = 60;
+    let mut layer = Layer::new("L", w, h);
+    let params = BrushParams {
+        size: 16.0,
+        flow: 1.0,
+        opacity: 1.0,
+        hardness: 1.0,
+        spacing: 0.1,
+        taper_in: 0.4,
+        taper_out: 0.8,
+        ..BrushParams::default()
+    };
+    let ctx = crate::brush::DabCtx { w, h, selection: None, symmetry: false };
+    let mut s = Stroke::new(&params, [0, 0, 0], 1.0, 9, false);
+    s.begin(&mut layer, &ctx, 20.0, 30.0);
+    for i in 1..=40 {
+        s.to(&mut layer, &ctx, 20.0 + i as f32 * 4.0, 30.0);
+    }
+    s.finish(&mut layer, &ctx);
+    let ink_at = |x: usize| -> u32 { (0..h).map(|y| layer.px[(y * w + x) * 4 + 3] as u32).sum() };
+    let start = ink_at(21);
+    let mid = ink_at(100);
+    let end = ink_at(178);
+    assert!(mid > 0);
+    assert!(start < mid / 2, "tapered start={start} mid={mid}");
+    assert!(end < mid / 2, "tapered end={end} mid={mid}");
+}
+
+#[test]
+fn brush_colour_mix_pulls_toward_canvas() {
+    let w = 40;
+    let h = 40;
+    let mut plain = Layer::new("L", w, h);
+    for p in plain.px.chunks_exact_mut(4) {
+        p.copy_from_slice(&[0, 0, 255, 255]);
+    }
+    let mut mixed = plain.clone();
+    let ctx = crate::brush::DabCtx { w, h, selection: None, symmetry: false };
+    let base = BrushParams { size: 12.0, flow: 1.0, opacity: 1.0, hardness: 1.0, spacing: 0.1, ..BrushParams::default() };
+    let mut s1 = Stroke::new(&base, [255, 0, 0], 1.0, 3, false);
+    s1.begin(&mut plain, &ctx, 20.0, 20.0);
+    let mut mix_params = base;
+    mix_params.mix = 0.75;
+    let mut s2 = Stroke::new(&mix_params, [255, 0, 0], 1.0, 3, false);
+    s2.begin(&mut mixed, &ctx, 20.0, 20.0);
+    let i = (20 * w + 20) * 4;
+    assert!(plain.px[i] > 240 && plain.px[i + 2] < 15, "plain {:?}", &plain.px[i..i + 4]);
+    assert!(mixed.px[i + 2] > 80, "mix should pull towards blue, b={}", mixed.px[i + 2]);
+    assert!(mixed.px[i] < 250, "mix should reduce pure red, r={}", mixed.px[i]);
+}

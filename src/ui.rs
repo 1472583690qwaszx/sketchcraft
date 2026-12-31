@@ -308,6 +308,32 @@ fn draw_symmetry_icon(p: &egui::Painter, rect: Rect, color: Color32) {
     p.add(egui::Shape::line(right, st));
 }
 
+/// Small corner triangle marking a toolbar button that opens a secondary menu.
+fn draw_flyout_triangle(ui: &mut Ui, resp: &egui::Response) {
+    let tri = vec![
+        resp.rect.right_bottom() + Vec2::new(-3.0, -6.0),
+        resp.rect.right_bottom() + Vec2::new(-3.0, -1.5),
+        resp.rect.right_bottom() + Vec2::new(-7.5, -1.5),
+    ];
+    ui.painter().add(egui::Shape::convex_polygon(tri, Color32::from_rgb(0x8A, 0x8F, 0x96), Stroke::NONE));
+}
+
+/// Steady-stroke (stabilizer) icon: a smooth sine wave with a steady hand.
+fn draw_steady_icon(p: &egui::Painter, rect: Rect, color: Color32) {
+    let pnt = |x: f32, y: f32| Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
+    let s = (rect.width() * 0.075).max(1.3);
+    let pts: Vec<Pos2> = (0..=14)
+        .map(|i| {
+            let t = i as f32 / 14.0;
+            let y = 0.5 + 0.22 * (t * std::f32::consts::TAU).sin() * (0.35 + 0.65 * t);
+            pnt(0.12 + 0.76 * t, y)
+        })
+        .collect();
+    p.add(egui::Shape::line(pts, Stroke::new(s, color)));
+    // small damping dot at the end of the wave
+    p.circle_filled(pnt(0.86, 0.5), s * 1.5, color);
+}
+
 fn draw_layers_icon(p: &egui::Painter, rect: Rect, color: Color32) {
     let pnt = |x: f32, y: f32| Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
     let s = (rect.width() * 0.075).max(1.3);
@@ -961,7 +987,19 @@ impl SketchApp {
                                 }
                             }
                             if resp.clicked() && app.flyout.is_none() {
-                                app.set_tool(t);
+                                match fly {
+                                    Some(kind) => {
+                                        // Group buttons open their secondary menu on click;
+                                        // the tool itself is chosen from that menu (also marked ✓).
+                                        let now = ui.input(|i| i.time);
+                                        app.flyout = Some(crate::app::FlyoutState {
+                                            pos: resp.rect.left_bottom() + Vec2::new(0.0, 4.0),
+                                            kind,
+                                            opened_at: now,
+                                        });
+                                    }
+                                    None => app.set_tool(t),
+                                }
                             }
                         };
 
@@ -1013,7 +1051,12 @@ impl SketchApp {
                                 self.tool_press = None;
                             }
                             if zoom_resp.clicked() && self.flyout.is_none() {
-                                self.apply_zoom_action(0);
+                                let now = ui.input(|i| i.time);
+                                self.flyout = Some(crate::app::FlyoutState {
+                                    pos: zoom_resp.rect.left_bottom() + Vec2::new(0.0, 4.0),
+                                    kind: crate::app::FlyoutKind::Zoom,
+                                    opened_at: now,
+                                });
                             }
                         }
                         sep(ui);
@@ -1037,22 +1080,40 @@ impl SketchApp {
                         tool_btn(ui, self, Tool::Eraser, None);
                         tool_btn(ui, self, Tool::Smudge, None);
                         tool_btn(ui, self, Tool::Bucket, None);
-                        tool_btn(ui, self, Tool::Gradient, None);
+                        tool_btn(ui, self, Tool::Gradient, Some(crate::app::FlyoutKind::Gradient));
                         tool_btn(ui, self, Tool::Pick, None);
                         sep(ui);
                         tool_btn(ui, self, Tool::Line, Some(crate::app::FlyoutKind::Shapes));
                         tool_btn(ui, self, Tool::Rect, None);
                         tool_btn(ui, self, Tool::Ellipse, None);
-                        // Symmetry toggle
-                        let sym = self.sym_mode == 1;
-                        if icon_button(ui, icon_w, sym, "垂直对称 (Y) · 左右镜像", |p, r, c| {
+                        // Symmetry group button: click / right-click opens the flyout, and the
+                        // active mode shows a dashed axis on the canvas.
+                        let sym = self.sym_mode != 0;
+                        let sym_resp = icon_button(ui, icon_w, sym, "对称 · 点击选择（关闭 / 左右 / 上下 / 四向）", |p, r, c| {
                             draw_symmetry_icon(p, r, c);
-                        })
-                        .clicked()
-                        {
-                            self.toggle_sym(1);
-                            let on = self.sym_mode != 0;
-                            self.toast(ctx, if on { "对称已开启" } else { "对称已关闭" });
+                        });
+                        draw_flyout_triangle(ui, &sym_resp);
+                        if (sym_resp.clicked() || sym_resp.secondary_clicked()) && self.flyout.is_none() {
+                            let now = ui.input(|i| i.time);
+                            self.flyout = Some(crate::app::FlyoutState {
+                                pos: sym_resp.rect.left_bottom() + Vec2::new(0.0, 4.0),
+                                kind: crate::app::FlyoutKind::Symmetry,
+                                opened_at: now,
+                            });
+                        }
+                        // Brush stabilizer (steady stroke) group button
+                        let steady_on = self.active_params().stabilizer > 0.01;
+                        let steady_resp = icon_button(ui, icon_w, steady_on, "稳定器 · 点击选择强度（关闭 / 轻微 / 标准 / 强 / 极强）", |p, r, c| {
+                            draw_steady_icon(p, r, c);
+                        });
+                        draw_flyout_triangle(ui, &steady_resp);
+                        if (steady_resp.clicked() || steady_resp.secondary_clicked()) && self.flyout.is_none() {
+                            let now = ui.input(|i| i.time);
+                            self.flyout = Some(crate::app::FlyoutState {
+                                pos: steady_resp.rect.left_bottom() + Vec2::new(0.0, 4.0),
+                                kind: crate::app::FlyoutKind::Steady,
+                                opened_at: now,
+                            });
                         }
                         sep(ui);
                         // Panels
@@ -1089,6 +1150,9 @@ impl SketchApp {
         let Some(fl) = self.flyout else { return };
         let mut picked_tool: Option<Tool> = None;
         let mut picked_zoom: Option<u8> = None;
+        let mut picked_sym: Option<u8> = None;
+        let mut picked_steady: Option<f32> = None;
+        let mut picked_grad: Option<crate::app::GradientKind> = None;
         let current_tool = self.tool;
         let area = egui::Area::new(egui::Id::new("toolbar_flyout"))
             .order(egui::Order::Foreground)
@@ -1115,6 +1179,41 @@ impl SketchApp {
                                     }
                                 }
                             }
+                            crate::app::FlyoutKind::Symmetry => {
+                                ui.label(egui::RichText::new("对称模式").size(9.5).color(MUTED));
+                                for (code, label) in [(0u8, "关闭"), (1, "左右对称（Y）"), (2, "上下对称（X）"), (3, "四向对称")] {
+                                    let sel = self.sym_mode == code;
+                                    let text = format!("{} {}", if sel { "✓" } else { " " }, label);
+                                    let rich = if sel { egui::RichText::new(text).color(ACCENT).strong() } else { egui::RichText::new(text).color(TEXT) };
+                                    if ui.add(egui::Button::new(rich).frame(false)).clicked() {
+                                        picked_sym = Some(code);
+                                    }
+                                }
+                            }
+                            crate::app::FlyoutKind::Steady => {
+                                ui.label(egui::RichText::new("稳定器强度（手抖修正）").size(9.5).color(MUTED));
+                                let cur = self.active_params().stabilizer;
+                                for (label, v) in crate::app::STEADY_LEVELS {
+                                    let sel = (cur - v).abs() < 0.03;
+                                    let text = format!("{} {}", if sel { "✓" } else { " " }, label);
+                                    let rich = if sel { egui::RichText::new(text).color(ACCENT).strong() } else { egui::RichText::new(text).color(TEXT) };
+                                    if ui.add(egui::Button::new(rich).frame(false)).clicked() {
+                                        picked_steady = Some(v);
+                                    }
+                                }
+                            }
+                            crate::app::FlyoutKind::Gradient => {
+                                ui.label(egui::RichText::new("渐变类型").size(9.5).color(MUTED));
+                                for (kind, label) in [(crate::app::GradientKind::Linear, "线性渐变"), (crate::app::GradientKind::Radial, "径向渐变")] {
+                                    let sel = self.gradient_kind == kind && current_tool == Tool::Gradient;
+                                    let text = format!("{} {}", if sel { "✓" } else { " " }, label);
+                                    let rich = if sel { egui::RichText::new(text).color(ACCENT).strong() } else { egui::RichText::new(text).color(TEXT) };
+                                    if ui.add(egui::Button::new(rich).frame(false)).clicked() {
+                                        picked_grad = Some(kind);
+                                    }
+                                }
+                                ui.label(egui::RichText::new("前景色 → 背景色（按住 Alt：前景色 → 透明）").size(8.5).color(MUTED));
+                            }
                             kind => {
                                 ui.label(egui::RichText::new(kind.label()).size(9.5).color(MUTED));
                                 for t in kind.tools() {
@@ -1125,6 +1224,15 @@ impl SketchApp {
                                         picked_tool = Some(*t);
                                     }
                                     ui.label(egui::RichText::new(format!("     {}", t.shortcut())).size(8.5).color(MUTED));
+                                }
+                                match kind {
+                                    crate::app::FlyoutKind::Select => {
+                                        ui.label(egui::RichText::new("Shift = 加选 · Alt = 减选").size(8.5).color(MUTED));
+                                    }
+                                    crate::app::FlyoutKind::Shapes => {
+                                        ui.label(egui::RichText::new("拖动即绘制 · 按住 Shift 画直线").size(8.5).color(MUTED));
+                                    }
+                                    _ => {}
                                 }
                             }
                         }
@@ -1137,6 +1245,35 @@ impl SketchApp {
         }
         if let Some(z) = picked_zoom {
             self.apply_zoom_action(z);
+            self.flyout = None;
+        }
+        if let Some(code) = picked_sym {
+            self.sym_mode = code;
+            let msg = match code {
+                0 => "对称已关闭",
+                1 => "左右对称已开启 — 画布中央显示虚线对称轴",
+                2 => "上下对称已开启 — 画布中央显示虚线对称轴",
+                _ => "四向对称已开启 — 显示两条虚线对称轴",
+            };
+            self.toast(ctx, msg);
+            self.flyout = None;
+        }
+        if let Some(v) = picked_steady {
+            self.active_params_mut().stabilizer = v;
+            let name = crate::app::STEADY_LEVELS.iter().find(|(_, sv)| (*sv - v).abs() < 1e-3).map(|(n, _)| *n).unwrap_or("");
+            self.toast(ctx, format!("稳定器：{name}"));
+            self.flyout = None;
+        }
+        if let Some(kind) = picked_grad {
+            self.gradient_kind = kind;
+            self.tool = Tool::Gradient;
+            self.toast(
+                ctx,
+                match kind {
+                    crate::app::GradientKind::Linear => "线性渐变 — 拖拽定义方向与长度（Alt：渐变到透明）",
+                    crate::app::GradientKind::Radial => "径向渐变 — 从圆心拖出半径（Alt：渐变到透明）",
+                },
+            );
             self.flyout = None;
         }
         if self.flyout.is_some() {
@@ -1458,12 +1595,13 @@ impl SketchApp {
         // action buttons (same actions as the right-click context menu)
         let active = self.doc.active;
         ui.horizontal(|ui| {
-            let buttons: [(&str, &str, crate::app::LayerAction); 6] = [
+            let buttons: [(&str, &str, crate::app::LayerAction); 7] = [
                 ("+", "添加图层", crate::app::LayerAction::Add),
                 ("❐", "复制图层", crate::app::LayerAction::Duplicate),
                 ("▲", "图层上移", crate::app::LayerAction::MoveUp),
                 ("▼", "图层下移", crate::app::LayerAction::MoveDown),
                 ("⇩", "向下合并", crate::app::LayerAction::MergeDown),
+                ("⤵", "剪贴蒙版（只显示在下方图层范围内）", crate::app::LayerAction::ToggleClip),
                 ("✕", "删除图层", crate::app::LayerAction::Delete),
             ];
             let mut clicked: Option<crate::app::LayerAction> = None;
@@ -1486,9 +1624,9 @@ impl SketchApp {
         egui::ScrollArea::vertical().max_height((ui.available_height() - 150.0).max(120.0)).show(ui, |ui| {
             for display_i in 0..count {
                 let idx = count - 1 - display_i;
-                let (name, visible, locked, opacity, blend, is_active, builtin_locked) = {
+                let (name, visible, locked, opacity, blend, is_active, builtin_locked, clipped) = {
                     let l = &self.doc.layers[idx];
-                    (l.name.clone(), l.visible, l.locked, l.opacity, l.blend, self.doc.active == idx, l.locked)
+                    (l.name.clone(), l.visible, l.locked, l.opacity, l.blend, self.doc.active == idx, l.locked, l.clip)
                 };
                 let thumb = self.layer_thumb(ctx, idx);
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 46.0), Sense::click());
@@ -1538,20 +1676,36 @@ impl SketchApp {
                     p.image(tex.id(), tr, Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)), Color32::WHITE);
                 }
                 p.rect_stroke(tr, 2, Stroke::new(1.0, Color32::from_rgb(0xC9, 0xCD, 0xD3)), StrokeKind::Inside);
-                // name and subtitle
+                // clipped layers are indented slightly and flagged with a ⤵ badge
+                let name_x = if clipped { 86.0 } else { 74.0 };
+                if clipped {
+                    p.text(
+                        Pos2::new(rect.left() + 73.0, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        "⤵",
+                        FontId::proportional(12.5),
+                        ACCENT,
+                    );
+                }
                 p.text(
-                    Pos2::new(rect.left() + 74.0, rect.center().y - 8.0),
+                    Pos2::new(rect.left() + name_x, rect.center().y - 8.0),
                     Align2::LEFT_CENTER,
                     &name,
                     FontId::proportional(12.0),
                     TEXT,
                 );
                 p.text(
-                    Pos2::new(rect.left() + 74.0, rect.center().y + 9.0),
+                    Pos2::new(rect.left() + name_x, rect.center().y + 9.0),
                     Align2::LEFT_CENTER,
-                    format!("{}% · {}{}", (opacity * 100.0).round() as i32, blend.label(), if builtin_locked { " · 已锁定" } else { "" }),
+                    format!(
+                        "{}% · {}{}{}",
+                        (opacity * 100.0).round() as i32,
+                        blend.label(),
+                        if clipped { " · 剪贴" } else { "" },
+                        if builtin_locked { " · 已锁定" } else { "" }
+                    ),
                     FontId::proportional(9.5),
-                    MUTED,
+                    if clipped { ACCENT } else { MUTED },
                 );
                 // lock toggle on the right
                 let lock_c = Pos2::new(rect.right() - 14.0, rect.center().y);
@@ -1583,55 +1737,14 @@ impl SketchApp {
                     select_to = Some(idx);
                     row_action = Some((idx, crate::app::LayerAction::Rename));
                 }
-                resp.context_menu(|ui| {
-                    ui.label(egui::RichText::new(&name).size(11.0).strong().color(TEXT));
-                    ui.separator();
-                    if ui.button("新建图层").clicked() {
-                        row_action = Some((idx, crate::app::LayerAction::Add));
-                        ui.close();
+                // Right-click (long press also works) opens the layer radial wheel (same hand-drawn
+                // marking menu as the canvas), so layer actions never fight with an egui popup.
+                if resp.secondary_clicked() {
+                    if let Some(q) = resp.interact_pointer_pos() {
+                        let now = ctx.input(|i| i.time);
+                        self.open_marking_secondary(crate::app::MarkingKind::LayerRow(idx), q, now, idx);
                     }
-                    if ui.button("复制图层").clicked() {
-                        row_action = Some((idx, crate::app::LayerAction::Duplicate));
-                        ui.close();
-                    }
-                    if ui.button("重命名图层…").clicked() {
-                        row_action = Some((idx, crate::app::LayerAction::Rename));
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.add_enabled(idx + 1 < count, egui::Button::new("图层上移")).clicked() {
-                        row_action = Some((idx, crate::app::LayerAction::MoveUp));
-                        ui.close();
-                    }
-                    if ui.add_enabled(idx > 0, egui::Button::new("图层下移")).clicked() {
-                        row_action = Some((idx, crate::app::LayerAction::MoveDown));
-                        ui.close();
-                    }
-                    if ui.add_enabled(idx > 0, egui::Button::new("向下合并")).clicked() {
-                        row_action = Some((idx, crate::app::LayerAction::MergeDown));
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button(if visible { "隐藏图层" } else { "显示图层" }).clicked() {
-                        row_action = Some((idx, crate::app::LayerAction::ToggleVisible));
-                        ui.close();
-                    }
-                    if ui.button(if locked { "解锁图层" } else { "锁定图层" }).clicked() {
-                        row_action = Some((idx, crate::app::LayerAction::ToggleLock));
-                        ui.close();
-                    }
-                    if ui.button("清空图层").clicked() {
-                        row_action = Some((idx, crate::app::LayerAction::Clear));
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.add_enabled(count > 1, egui::Button::new("删除图层")).clicked() {
-                        row_action = Some((idx, crate::app::LayerAction::Delete));
-                        ui.close();
-                    }
-                    ui.add_space(2.0);
-                    ui.label(egui::RichText::new("点击行内的眼睛 / 锁图标可切换").size(9.5).color(MUTED));
-                });
+                }
                 ui.add_space(3.0);
             }
         });
@@ -1669,6 +1782,19 @@ impl SketchApp {
                 ui.label(egui::RichText::new("名称").size(11.0).color(MUTED));
                 ui.add(egui::TextEdit::singleline(&mut name).desired_width(120.0));
             });
+            let mut want_clip = false;
+            if let Some(layer) = self.doc.layers.get(self.doc.active) {
+                let mut clip = layer.clip;
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut clip, "剪贴蒙版").on_hover_text("开启后只显示在下方图层的范围内").changed() {
+                        want_clip = true;
+                    }
+                    ui.label(egui::RichText::new("⤵ 右键图层行可打开轮盘").size(9.5).color(MUTED));
+                });
+            }
+            if want_clip {
+                self.apply_layer_action(ctx, self.doc.active, crate::app::LayerAction::ToggleClip);
+            }
             let a = self.doc.active;
             if let Some(l) = self.doc.layers.get_mut(a) {
                 let blend_changed = l.blend != blend;

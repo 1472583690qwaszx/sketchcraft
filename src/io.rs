@@ -86,6 +86,7 @@ pub fn load_project(path: &Path) -> Result<Document, String> {
             opacity: lm.opacity,
             blend: lm.blend,
             locked: lm.locked,
+            clip: lm.clip,
             px,
         });
     }

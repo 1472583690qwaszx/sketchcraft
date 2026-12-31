@@ -121,6 +121,9 @@ pub struct LayerMeta {
     pub opacity: f32,
     pub blend: BlendMode,
     pub locked: bool,
+    /// Clipping mask: this layer only shows inside the opaque area of the nearest layer below.
+    #[serde(default)]
+    pub clip: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -130,6 +133,8 @@ pub struct Layer {
     pub opacity: f32,
     pub blend: BlendMode,
     pub locked: bool,
+    /// Clipping mask (cut mask): only show where the layer directly below has pixels.
+    pub clip: bool,
     /// RGBA8 straight, row-major, width*height*4.
     pub px: Vec<u8>,
 }
@@ -142,6 +147,7 @@ impl Layer {
             opacity: 1.0,
             blend: BlendMode::Normal,
             locked: false,
+            clip: false,
             px: vec![0; w * h * 4],
         }
     }
@@ -159,6 +165,7 @@ impl Layer {
             opacity: self.opacity,
             blend: self.blend,
             locked: self.locked,
+            clip: self.clip,
         }
     }
     #[inline]
@@ -268,12 +275,19 @@ impl Document {
         let w = self.width;
         let h = self.height;
         let top = self.layers[top_i].clone();
+        // A clipped layer merged into its base keeps the base mask; a base layer merged with
+        // its clipping group must keep the mask of the (invisible) mask layer semantics simple:
+        // we multiply the top alpha by the bottom alpha when the top layer has a clipping mask.
+        let clip_to_bottom = top.clip;
         let bot = &mut self.layers[bot_i];
         if top.visible {
             for y in 0..h {
                 for x in 0..w {
                     let i = (y * w + x) * 4;
-                    let (sr, sg, sb, sa) = (top.px[i] as f32 / 255.0, top.px[i + 1] as f32 / 255.0, top.px[i + 2] as f32 / 255.0, top.px[i + 3] as f32 / 255.0 * top.opacity);
+                    let (sr, sg, sb, mut sa) = (top.px[i] as f32 / 255.0, top.px[i + 1] as f32 / 255.0, top.px[i + 2] as f32 / 255.0, top.px[i + 3] as f32 / 255.0 * top.opacity);
+                    if clip_to_bottom {
+                        sa *= bot.px[i + 3] as f32 / 255.0;
+                    }
                     if sa <= 0.0 {
                         continue;
                     }
@@ -318,11 +332,24 @@ impl Document {
                 let mut dg = 0.0f32;
                 let mut db = 0.0f32;
                 let mut da = 0.0f32;
+                // Clipping group state: `base_alpha` is the pixel alpha of the nearest
+                // non-clipped layer below (even when that layer is hidden -> 0).
+                let mut has_base = false;
+                let mut base_alpha = 1.0f32;
                 for l in &self.layers {
+                    if !l.clip {
+                        // This layer is the base for any clipping layers stacked on top of it.
+                        has_base = true;
+                        base_alpha = if l.visible { l.px[i + 3] as f32 / 255.0 } else { 0.0 };
+                    }
                     if !l.visible || l.opacity <= 0.0 {
                         continue;
                     }
-                    let sa = l.px[i + 3] as f32 / 255.0 * l.opacity;
+                    let mut sa = l.px[i + 3] as f32 / 255.0 * l.opacity;
+                    if l.clip && has_base {
+                        // Clipping mask: limited to the opaque area of the layer below.
+                        sa *= base_alpha;
+                    }
                     if sa <= 0.0 {
                         continue;
                     }

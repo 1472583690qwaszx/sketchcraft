@@ -150,6 +150,9 @@ pub fn params_from_meta(m: &Meta) -> BrushParams {
         blend: if m.erase { DabBlend::Erase } else if m.smear { DabBlend::Smudge } else { DabBlend::Paint },
         smear: if m.smear { 0.6 } else { 0.0 },
         stabilizer: 0.0,
+        taper_in: 0.0,
+        taper_out: 0.0,
+        mix: 0.0,
     };
     if p.blend == DabBlend::Smudge && p.size < 16.0 {
         p.size = 16.0;

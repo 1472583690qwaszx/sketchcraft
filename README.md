@@ -157,3 +157,43 @@ cargo test --release                          # 57 项内核测试
 - `cargo build --release`：Linux 15.17 MB（含内嵌 CJK 字体）、Windows 交叉编译 17.99 MB 均通过。
 - `--screenshot` 契约：Linux 退出码 0 / 1280×860 / 2973 色（`checks/round-9/contract-linux.png`）；Wine 下 Windows exe 退出码 0 / 1280×860（`checks/round-9/windows-wine.png`），两端菜单栏中文正常无缺字。
 - Xvfb + xdotool 走查：中文绘制与文字工具「中文测试」、文件/编辑/图像/视图/窗口/帮助菜单、首选项（滚动至底部）、画笔库、颜色编辑器、图像大小对话框、Lagoon 长按展开环、Lagoon 画笔图标长按 8 支笔刷标记菜单、图层行标记菜单、Esc/点击关闭面板——截图见 `checks/round-9/`。
+
+## round-10：交互与绘画引擎补完（移动/稳定器/渐变/拾色器/笔刷/对称/剪切蒙版）
+
+### 工具栏二级菜单改为「点开即选」
+- 所有分组按钮（选区 Select、形状 Shapes、缩放 Zoom、对称 Symmetry、稳定器 Steady、渐变 Gradient）点击即在前景浮层（`Order::Foreground`）展开二级菜单，点选条目后立即应用并收起；右键与 0.4 s 长按仍可用。浮层显示当前项的 `✓`、快捷键与用法提示（如渐变「前景色 → 背景色（按住 Alt：前景色 → 透明）」、对称「画布中央显示虚线对称轴」）。
+- 对称与稳定器改为带 `▼` 角标的分组按钮：对称 4 档（关闭 / 左右 Y / 上下 X / 四向），稳定器 5 档（关闭 / 轻微 / 标准 / 强 / 极强，`STEADY_LEVELS`）。
+
+### 稳定器（参考 SAI2 / CSP 的加权窗口跟随）
+- `gesture::Stabilizer`：以 `cap = 1 + round(strength * 20)` 的滑动窗口保存最近原始输入，输出按 `(i+1)` 加权平均点（越新的点权重越高），始终保持**滞后跟随**而非指数平滑。
+- 松笔时不再把末尾直接拉成直线：`catch_up(x, y)` 沿真实输入尾迹逐步把剩余点喂入窗口并逐点输出加权平均，直到收敛到松笔点（`stabilizer_tail_follows_curved_path_not_straight_chord` 单测断言圆弧尾部不切弦、步长 < 25 px、终点 = 松笔点）。
+- 稳定器强度保存在当前画笔预设的 `params.stabilizer`，工具栏分组按钮与画笔设置面板双向同步。
+
+### 移动工具与渐变的实时预览
+- Move：按下时快照图层像素（`drag_before`）与选区（`move_sel_before`），拖动过程中每帧由快照重算位移并 `preview_drag_tool` 预览（选区同步平移显示），松手提交；净位移为 0 时恢复原样。状态胶囊显示 `Δx Δy`。
+- Gradient：`tools::gradient_fill(..., GradientKind::{Linear, Radial}, ca, cb, selection)` 支持线性与径向（径向以起点为圆心、起点到当前点为半径），前景→背景（Alt：前景→透明）；按下快照、拖动画布手柄实时预览、松手提交并入历史。工具栏渐变浮层可切换渐变类型。
+
+### 拾色器：色环 + 内嵌 SV 三角
+- 颜色编辑器改为**色相环（72 段平滑渐变圆环）+ 内接饱和度/明度三角**：外环点击/拖动改色相（环上显示色相标记），三角内以重心坐标映射 S/V（顶点 = 纯色相、右顶点 = 白、左顶点 = 黑），拖动出三角时自动夹在三角内。保留 HEX、RGB、配色方案、调色板、最近使用与前景/背景交换。
+- 点击 Color Puck（或 Lagoon 小色盘）打开拾色器后，**笔触一碰到画布就自动关闭**（`handle_canvas` 在 `primary_pressed && over_canvas && !want_ui` 时收起），在拾色器内部拖动/输入不受影响。
+
+### 笔刷引擎（参考 SAI2 / CSP 取舍）与笔刷设置界面
+- `BrushParams` 新增：`taper_in`（起笔收尖）、`taper_out`（收笔收尖）、`mix`（混色）。`Stroke` 用 `TAPER_MIN = 0.12` 的 smoothstep 包络调制笔尖半径：起笔按已绘制距离渐粗；收笔用一个 `tail` 队列把末尾输入滞后 `taper_out * (size*3+14)` 像素再在 `finish()` 中按「到终点剩余距离」逐点收细——**收尖沿真实曲线路径**，不会把尾部拉直（`brush_taper_narrows_start_and_end` 单测验证首尾墨量 < 中段一半）。
+- 混色：每个落点按 `mix * 底色 alpha` 把颜料色与画布底色混合（透明度为 0 处不混），模拟 SAI「混色」/ CSP「混色」，适合油画、水彩上色（`brush_colour_mix_pulls_toward_canvas` 单测验证红色被蓝底拉向蓝色）。
+- 预设更新：铅笔/炭笔/毛笔/书法笔/水彩等加入起笔或收笔收尖，油画笔/油画颜料/水彩/水粉/墨汁/粉笔加入混色。
+- 画笔库重做为**画笔设置**面板：左侧分组标签 + 预设卡片（预览缩略图、尺寸/类型），右侧大预览条 + 分区滑块（笔触基本 / 笔尖形状 / 动态与散布 / 笔触控制），每个滑块带中文说明提示，新增起笔收尖、收笔收尖、混色滑块，「使用画笔」会同时切换对应工具（画笔/橡皮/涂抹）。
+
+### 对称虚线轴与剪切蒙版
+- `canvas_ui::draw_symmetry_axes`：`sym_mode = 1/2/3` 时在画布中央画虚线对称轴（左右一条竖轴、上下一条横轴、四向两条），白色描边 + 蓝色虚线（`egui::Shape::dashed_line`）+ 两端短刻度，坐标系随 `doc_to_screen` 旋转。
+- 剪切蒙版（Clipping Mask）：`Layer.clip`（`#[serde(default)]` 兼容旧工程）；`composite_rect` 中非 clip 图层更新 `base_alpha`（隐藏基底层则为 0），clip 图层 `sa *= base_alpha`；`merge_down` 对 `top.clip` 同样乘底图 alpha。`LayerAction::ToggleClip` 入历史并 toast；图层行显示缩进 + 蓝色 `⤵` 徽标 + 「剪贴」副标题，按钮行新增 `⤵`，属性区新增「剪贴蒙版」复选框，轮盘新增「剪贴」槽位。
+
+### 图层右键轮盘与图层移动修复
+- 删除图层行上的 egui 右键气泡框，改为**右键图层行直接打开径向轮盘**（`open_marking_secondary` → 粘性模式：左键点槽位执行，点外部/再右键/Esc 关闭；长按 0.4 s 的标记菜单仍保留）；9 个槽位：新建/副本/删除/重命名/上移/下移/合并/锁定/剪贴。
+- `apply_layer_action` 不再无故把活动图层改成操作目标（此前显隐/锁定/清空等会误切换活动图层）；移动图层后活动层跟随移动后的位置。
+- 画布右键：修复右键画布 Lagoon / 右键 Puck 展开环后因缺少重绘而「悬停不动」的问题（`puck_ring`/`marking`/`lagoon` 打开与按住期间持续 `request_repaint`），并在 `handle_canvas` 中保证展开环点任意处必关、环中心 clamp 进画布。
+
+### 验证
+- `cargo test --release`：**64 passed / 0 failed**（新增 `clipping_mask_limits_layer_to_base_alpha`、`radial_gradient_is_centred`、`brush_taper_narrows_start_and_end`、`brush_colour_mix_pulls_toward_canvas` 4 项；round-10 前期新增 3 项 `gesture::stabilizer_tests`）。
+- `cargo build --release`：Linux 15,201,176 B、Windows x86_64-pc-windows-gnu 18,011,648 B，均 0 错误。
+- `--screenshot` 契约：Linux 退出码 0 / 1280×860 / 2973 色（`checks/round-10/contract-linux.png`）；Wine 运行 Windows exe 退出码 0 / 1280×860（`checks/round-10/windows-wine.png`）。
+- Xvfb :97 + xdotool 走查：色环拾色器、落笔自动关闭拾色器、画笔设置分区与起收笔/混色预览、稳定器浮层、对称浮层 + 虚线轴 + 镜像收尖笔触、渐变浮层 + 径向实时预览、剪切蒙版开启前后对比、图层右键轮盘 + 上移、画布右键 Lagoon、Puck 右键展开环、形状浮层、移动工具实时预览（`checks/round-10/01…22`）。

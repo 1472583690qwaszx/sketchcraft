@@ -538,6 +538,8 @@ pub fn clear_mask(layer: &mut Layer, w: usize, h: usize, mask: Option<&[u8]>) ->
 }
 
 /// Linear gradient from p0 (colour a) to p1 (colour b), composited over the active layer.
+/// Linear gradient from `p0` (colour `ca`) to `p1` (colour `cb`); every pixel past `p1`
+/// gets the end colour, pixels before `p0` get the start colour (Sketchbook behaviour).
 pub fn apply_gradient(
     layer: &mut Layer,
     w: usize,
@@ -548,19 +550,44 @@ pub fn apply_gradient(
     cb: [u8; 4],
     selection: Option<&[u8]>,
 ) -> Option<BBox> {
+    gradient_fill(layer, w, h, p0, p1, crate::app::GradientKind::Linear, ca, cb, selection)
+}
+
+/// Gradient tool fill. `p0` is the drag origin (start colour), `p1` the drag end
+/// (end colour / radius for the radial style). Only pixels allowed by `selection` are touched.
+pub fn gradient_fill(
+    layer: &mut Layer,
+    w: usize,
+    h: usize,
+    p0: (f32, f32),
+    p1: (f32, f32),
+    kind: crate::app::GradientKind,
+    ca: [u8; 4],
+    cb: [u8; 4],
+    selection: Option<&[u8]>,
+) -> Option<BBox> {
     let dx = p1.0 - p0.0;
     let dy = p1.1 - p0.1;
     let len2 = dx * dx + dy * dy;
     if len2 < 1e-3 {
         return None;
     }
+    let radius = len2.sqrt();
     let mut b: Option<BBox> = None;
     for y in 0..h {
         for x in 0..w {
             if !allowed(selection, w, x, y) {
                 continue;
             }
-            let t = (((x as f32 + 0.5 - p0.0) * dx + (y as f32 + 0.5 - p0.1) * dy) / len2).clamp(0.0, 1.0);
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let t = match kind {
+                crate::app::GradientKind::Linear => (((px - p0.0) * dx + (py - p0.1) * dy) / len2).clamp(0.0, 1.0),
+                crate::app::GradientKind::Radial => {
+                    let d = (px - p0.0).hypot(py - p0.1);
+                    (d / radius).clamp(0.0, 1.0)
+                }
+            };
             let r = ca[0] as f32 + (cb[0] as f32 - ca[0] as f32) * t;
             let g = ca[1] as f32 + (cb[1] as f32 - ca[1] as f32) * t;
             let bl = ca[2] as f32 + (cb[2] as f32 - ca[2] as f32) * t;

@@ -36,6 +36,12 @@ pub struct BrushParams {
     pub smear: f32,
     /// Input smoothing (0 = draw exactly under the cursor, 0.95 = heavy lag).
     pub stabilizer: f32,
+    /// Taper-in: the stroke starts narrow and reaches full width over this fraction (0 = off).
+    pub taper_in: f32,
+    /// Taper-out: the stroke narrows smoothly to a point over the last stretch (0 = off).
+    pub taper_out: f32,
+    /// Colour mixing with the paint already under the brush (0 = pure paint, 1 = fully mixed).
+    pub mix: f32,
 }
 
 impl Default for BrushParams {
@@ -57,6 +63,9 @@ impl Default for BrushParams {
             blend: DabBlend::Paint,
             smear: 0.0,
             stabilizer: 0.0,
+            taper_in: 0.0,
+            taper_out: 0.0,
+            mix: 0.0,
         }
     }
 }
@@ -77,6 +86,9 @@ impl BrushParams {
         self.scatter = self.scatter.clamp(0.0, 1.0);
         self.smear = self.smear.clamp(0.0, 1.0);
         self.stabilizer = self.stabilizer.clamp(0.0, 0.95);
+        self.taper_in = self.taper_in.clamp(0.0, 1.0);
+        self.taper_out = self.taper_out.clamp(0.0, 1.0);
+        self.mix = self.mix.clamp(0.0, 0.95);
         self
     }
 }
@@ -220,11 +232,11 @@ pub fn default_presets() -> Vec<BrushPreset> {
     let d = BrushParams::default;
     vec![
         // Pencils
-        p("铅笔", "铅笔", BrushParams { size: 4.0, flow: 0.22, hardness: 0.3, grain: 0.55, spacing: 0.12, ..d() }),
-        p("2B 铅笔", "铅笔", BrushParams { size: 7.0, flow: 0.3, hardness: 0.25, grain: 0.6, spacing: 0.12, ..d() }),
-        p("6B 铅笔", "铅笔", BrushParams { size: 12.0, flow: 0.38, hardness: 0.22, grain: 0.7, spacing: 0.14, ..d() }),
-        p("自动铅笔", "铅笔", BrushParams { size: 2.4, flow: 0.55, hardness: 0.78, grain: 0.22, spacing: 0.1, ..d() }),
-        p("彩色铅笔", "铅笔", BrushParams { size: 6.0, flow: 0.4, hardness: 0.45, grain: 0.8, spacing: 0.12, ..d() }),
+        p("铅笔", "铅笔", BrushParams { size: 4.0, flow: 0.22, hardness: 0.3, grain: 0.55, spacing: 0.12, taper_in: 0.18, taper_out: 0.3, ..d() }),
+        p("2B 铅笔", "铅笔", BrushParams { size: 7.0, flow: 0.3, hardness: 0.25, grain: 0.6, spacing: 0.12, taper_in: 0.2, taper_out: 0.35, ..d() }),
+        p("6B 铅笔", "铅笔", BrushParams { size: 12.0, flow: 0.38, hardness: 0.22, grain: 0.7, spacing: 0.14, taper_in: 0.22, taper_out: 0.4, ..d() }),
+        p("自动铅笔", "铅笔", BrushParams { size: 2.4, flow: 0.55, hardness: 0.78, grain: 0.22, spacing: 0.1, taper_in: 0.1, taper_out: 0.22, ..d() }),
+        p("彩色铅笔", "铅笔", BrushParams { size: 6.0, flow: 0.4, hardness: 0.45, grain: 0.8, spacing: 0.12, taper_in: 0.2, taper_out: 0.32, mix: 0.15, ..d() }),
         // Markers
         p("马克笔", "马克笔", BrushParams { size: 18.0, flow: 0.65, hardness: 0.92, roundness: 0.35, angle: 45.0, spacing: 0.1, ..d() }),
         p("Copic 宽头", "马克笔", BrushParams { size: 24.0, flow: 0.55, hardness: 0.95, roundness: 0.28, angle: 40.0, spacing: 0.08, ..d() }),
@@ -232,25 +244,25 @@ pub fn default_presets() -> Vec<BrushPreset> {
         p("荧光笔", "马克笔", BrushParams { size: 26.0, flow: 0.32, hardness: 0.85, roundness: 0.3, angle: 45.0, spacing: 0.1, ..d() }),
         p("扁头", "马克笔", BrushParams { size: 30.0, flow: 0.72, hardness: 0.9, roundness: 0.22, angle: 55.0, spacing: 0.08, ..d() }),
         // Inks
-        p("墨水笔", "墨水", BrushParams { size: 3.2, flow: 0.95, hardness: 0.96, spacing: 0.1, ..d() }),
+        p("墨水笔", "墨水", BrushParams { size: 3.2, flow: 0.95, hardness: 0.96, spacing: 0.1, taper_in: 0.12, taper_out: 0.28, ..d() }),
         p("针管笔", "墨水", BrushParams { size: 2.0, flow: 1.0, hardness: 0.98, spacing: 0.08, ..d() }),
-        p("毛笔", "墨水", BrushParams { size: 14.0, flow: 0.7, hardness: 0.55, roundness: 0.55, spacing: 0.1, ..d() }),
-        p("书法笔", "墨水", BrushParams { size: 16.0, flow: 0.85, hardness: 0.9, roundness: 0.18, angle: 35.0, spacing: 0.08, ..d() }),
-        p("墨汁", "墨水", BrushParams { size: 22.0, flow: 0.45, hardness: 0.35, grain: 0.25, spacing: 0.1, ..d() }),
+        p("毛笔", "墨水", BrushParams { size: 14.0, flow: 0.7, hardness: 0.55, roundness: 0.55, spacing: 0.1, taper_in: 0.55, taper_out: 0.7, mix: 0.15, ..d() }),
+        p("书法笔", "墨水", BrushParams { size: 16.0, flow: 0.85, hardness: 0.9, roundness: 0.18, angle: 35.0, spacing: 0.08, taper_in: 0.35, taper_out: 0.75, ..d() }),
+        p("墨汁", "墨水", BrushParams { size: 22.0, flow: 0.45, hardness: 0.35, grain: 0.25, spacing: 0.1, taper_in: 0.4, taper_out: 0.55, mix: 0.2, ..d() }),
         // Paint
         p("柔边圆", "颜料", BrushParams { size: 28.0, flow: 0.55, hardness: 0.15, spacing: 0.12, ..d() }),
         p("硬边圆", "颜料", BrushParams { size: 14.0, flow: 0.9, hardness: 0.9, spacing: 0.1, ..d() }),
         p("喷枪", "颜料", BrushParams { size: 48.0, flow: 0.07, hardness: 0.02, spacing: 0.08, ..d() }),
         p("精细喷枪", "颜料", BrushParams { size: 22.0, flow: 0.12, hardness: 0.05, spacing: 0.08, ..d() }),
         p("喷雾", "颜料", BrushParams { size: 36.0, flow: 0.25, hardness: 0.3, grain: 0.15, scatter: 0.6, spacing: 0.05, ..d() }),
-        p("油画笔", "颜料", BrushParams { size: 22.0, flow: 0.7, hardness: 0.5, grain: 0.12, spacing: 0.12, ..d() }),
-        p("丙烯", "颜料", BrushParams { size: 26.0, flow: 0.8, hardness: 0.7, grain: 0.15, spacing: 0.1, ..d() }),
-        p("油画颜料", "颜料", BrushParams { size: 32.0, flow: 0.65, hardness: 0.4, grain: 0.2, spacing: 0.14, ..d() }),
-        p("水彩", "颜料", BrushParams { size: 56.0, flow: 0.18, hardness: 0.05, grain: 0.3, grain_scale: 3.0, spacing: 0.1, ..d() }),
-        p("水粉", "颜料", BrushParams { size: 30.0, flow: 0.7, hardness: 0.6, grain: 0.08, spacing: 0.12, ..d() }),
+        p("油画笔", "颜料", BrushParams { size: 22.0, flow: 0.7, hardness: 0.5, grain: 0.12, spacing: 0.12, taper_in: 0.15, taper_out: 0.3, mix: 0.35, ..d() }),
+        p("丙烯", "颜料", BrushParams { size: 26.0, flow: 0.8, hardness: 0.7, grain: 0.15, spacing: 0.1, taper_in: 0.12, taper_out: 0.25, mix: 0.15, ..d() }),
+        p("油画颜料", "颜料", BrushParams { size: 32.0, flow: 0.65, hardness: 0.4, grain: 0.2, spacing: 0.14, taper_in: 0.15, taper_out: 0.3, mix: 0.42, ..d() }),
+        p("水彩", "颜料", BrushParams { size: 56.0, flow: 0.18, hardness: 0.05, grain: 0.3, grain_scale: 3.0, spacing: 0.1, taper_in: 0.3, taper_out: 0.4, mix: 0.5, ..d() }),
+        p("水粉", "颜料", BrushParams { size: 30.0, flow: 0.7, hardness: 0.6, grain: 0.08, spacing: 0.12, taper_in: 0.15, taper_out: 0.3, mix: 0.25, ..d() }),
         // Dry media
-        p("炭笔", "干媒介", BrushParams { size: 20.0, flow: 0.35, hardness: 0.28, grain: 0.85, grain_scale: 1.2, spacing: 0.14, ..d() }),
-        p("粉笔", "干媒介", BrushParams { size: 16.0, flow: 0.55, hardness: 0.5, grain: 0.75, spacing: 0.12, ..d() }),
+        p("炭笔", "干媒介", BrushParams { size: 20.0, flow: 0.35, hardness: 0.28, grain: 0.85, grain_scale: 1.2, spacing: 0.14, taper_in: 0.2, taper_out: 0.35, ..d() }),
+        p("粉笔", "干媒介", BrushParams { size: 16.0, flow: 0.55, hardness: 0.5, grain: 0.75, spacing: 0.12, taper_in: 0.15, taper_out: 0.28, mix: 0.2, ..d() }),
         p("海绵", "干媒介", BrushParams { size: 30.0, flow: 0.35, hardness: 0.55, grain: 0.9, grain_scale: 1.8, scatter: 0.4, spacing: 0.1, ..d() }),
         p("鬃毛", "干媒介", BrushParams { size: 20.0, flow: 0.5, hardness: 0.45, grain: 0.65, roundness: 0.5, spacing: 0.12, ..d() }),
         p("点绘", "干媒介", BrushParams { size: 8.0, flow: 0.6, hardness: 0.8, grain: 0.5, scatter: 0.9, spacing: 0.35, ..d() }),
@@ -422,9 +434,17 @@ fn single_dab(
                 if out_a <= 0.0 {
                     continue;
                 }
-                let rr = ((rgb[0] * a + dr * da * (1.0 - a)) / out_a).clamp(0.0, 1.0);
-                let gg = ((rgb[1] * a + dg * da * (1.0 - a)) / out_a).clamp(0.0, 1.0);
-                let bb = ((rgb[2] * a + db * da * (1.0 - a)) / out_a).clamp(0.0, 1.0);
+                // Colour Mix (like SAI's 混色 / CSP's 混色): pull the dab colour towards the paint
+                // already on the canvas, weighted by how much opaque paint is under the dab.
+                let mx = (params.mix * da).clamp(0.0, 0.95);
+                let (sr, sg, sb) = if mx > 0.001 {
+                    (rgb[0] * (1.0 - mx) + dr * mx, rgb[1] * (1.0 - mx) + dg * mx, rgb[2] * (1.0 - mx) + db * mx)
+                } else {
+                    (rgb[0], rgb[1], rgb[2])
+                };
+                let rr = ((sr * a + dr * da * (1.0 - a)) / out_a).clamp(0.0, 1.0);
+                let gg = ((sg * a + dg * da * (1.0 - a)) / out_a).clamp(0.0, 1.0);
+                let bb = ((sb * a + db * da * (1.0 - a)) / out_a).clamp(0.0, 1.0);
                 let nr = (rr * 255.0 + 0.5) as u8;
                 let ng = (gg * 255.0 + 0.5) as u8;
                 let nb = (bb * 255.0 + 0.5) as u8;
@@ -645,15 +665,40 @@ pub struct Stroke {
     pub pressure_size_min: f32,
     /// Minimum opacity multiplier at zero pressure (1.0 = pressure does not scale opacity).
     pub pressure_alpha_min: f32,
+    /// Pending raw input points held back so the tail can be tapered on release.
+    pub tail: std::collections::VecDeque<(f32, f32)>,
+    /// Taper-out length in canvas pixels (0 = off).
+    pub tail_len: f32,
+    /// Taper-in length in canvas pixels (0 = off).
+    pub taper_in_len: f32,
+    /// Distance painted so far (drives the taper-in envelope).
+    pub ink_dist: f32,
+    /// Current width multiplier applied to dabs (taper-in × taper-out).
+    pub cur_scale: f32,
+    /// Width multiplier at the end of the previous emitted segment (for smooth interpolation).
+    pub scale_prev: f32,
+}
+
+/// Narrowest width multiplier at the tapered ends of a stroke.
+const TAPER_MIN: f32 = 0.12;
+
+#[inline]
+fn taper_smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 impl Stroke {
     pub fn new(params: &BrushParams, color: [u8; 3], opacity: f32, seed: u64, sym: bool) -> Self {
         let angle_rad = params.angle.to_radians();
+        let clamped = params.clamped();
+        let span = clamped.size * 3.0 + 14.0;
+        let taper_in_len = if clamped.taper_in > 0.01 { (clamped.taper_in * span).max(4.0) } else { 0.0 };
+        let tail_len = if clamped.taper_out > 0.01 { (clamped.taper_out * span).max(6.0) } else { 0.0 };
         Self {
             sym_mode: if sym { SymMode::Y } else { SymMode::Off },
-            blend: params.blend,
-            params: params.clamped(),
+            blend: clamped.blend,
+            params: clamped,
             rgb: [color[0] as f32 / 255.0, color[1] as f32 / 255.0, color[2] as f32 / 255.0],
             opacity: opacity.clamp(0.0, 1.0),
             active: false,
@@ -671,6 +716,21 @@ impl Stroke {
             pressure_prev: 1.0,
             pressure_size_min: 1.0,
             pressure_alpha_min: 1.0,
+            tail: std::collections::VecDeque::new(),
+            tail_len,
+            taper_in_len,
+            ink_dist: 0.0,
+            cur_scale: 1.0,
+            scale_prev: 1.0,
+        }
+    }
+
+    /// Width multiplier for the taper-in envelope at painted distance `d`.
+    fn scale_in_at(&self, d: f32) -> f32 {
+        if self.taper_in_len <= 0.5 {
+            1.0
+        } else {
+            TAPER_MIN + (1.0 - TAPER_MIN) * taper_smooth(d / self.taper_in_len)
         }
     }
 
@@ -706,6 +766,10 @@ impl Stroke {
         self.smudge_last = Some((x, y));
         self.bbox = None;
         self.pressure_prev = self.pressure;
+        self.tail.clear();
+        self.ink_dist = 0.0;
+        self.cur_scale = self.scale_in_at(0.0);
+        self.scale_prev = self.cur_scale;
         if let Some(b) = self.one_dab(layer, ctx, x, y, self.pressure) {
             union(&mut self.bbox, b);
         }
@@ -718,38 +782,112 @@ impl Stroke {
     /// between the previous input and the new one. This cuts every corner smoothly and keeps
     /// the direction continuous, so thin brushes no longer show straight polyline segments
     /// between sparse pointer samples. The last half segment is completed by [`Stroke::finish`].
+    ///
+    /// When the brush has a taper-out (收笔收尖), the newest inputs are held in a small queue
+    /// and only flushed once the pointer is far enough ahead; `finish()` then draws that tail
+    /// with a shrinking width so the stroke ends in a clean point that follows the real path.
     pub fn to(&mut self, layer: &mut Layer, ctx: &DabCtx, x: f32, y: f32) {
         if !self.active {
             self.begin(layer, ctx, x, y);
             return;
         }
+        if self.tail_len > 0.5 {
+            self.tail.push_back((x, y));
+            loop {
+                let n = self.tail.len();
+                if n < 2 {
+                    break;
+                }
+                let mut len = 0.0f32;
+                let mut px = self.cur;
+                for q in &self.tail {
+                    len += (q.0 - px.0).hypot(q.1 - px.1);
+                    px = *q;
+                }
+                if len <= self.tail_len {
+                    break;
+                }
+                let p = self.tail.pop_front().unwrap();
+                self.raw_to(layer, ctx, p.0, p.1, None);
+            }
+            return;
+        }
+        self.raw_to(layer, ctx, x, y, None);
+    }
+
+    /// Feed one raw input point into the midpoint spline, optionally forcing a width multiplier.
+    fn raw_to(&mut self, layer: &mut Layer, ctx: &DabCtx, x: f32, y: f32, forced: Option<f32>) {
         let c = self.prev_in;
         if (c.0 - x).abs() < 0.05 && (c.1 - y).abs() < 0.05 {
+            if let Some(f) = forced {
+                self.cur_scale = f;
+                self.scale_prev = f;
+            }
             return;
         }
         let p0 = self.cur;
         let mid = ((c.0 + x) * 0.5, (c.1 + y) * 0.5);
-        self.emit_quad(layer, ctx, p0, c, mid);
+        self.emit_quad(layer, ctx, p0, c, mid, forced);
         self.cur = mid;
         self.prev_in = (x, y);
+        if let Some(f) = forced {
+            self.cur_scale = f;
+            self.scale_prev = f;
+        }
     }
 
     /// Complete the pending half segment up to the final input point (call on pointer up).
+    /// For brushes with taper-out the held-back tail is drawn here with a shrinking width.
     pub fn finish(&mut self, layer: &mut Layer, ctx: &DabCtx) {
         if !self.active {
+            return;
+        }
+        if self.tail_len > 0.5 && !self.tail.is_empty() {
+            let pts: Vec<(f32, f32)> = self.tail.drain(..).collect();
+            let n = pts.len();
+            let mut dists = vec![0.0f32; n];
+            for i in (0..n.saturating_sub(1)).rev() {
+                dists[i] = dists[i + 1] + (pts[i + 1].0 - pts[i].0).hypot(pts[i + 1].1 - pts[i].1);
+            }
+            let first_gap = (pts[0].0 - self.cur.0).hypot(pts[0].1 - self.cur.1);
+            let total = (dists[0] + first_gap).max(0.001);
+            for i in 0..n {
+                // `dists[i]` = distance still left to travel before the stroke ends:
+                // full width at the front of the tail, narrowing to a point at the very end.
+                let remaining = (dists[i] / total).clamp(0.0, 1.0);
+                let sc = TAPER_MIN + (1.0 - TAPER_MIN) * taper_smooth(remaining);
+                self.raw_to(layer, ctx, pts[i].0, pts[i].1, Some(sc));
+            }
+            let c = self.prev_in;
+            let p0 = self.cur;
+            if (p0.0 - c.0).abs() > 0.01 || (p0.1 - c.1).abs() > 0.01 {
+                self.emit_quad(layer, ctx, p0, c, c, Some(TAPER_MIN));
+                self.cur = c;
+                self.last = c;
+            }
+            self.cur_scale = TAPER_MIN;
+            self.scale_prev = TAPER_MIN;
             return;
         }
         let c = self.prev_in;
         let p0 = self.cur;
         if (p0.0 - c.0).abs() > 0.01 || (p0.1 - c.1).abs() > 0.01 {
-            self.emit_quad(layer, ctx, p0, c, c);
+            self.emit_quad(layer, ctx, p0, c, c, None);
             self.cur = c;
             self.last = c;
         }
     }
 
     /// Lay dabs along one quadratic Bezier `p0 -> (control) c -> p2`.
-    fn emit_quad(&mut self, layer: &mut Layer, ctx: &DabCtx, p0: (f32, f32), c: (f32, f32), p2: (f32, f32)) {
+    fn emit_quad(
+        &mut self,
+        layer: &mut Layer,
+        ctx: &DabCtx,
+        p0: (f32, f32),
+        c: (f32, f32),
+        p2: (f32, f32),
+        forced: Option<f32>,
+    ) {
         let len = (c.0 - p0.0).hypot(c.1 - p0.1) + (p2.0 - c.0).hypot(p2.1 - c.1);
         if len < 0.05 {
             return;
@@ -760,12 +898,12 @@ impl Stroke {
             let mt = 1.0 - t;
             let x = mt * mt * p0.0 + 2.0 * mt * t * c.0 + t * t * p2.0;
             let y = mt * mt * p0.1 + 2.0 * mt * t * c.1 + t * t * p2.1;
-            self.emit_to(layer, ctx, x, y);
+            self.emit_to(layer, ctx, x, y, forced);
         }
     }
 
     /// Leave evenly spaced dabs along the straight segment from `last` to `(x, y)`.
-    fn emit_to(&mut self, layer: &mut Layer, ctx: &DabCtx, x: f32, y: f32) {
+    fn emit_to(&mut self, layer: &mut Layer, ctx: &DabCtx, x: f32, y: f32, forced: Option<f32>) {
         if !self.active {
             self.begin(layer, ctx, x, y);
             return;
@@ -786,18 +924,27 @@ impl Stroke {
         let ny = dy / dist;
         let p_from = self.pressure_prev;
         let p_to = self.pressure;
+        let s_from = self.scale_prev;
+        let s_to = match forced {
+            Some(f) => f,
+            None => self.scale_in_at(self.ink_dist + dist),
+        };
         let mut traveled = step - self.residual.min(step);
         while traveled <= dist {
             let px = lx + nx * traveled;
             let py = ly + ny * traveled;
-            // Interpolate pen pressure along the segment so the width changes smoothly.
+            // Interpolate pen pressure and the width envelope along the segment.
             let along = (traveled / dist).clamp(0.0, 1.0);
             let press = p_from + (p_to - p_from) * along;
+            self.cur_scale = s_from + (s_to - s_from) * along;
             if let Some(b) = self.one_dab(layer, ctx, px, py, press) {
                 union(&mut self.bbox, b);
             }
             traveled += step;
         }
+        self.ink_dist += dist;
+        self.cur_scale = s_to;
+        self.scale_prev = s_to;
         self.residual = dist - (traveled - step);
         self.last = (x, y);
         self.pressure_prev = p_to;
@@ -815,6 +962,8 @@ impl Stroke {
         let size_scale = self.pressure_size_min + (1.0 - self.pressure_size_min) * press;
         let alpha_scale = self.pressure_alpha_min + (1.0 - self.pressure_alpha_min) * press;
         r *= size_scale;
+        // Taper-envelope multiplier (start / end of the stroke narrows).
+        r = (r * self.cur_scale.clamp(TAPER_MIN, 1.0)).max(0.3);
         let mut flow = self.params.flow;
         if self.params.flow_jitter > 0.0 {
             flow *= 1.0 - self.params.flow_jitter * self.rng.f32() * 0.8;

@@ -378,6 +378,9 @@ impl SketchApp {
         // ---- guide overlays (Ruler / Ellipse snap guides) ----
         self.draw_guides(&painter, canvas);
 
+        // ---- symmetry axes (dashed guide lines, follow canvas rotation) ----
+        self.draw_symmetry_axes(&painter, canvas);
+
         // ---- brush outline cursor ----
         let outline_ok = self.outline_mode != 2
             && (self.outline_mode == 1 || (self.stroke.is_none() && self.drag_tool.is_none()));
@@ -833,6 +836,44 @@ impl SketchApp {
     }
 
     /// Guide overlays: Ruler (straight edge) and Ellipse snap guides with drag handles.
+    /// Dashed symmetry axis lines shown while a symmetry mode is active:
+    /// vertical axis for left/right mirroring (Y), horizontal axis for top/bottom (X), both for 4-way.
+    fn draw_symmetry_axes(&self, painter: &egui::Painter, canvas: Rect) {
+        if self.sym_mode == 0 {
+            return;
+        }
+        let w = self.doc.width as f32;
+        let h = self.doc.height as f32;
+        let mut segs: Vec<(Pos2, Pos2)> = Vec::new();
+        if self.sym_mode == 1 || self.sym_mode == 3 {
+            segs.push((self.doc_to_screen(canvas, w * 0.5, 0.0), self.doc_to_screen(canvas, w * 0.5, h)));
+        }
+        if self.sym_mode == 2 || self.sym_mode == 3 {
+            segs.push((self.doc_to_screen(canvas, 0.0, h * 0.5), self.doc_to_screen(canvas, w, h * 0.5)));
+        }
+        for (a, b) in segs {
+            // white halo under a blue dashed line so the axis reads on any artwork
+            painter.add(egui::Shape::dashed_line(
+                &[a, b],
+                Stroke::new(2.4, Color32::from_rgba_unmultiplied(255, 255, 255, 200)),
+                9.0,
+                6.0,
+            ));
+            painter.add(egui::Shape::dashed_line(
+                &[a + Vec2::new(0.6, 0.6), b + Vec2::new(0.6, 0.6)],
+                Stroke::new(1.5, Color32::from_rgb(0x1E, 0x70, 0xDA)),
+                9.0,
+                6.0,
+            ));
+            // small perpendicular ticks at both ends
+            let dir = (b - a).normalized();
+            let n = Vec2::new(-dir.y, dir.x);
+            for p in [a, b] {
+                painter.line_segment([p - n * 5.0, p + n * 5.0], Stroke::new(1.5, Color32::from_rgb(0x1E, 0x70, 0xDA)));
+            }
+        }
+    }
+
     fn draw_guides(&self, painter: &egui::Painter, canvas: Rect) {
         let accent = Color32::from_rgb(0x2E, 0x7C, 0xD6);
         if let Some(r) = self.ruler {

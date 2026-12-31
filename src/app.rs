@@ -198,6 +198,7 @@ pub enum LayerAction {
     MoveDown,
     ToggleVisible,
     ToggleLock,
+    ToggleClip,
     Clear,
     Rename,
 }
@@ -208,14 +209,17 @@ pub enum FlyoutKind {
     Select,
     Shapes,
     Zoom,
+    Symmetry,
+    Steady,
+    Gradient,
 }
 
 impl FlyoutKind {
     pub fn tools(self) -> &'static [Tool] {
         match self {
             FlyoutKind::Select => &[Tool::SelectRect, Tool::Lasso, Tool::SelectEllipse],
-            FlyoutKind::Shapes => &[Tool::Line, Tool::Rect, Tool::Ellipse, Tool::Gradient],
-            FlyoutKind::Zoom => &[],
+            FlyoutKind::Shapes => &[Tool::Line, Tool::Rect, Tool::Ellipse],
+            _ => &[],
         }
     }
     pub fn label(self) -> &'static str {
@@ -223,9 +227,23 @@ impl FlyoutKind {
             FlyoutKind::Select => "选区工具",
             FlyoutKind::Shapes => "形状工具",
             FlyoutKind::Zoom => "缩放",
+            FlyoutKind::Symmetry => "对称",
+            FlyoutKind::Steady => "稳定器",
+            FlyoutKind::Gradient => "渐变类型",
         }
     }
 }
+
+/// Gradient fill style for the Gradient tool.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GradientKind {
+    Linear,
+    Radial,
+}
+
+/// Preset levels offered by the toolbar "稳定器" flyout (matches the brush stabilizer param 0..1).
+pub const STEADY_LEVELS: [(&str, f32); 5] =
+    [("关闭", 0.0), ("轻微", 0.25), ("标准", 0.5), ("强", 0.75), ("极强", 0.92)];
 
 #[derive(Clone, Copy)]
 pub struct FlyoutState {
@@ -356,6 +374,8 @@ pub struct MarkingMenu {
     pub layer_idx: usize,
     /// If the menu belongs to the Layer Editor row, clicks on that row are swallowed while open.
     pub swallow_row: bool,
+    /// Opened by right-click: stays open (sticky) until a slot is clicked, right-clicked again or Esc.
+    pub via_secondary: bool,
 }
 
 pub const MARK_RADIUS: f32 = 74.0;
@@ -523,6 +543,16 @@ pub struct SketchApp {
     pub sel_op: SelectOp,
     /// Smoothed brush cursor position for the stabilizer.
     pub stroke_smooth: Option<(f32, f32)>,
+    /// Weighted-window stabilizer state for the stroke in progress.
+    pub stroke_stab: Option<crate::gesture::Stabilizer>,
+    /// Gradient tool style (linear / radial).
+    pub gradient_kind: GradientKind,
+    /// Set when a menu/overlay was opened outside the input path (e.g. marking menu after a
+    /// long-press timer) so the next `update` schedules a repaint right away.
+    pub force_repaint: bool,
+    /// Selection snapshot taken when a Move drag starts, so every drag frame can be previewed
+    /// from the same starting point instead of accumulating rounding errors.
+    pub move_sel_before: Option<crate::tools::Selection>,
     pub crop_rect: Option<(f32, f32, f32, f32)>,
     pub panning: bool,
     pub space_down: bool,
@@ -703,6 +733,10 @@ impl SketchApp {
             selection: None,
             sel_op: SelectOp::Replace,
             stroke_smooth: None,
+            stroke_stab: None,
+            gradient_kind: GradientKind::Linear,
+            force_repaint: false,
+            move_sel_before: None,
             crop_rect: None,
             panning: false,
             space_down: false,
@@ -1285,6 +1319,7 @@ impl SketchApp {
         self.crop_rect = None;
         self.stroke = None;
         self.stroke_smooth = None;
+        self.stroke_stab = None;
         self.last_autosave = 0.0;
         store::clear_autosave();
         self.resize_buffers();
@@ -1714,7 +1749,17 @@ impl SketchApp {
             opened_at: now,
             layer_idx,
             swallow_row,
+            via_secondary: false,
         });
+        self.force_repaint = true;
+    }
+
+    /// Open a sticky marking wheel from a right-click (stays open until a slot is chosen).
+    pub fn open_marking_secondary(&mut self, kind: MarkingKind, center: Pos2, now: f64, layer_idx: usize) {
+        self.open_marking(kind, center, now, layer_idx);
+        if let Some(m) = self.marking.as_mut() {
+            m.via_secondary = true;
+        }
     }
 
     fn marking_items(&self, kind: MarkingKind) -> Vec<MarkItem> {
@@ -1772,6 +1817,7 @@ impl SketchApp {
                 mk(MarkIcon::Text("↓"), "下移", MarkAct::LayerAction(LayerAction::MoveDown)),
                 mk(MarkIcon::Text("M"), "合并", MarkAct::LayerAction(LayerAction::MergeDown)),
                 mk(MarkIcon::Text("▣"), "锁定", MarkAct::LayerAction(LayerAction::ToggleLock)),
+                mk(MarkIcon::Text("⤵"), "剪贴", MarkAct::LayerAction(LayerAction::ToggleClip)),
             ],
         }
     }
@@ -2005,6 +2051,7 @@ impl SketchApp {
     /// Abort an in-flight stroke/tool-drag without leaving marks (when a second finger lands
     /// or the contacts are lost).
     fn cancel_touch_stroke(&mut self, ctx: &egui::Context) {
+        self.move_sel_before = None;
         if self.stroke.take().is_some() {
             if let Some(before) = self.stroke_before.take() {
                 let a = self.stroke_layer;
@@ -2032,6 +2079,7 @@ impl SketchApp {
             self.lasso_pts.clear();
         }
         self.stroke_smooth = None;
+        self.stroke_stab = None;
         self.pen_pressure = None;
         let _ = ctx;
     }
@@ -2253,6 +2301,9 @@ impl SketchApp {
             }
             if held {
                 self.puck_ring = Some(ring);
+                // Keep frames coming while the ring is held so hover feedback stays live even
+                // when the pointer does not move (otherwise the ring can look stuck/unresponsive).
+                ctx.request_repaint();
             } else if let Some(i) = ring.hover {
                 self.run_ring_action(ctx, i);
             }
@@ -2266,6 +2317,27 @@ impl SketchApp {
             let mouse = pointer.unwrap_or(mm.center);
             let n = mm.items.len();
             mm.hover = mark_hit(mm.center, n, mouse);
+            if mm.via_secondary {
+                // Right-click wheel: sticky. Left-click a slot to run it, click outside / right-click again / Esc to close.
+                let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+                if primary_pressed {
+                    if let Some(i) = mm.hover {
+                        let act = mm.items[i].act;
+                        self.marking = Some(mm);
+                        self.run_marking_action(ctx, act);
+                    }
+                    self.marking = None;
+                    self.layer_click_suppress = true;
+                    self.force_repaint = true;
+                } else if (secondary_pressed && now - mm.opened_at > 0.15) || esc {
+                    self.marking = None;
+                    self.force_repaint = true;
+                } else {
+                    self.marking = Some(mm);
+                    ctx.request_repaint();
+                }
+                return;
+            }
             if !primary_down {
                 if let Some(i) = mm.hover {
                     let act = mm.items[i].act;
@@ -2283,6 +2355,7 @@ impl SketchApp {
                 self.press_hold = None;
             } else {
                 self.marking = Some(mm);
+                ctx.request_repaint();
             }
             return;
         }
@@ -2411,6 +2484,7 @@ impl SketchApp {
                 self.lagoon = None;
                 return;
             }
+            ctx.request_repaint();
             return;
         }
 
@@ -2658,7 +2732,9 @@ impl SketchApp {
             }
             if let Some(sv) = self.sv_drag.take() {
                 if !sv.moved {
-                    self.show_color_editor = !self.show_color_editor;
+                    // A tap always opens the Colour Editor; closing is done with its × / Esc so a
+                    // stray second tap can never make the picker vanish while painting.
+                    self.show_color_editor = true;
                 }
             }
             self.status_time = ctx.input(|i| i.time) + 0.9;
@@ -2685,6 +2761,7 @@ impl SketchApp {
                         opened: now,
                         anchor: p,
                     });
+                    ctx.request_repaint();
                     return;
                 }
             }
@@ -2693,6 +2770,7 @@ impl SketchApp {
         // Open lagoon by right-click on the canvas
         if secondary_pressed && over_canvas && !want_ui {
             self.lagoon = Some(LagoonState { center: pointer.unwrap_or(lag_center) });
+            ctx.request_repaint();
             return;
         }
 
@@ -2717,7 +2795,7 @@ impl SketchApp {
                         return;
                     }
                     if p.distance(lag_inner.color) <= 14.0 {
-                        self.show_color_editor = !self.show_color_editor;
+                        self.show_color_editor = true;
                         return;
                     }
                     if p.distance(lag_inner.undo) <= 16.0 {
@@ -2792,6 +2870,11 @@ impl SketchApp {
 
         if primary_pressed && !want_ui {
             if let Some((x, y)) = doc_pos {
+                // Touching the canvas with the brush / any tool dismisses the floating Color Editor,
+                // so the artwork is never left half-covered while painting.
+                if self.show_color_editor {
+                    self.show_color_editor = false;
+                }
                 // Hold Alt with a painting tool to sample a colour (like the original's temporary eyedropper)
                 if modifiers.alt && matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Smudge) {
                     self.pick_color_at(ctx, x, y);
@@ -2898,7 +2981,6 @@ impl SketchApp {
             return;
         }
         let idx = idx.min(n - 1);
-        self.doc.active = idx;
         match action {
             LayerAction::Add => {
                 let before = self.doc.clone();
@@ -2931,6 +3013,7 @@ impl SketchApp {
                 }
             }
             LayerAction::MergeDown => {
+                self.doc.active = idx;
                 let before = self.doc.clone();
                 if self.doc.merge_down() {
                     self.history.push_snapshot(before);
@@ -2969,6 +3052,21 @@ impl SketchApp {
                 if let Some(l) = self.doc.layers.get_mut(idx) {
                     l.locked = !l.locked;
                     self.doc.modified = true;
+                }
+            }
+            LayerAction::ToggleClip => {
+                if self.doc.layers.get(idx).map_or(false, |l| l.locked) {
+                    self.toast(ctx, "图层已锁定");
+                    return;
+                }
+                let before = self.doc.clone();
+                if let Some(l) = self.doc.layers.get_mut(idx) {
+                    l.clip = !l.clip;
+                    let on = l.clip;
+                    self.doc.modified = true;
+                    self.history.push_snapshot(before);
+                    self.mark_full_dirty();
+                    self.toast(ctx, if on { "剪贴蒙版已开启 — 只显示在下方图层范围内" } else { "剪贴蒙版已关闭" });
                 }
             }
             LayerAction::Clear => {
@@ -3049,6 +3147,62 @@ impl SketchApp {
         self.status_time = f64::MAX;
     }
 
+    /// Colours used by the Gradient tool: foreground → background (Alt: foreground → transparent).
+    fn gradient_colors(&self, alt: bool) -> ([u8; 4], [u8; 4]) {
+        let ca = [self.fg[0], self.fg[1], self.fg[2], 255];
+        let cb = if alt {
+            [self.fg[0], self.fg[1], self.fg[2], 0]
+        } else {
+            [self.bg[0], self.bg[1], self.bg[2], 255]
+        };
+        (ca, cb)
+    }
+
+    /// Recompute the Move / Gradient drag from the snapshot taken at press, so every frame
+    /// shows a live preview of what will be committed on release.
+    fn preview_drag_tool(&mut self, x: f32, y: f32, alt: bool) {
+        let Some(start) = self.drag_start else { return };
+        let Some(before) = self.drag_before.clone() else { return };
+        let a = self.doc.active;
+        if a >= self.doc.layers.len() {
+            return;
+        }
+        let w = self.doc.width;
+        let h = self.doc.height;
+        match self.drag_tool {
+            Some(Tool::Move) => {
+                let dx = (x - start.0).round() as i32;
+                let dy = (y - start.1).round() as i32;
+                let mask = self.move_sel_before.as_ref().map(|s| s.mask.clone());
+                {
+                    let layer = &mut self.doc.layers[a];
+                    layer.px.copy_from_slice(&before);
+                    if dx != 0 || dy != 0 {
+                        crate::tools::move_layer_masked(layer, w, h, dx, dy, mask.as_deref());
+                    }
+                }
+                if let Some(orig) = self.move_sel_before.clone() {
+                    let mut sel = orig;
+                    if dx != 0 || dy != 0 {
+                        crate::tools::shift_mask(&mut sel.mask, w, h, dx, dy);
+                        sel.recompute_bounds(w, h);
+                    }
+                    self.selection = if sel.is_active() { Some(sel) } else { None };
+                }
+                self.mark_full_dirty();
+            }
+            Some(Tool::Gradient) => {
+                let (ca, cb) = self.gradient_colors(alt);
+                let mask = self.selection.as_ref().map(|s| s.mask.clone());
+                let layer = &mut self.doc.layers[a];
+                layer.px.copy_from_slice(&before);
+                crate::tools::gradient_fill(layer, w, h, start, (x, y), self.gradient_kind, ca, cb, mask.as_deref());
+                self.mark_full_dirty();
+            }
+            _ => {}
+        }
+    }
+
     fn on_pointer_down(&mut self, ctx: &egui::Context, x: f32, y: f32, shift: bool, alt: bool) {
         self.sel_op = if shift {
             SelectOp::Add
@@ -3085,6 +3239,11 @@ impl SketchApp {
                 let x = x.clamp(0.0, w as f32 - 0.001);
                 let y = y.clamp(0.0, h as f32 - 0.001);
                 self.stroke_smooth = Some((x, y));
+                self.stroke_stab = if stroke.params.stabilizer > 0.01 {
+                    Some(crate::gesture::Stabilizer::new(stroke.params.stabilizer))
+                } else {
+                    None
+                };
                 {
                     let layer = &mut self.doc.layers[a];
                     stroke.begin(layer, &ctxd, x, y);
@@ -3174,8 +3333,10 @@ impl SketchApp {
             Tool::Move => {
                 self.drag_tool = Some(Tool::Move);
                 self.drag_before = self.begin_layer_edit();
+                self.move_sel_before = self.selection.clone();
                 if self.drag_before.is_none() {
                     self.drag_tool = None;
+                    self.move_sel_before = None;
                 }
             }
             Tool::Text => {
@@ -3219,23 +3380,25 @@ impl SketchApp {
                 }
             } else if let Some(s) = &mut self.stroke {
                 s.set_pressure(press);
-                let stab = s.params.stabilizer;
-                let (tx, ty) = if stab > 0.01 {
-                    // Exponential smoothing: heavier stabilizer = smoother, laggier line.
-                    let k = (1.0 - stab * 0.92).clamp(0.03, 1.0);
-                    let (ox, oy) = self.stroke_smooth.unwrap_or((x, y));
-                    let nx = ox + (x - ox) * k;
-                    let ny = oy + (y - oy) * k;
-                    self.stroke_smooth = Some((nx, ny));
-                    (nx, ny)
-                } else {
-                    (x, y)
+                // Weighted-window stabilizer (SAI2/CSP style): the pen follows a weighted average
+                // of the last N raw samples; the tail is caught up smoothly at release.
+                let (tx, ty) = match self.stroke_stab.as_mut() {
+                    Some(stab) => {
+                        let p = stab.push(x, y);
+                        self.stroke_smooth = Some(p);
+                        p
+                    }
+                    None => (x, y),
                 };
                 s.to(layer, &ctxd, tx, ty);
                 if let Some(b) = s.bbox {
                     self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
                 }
             }
+        }
+        // Live preview while dragging with Move or Gradient (recomputed from the drag snapshot).
+        if matches!(self.drag_tool, Some(Tool::Move) | Some(Tool::Gradient)) {
+            self.preview_drag_tool(x, y, alt);
         }
         if self.drag_tool == Some(Tool::Lasso) {
             if let Some(&(lx, ly)) = self.lasso_pts.last() {
@@ -3261,8 +3424,13 @@ impl SketchApp {
                     let mask_owned = self.selection.as_ref().map(|s| s.mask.clone());
                     let ctxd = crate::brush::DabCtx { w, h, selection: mask_owned.as_deref(), symmetry: self.sym_mode != 0 };
                     let layer = &mut self.doc.layers[a];
-                    if stroke.params.stabilizer > 0.01 {
-                        stroke.to(layer, &ctxd, x, y);
+                    if let Some(mut stab) = self.stroke_stab.take() {
+                        // Slide the stabilizer window to the release point along the stored tail so
+                        // the line ends in a smooth hook instead of a straight snap to the cursor.
+                        let pts = stab.catch_up(x, y);
+                        for (px, py) in pts {
+                            stroke.to(layer, &ctxd, px, py);
+                        }
                     }
                     stroke.finish(layer, &ctxd);
                     stroke.bbox
@@ -3272,6 +3440,7 @@ impl SketchApp {
                 }
             }
             self.stroke_smooth = None;
+        self.stroke_stab = None;
             if let Some(before) = self.stroke_before.take() {
                 self.history.record_layer_change(self.stroke_layer, &before, &mut self.doc);
                 if let Some(b) = stroke.bbox {
@@ -3324,14 +3493,16 @@ impl SketchApp {
                         return;
                     }
                 };
-                let ca = [self.fg[0], self.fg[1], self.fg[2], 255];
-                let cb = if alt { [self.bg[0], self.bg[1], self.bg[2], 255] } else { [self.fg[0], self.fg[1], self.fg[2], 0] };
+                // Gradient: foreground → background (hold Alt: foreground → transparent).
+                let (ca, cb) = self.gradient_colors(alt);
                 let mask_owned = self.selection.as_ref().map(|s| s.mask.clone());
                 let bbox = {
                     let layer = &mut self.doc.layers[a];
-                    tools::apply_gradient(layer, w, h, start, (x, y), ca, cb, mask_owned.as_deref())
+                    layer.px.copy_from_slice(&before);
+                    tools::gradient_fill(layer, w, h, start, (x, y), self.gradient_kind, ca, cb, mask_owned.as_deref())
                 };
                 self.history.record_layer_change(a, &before, &mut self.doc);
+                self.push_history_color(self.fg);
                 if let Some(b) = bbox {
                     self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
                 }
@@ -3375,17 +3546,22 @@ impl SketchApp {
                     let dx = (x - start.0).round() as i32;
                     let dy = (y - start.1).round() as i32;
                     if dx != 0 || dy != 0 {
-                        let mask = self.selection_mask().map(|m| m.to_vec());
+                        let mask = self.move_sel_before.as_ref().map(|s| s.mask.clone());
                         {
                             let layer = &mut self.doc.layers[a];
+                            layer.px.copy_from_slice(&before);
                             tools::move_layer_masked(layer, w, h, dx, dy, mask.as_deref());
                         }
-                        if let Some(sel) = &mut self.selection {
+                        if let Some(mut sel) = self.move_sel_before.take() {
                             tools::shift_mask(&mut sel.mask, w, h, dx, dy);
                             sel.recompute_bounds(w, h);
+                            self.selection = if sel.is_active() { Some(sel) } else { None };
                         }
                         self.history.record_layer_change(a, &before, &mut self.doc);
                         self.mark_full_dirty();
+                    } else {
+                        // net movement zero → layer is already restored by the live preview
+                        self.move_sel_before = None;
                     }
                 }
             }
@@ -3502,6 +3678,7 @@ impl SketchApp {
             self.on_pointer_up(ctx, x, y, false);
         }
         self.stroke_smooth = None;
+        self.stroke_stab = None;
         self.pen_pressure = None;
     }
 
@@ -4074,6 +4251,10 @@ impl eframe::App for SketchApp {
         self.ui_toolbar_floating(ctx);
         self.flush_settings(ctx);
 
+        if self.force_repaint {
+            self.force_repaint = false;
+            ctx.request_repaint();
+        }
         // Keep the toast overlay fading out on time.
         if !self.status.is_empty() && self.status_time != f64::MAX {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));

@@ -233,3 +233,174 @@ impl TapTracker {
         out
     }
 }
+
+// ---------------- brush stabilizer (SAI2 / CSP style) ----------------
+
+/// Weighted-window stroke stabilizer.
+///
+/// Raw pointer samples are kept in a sliding window; the pen position is the weighted average
+/// of that window (weights grow toward the newest sample), so the cursor lags behind the hand
+/// by roughly half a window — a smooth, steady line instead of a rubber-banded one.
+///
+/// When the stroke ends, [`catch_up`] slides the window forward one sample at a time by
+/// feeding copies of the final point, so the remaining tail **follows the real path** and
+/// eases into the release point instead of snapping there with a straight chord (the classic
+/// "tail drawn as a line" artefact of naive exponential smoothing).
+#[derive(Clone, Debug)]
+pub struct Stabilizer {
+    /// Maximum number of raw samples kept (1 = no smoothing).
+    pub cap: usize,
+    tail: std::collections::VecDeque<(f32, f32)>,
+    last_raw: Option<(f32, f32)>,
+}
+
+impl Stabilizer {
+    pub fn new(strength: f32) -> Self {
+        let strength = strength.clamp(0.0, 1.0);
+        // 0 → 1 sample (off), 1.0 → 21 samples. SAI-like feel without being unusably laggy.
+        let cap = if strength <= 0.01 { 1 } else { 1 + (strength * 20.0).round() as usize };
+        Self { cap, tail: std::collections::VecDeque::with_capacity(cap + 1), last_raw: None }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.cap > 1
+    }
+
+    fn avg(&self) -> (f32, f32) {
+        let n = self.tail.len();
+        if n == 0 {
+            return self.last_raw.unwrap_or((0.0, 0.0));
+        }
+        let mut sw = 0.0f32;
+        let mut sx = 0.0f32;
+        let mut sy = 0.0f32;
+        for (i, (x, y)) in self.tail.iter().enumerate() {
+            let w = (i + 1) as f32;
+            sw += w;
+            sx += x * w;
+            sy += y * w;
+        }
+        (sx / sw, sy / sw)
+    }
+
+    /// Feed a raw pointer sample; returns the stabilised pen position.
+    /// Samples closer than `min_dist` to the previous raw sample are ignored.
+    pub fn push(&mut self, x: f32, y: f32) -> (f32, f32) {
+        if self.cap <= 1 {
+            self.last_raw = Some((x, y));
+            return (x, y);
+        }
+        let far_enough = match self.last_raw {
+            None => true,
+            Some((lx, ly)) => (x - lx).hypot(y - ly) >= 0.6,
+        };
+        if far_enough {
+            self.last_raw = Some((x, y));
+            self.tail.push_back((x, y));
+            while self.tail.len() > self.cap {
+                self.tail.pop_front();
+            }
+        }
+        self.avg()
+    }
+
+    /// End of stroke: slide the window toward the release point and return the remaining
+    /// pen positions (including the final point). The emitted points trace the shape of the
+    /// stored tail, never a straight jump.
+    pub fn catch_up(&mut self, x: f32, y: f32) -> Vec<(f32, f32)> {
+        if self.cap <= 1 {
+            return vec![(x, y)];
+        }
+        let mut out = Vec::with_capacity(self.cap + 1);
+        // Feed progressively the real remaining samples first, then copies of the end point.
+        let mut guard = 0;
+        let end = (x, y);
+        let mut cur = self.avg();
+        if cur.0 == 0.0 && cur.1 == 0.0 && self.tail.is_empty() {
+            return vec![end];
+        }
+        loop {
+            self.tail.push_back(end);
+            while self.tail.len() > self.cap {
+                self.tail.pop_front();
+            }
+            let next = self.avg();
+            out.push(next);
+            cur = next;
+            guard += 1;
+            if (cur.0 - end.0).hypot(cur.1 - end.1) < 0.35 || guard > self.cap + 4 {
+                break;
+            }
+        }
+        if (cur.0 - end.0).hypot(cur.1 - end.1) >= 0.05 {
+            out.push(end);
+        }
+        out
+    }
+
+    pub fn reset(&mut self) {
+        self.tail.clear();
+        self.last_raw = None;
+    }
+}
+
+#[cfg(test)]
+mod stabilizer_tests {
+    use super::Stabilizer;
+
+    #[test]
+    fn stabilizer_off_passes_points_through() {
+        let mut s = Stabilizer::new(0.0);
+        assert!(!s.is_active());
+        assert_eq!(s.push(10.0, 20.0), (10.0, 20.0));
+        assert_eq!(s.catch_up(30.0, 40.0), vec![(30.0, 40.0)]);
+    }
+
+    #[test]
+    fn stabilizer_lags_then_weighted_average_is_inside_window() {
+        let mut s = Stabilizer::new(0.5); // ~11 samples
+        assert!(s.is_active());
+        for i in 0..30 {
+            s.push(i as f32 * 2.0, 0.0);
+        }
+        let (x, y) = s.push(60.0, 0.0);
+        // lags behind the newest raw sample (60) but stays ahead of the oldest kept ones
+        assert!(x < 60.0 && x > 40.0, "x={x}");
+        assert_eq!(y, 0.0);
+    }
+
+    #[test]
+    fn stabilizer_tail_follows_curved_path_not_straight_chord() {
+        // Draw a quarter circle, then release at the end point.
+        let mut s = Stabilizer::new(0.8);
+        let r = 80.0f32;
+        let cx = 200.0f32;
+        let cy = 200.0f32;
+        let steps = 40;
+        let mut last_raw = (cx + r, cy);
+        for i in 0..=steps {
+            let a = i as f32 / steps as f32 * std::f32::consts::FRAC_PI_2;
+            let p = (cx + r * a.cos(), cy + r * a.sin());
+            s.push(p.0, p.1);
+            last_raw = p;
+        }
+        let tail = s.catch_up(200.0, 280.0);
+        // Trim the first point (where the pen was when the stroke was released).
+        let pts: Vec<(f32, f32)> = tail.iter().skip(1).cloned().collect();
+        assert!(pts.len() >= 2, "tail should have several catch-up samples: {pts:?}");
+        // Each catch-up step should be a short, smooth movement…
+        for w in tail.windows(2) {
+            let d = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+            assert!(d < 25.0, "catch-up step too large ({d}px): it jumps instead of following the tail");
+        }
+        // …and stay near the circle instead of cutting a straight chord to the end point.
+        for (x, y) in &pts {
+            let rad = (x - cx).hypot(y - cy);
+            if rad > 1.0 && *y < 279.0 {
+                assert!(rad > r * 0.80 && rad < r * 1.20, "tail left the curve: ({x},{y}) r={rad}");
+            }
+        }
+        let end = tail.last().unwrap();
+        assert!((end.0 - last_raw.0).abs() < 1.0 && (end.1 - last_raw.1).abs() < 1.0, "tail must end at the release point: {end:?}");
+    }
+}
