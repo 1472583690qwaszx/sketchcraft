@@ -220,9 +220,9 @@ impl FlyoutKind {
     }
     pub fn label(self) -> &'static str {
         match self {
-            FlyoutKind::Select => "Selection tools",
-            FlyoutKind::Shapes => "Shape tools",
-            FlyoutKind::Zoom => "Zoom",
+            FlyoutKind::Select => "选区工具",
+            FlyoutKind::Shapes => "形状工具",
+            FlyoutKind::Zoom => "缩放",
         }
     }
 }
@@ -237,7 +237,7 @@ pub struct FlyoutState {
 
 // ---------------- round-8 interaction state ----------------
 
-/// The expanded Puck ring ("Lagoon Menu"): 8 quick slots around a puck (or Lagoon icon).
+/// The expanded Puck ring ("Lagoon 菜单"): 8 quick slots around a puck (or Lagoon icon).
 ///
 /// Slot order clockwise in screen space, starting at 3 o'clock (`index * 45°`):
 /// 0 Ruler, 1 Ellipse, 2 Layers, 3 Symmetry X, 4 Symmetry Y, 5 Actual Size,
@@ -272,16 +272,16 @@ pub fn ring_hit(center: Pos2, p: Pos2) -> Option<usize> {
     (0..8).find(|&i| p.distance(ring_slot_pos(center, i)) <= 22.0)
 }
 
-/// Slot labels (name, shortcut) matching the original "Lagoon menu".
+/// Slot labels (name, shortcut) matching the original "Lagoon 菜单".
 pub const RING_SLOTS: [(&str, &str); 8] = [
-    ("Ruler", "R"),
-    ("Ellipse", "E"),
-    ("Layers", ""),
-    ("Symmetry X", "X"),
-    ("Symmetry Y", "Y"),
-    ("Actual Size", "Ctrl+Alt+0"),
-    ("Zoom / Rotate / Move Canvas", "Spacebar"),
-    ("Fit to View", "Ctrl+0"),
+    ("标尺", "R"),
+    ("椭圆", "E"),
+    ("图层", ""),
+    ("X 对称", "X"),
+    ("Y 对称", "Y"),
+    ("实际大小", "Ctrl+Alt+0"),
+    ("缩放 / 旋转 / 移动画布", "空格键"),
+    ("适合窗口", "Ctrl+0"),
 ];
 
 /// Pending press-and-hold candidate on a marking-menu-capable target.
@@ -370,7 +370,7 @@ pub fn mark_hit(center: Pos2, n: usize, p: Pos2) -> Option<usize> {
     (0..n).find(|&i| p.distance(mark_slot_pos(center, i, n)) <= MARK_BUTTON * 0.62)
 }
 
-/// Spacebar / ring "Zoom · Rotate · Move" navigation puck.
+/// Spacebar / ring "缩放 · 旋转 · 移动" navigation puck.
 #[derive(Clone, Copy, Debug)]
 pub struct NavPuck {
     pub pos: Pos2,
@@ -433,15 +433,19 @@ pub struct AdjustDialog {
 }
 
 /// Touch input runtime state (active touches + gesture bookkeeping).
+///
+/// Single-finger contacts are drawn through the synthetic mouse pointer that `egui-winit`
+/// derives from the first touch, so the canvas path, the pucks, the menus and every egui
+/// widget work the same for finger and mouse. This state only tracks contacts so that
+/// multi-finger gestures can intercept them.
 pub struct TouchState {
     pub touches: Vec<(u64, Pos2, Option<f32>)>,
     pub prev_pair: Option<(Pos2, Pos2)>,
     pub tracker: crate::gesture::TapTracker,
-    pub single_draw: bool,
-    pub last_doc: Option<(bool, f32, f32)>,
-    pub started: bool,
     /// After a multi-finger gesture, ignore the remaining finger until every finger lifts.
     pub suppress: bool,
+    /// Time of the last raw touch event (used to recover from lost End events).
+    pub last_event: f64,
 }
 
 impl Default for TouchState {
@@ -450,11 +454,25 @@ impl Default for TouchState {
             touches: Vec::new(),
             prev_pair: None,
             tracker: crate::gesture::TapTracker::default(),
-            single_draw: false,
-            last_doc: None,
-            started: false,
             suppress: false,
+            last_event: 0.0,
         }
+    }
+}
+
+impl TouchState {
+    /// True while any contact, gesture or synthetic hold is still active.
+    pub fn has_contacts(&self) -> bool {
+        !self.touches.is_empty() || self.suppress || self.prev_pair.is_some() || self.tracker.is_active()
+    }
+
+    /// Drop every contact and reset tap/gesture bookkeeping.
+    pub fn clear_all(&mut self) {
+        self.touches.clear();
+        self.prev_pair = None;
+        self.tracker = crate::gesture::TapTracker::default();
+        self.suppress = false;
+        self.last_event = 0.0;
     }
 }
 
@@ -508,6 +526,8 @@ pub struct SketchApp {
     pub crop_rect: Option<(f32, f32, f32, f32)>,
     pub panning: bool,
     pub space_down: bool,
+    /// Focus state of the previous frame (for one-shot release of held input on focus loss).
+    pub was_focused: bool,
 
     pub show_brush_library: bool,
     pub show_color_editor: bool,
@@ -641,7 +661,7 @@ impl SketchApp {
         let headless = screenshot.is_some();
         let settings = if headless { crate::settings::Settings::default() } else { crate::settings::Settings::load() };
         let mut app = Self {
-            doc: Document::new("Untitled", 1280, 800),
+            doc: Document::new("未命名", 1280, 800),
             history: History::default(),
             cache: Vec::new(),
             display: Vec::new(),
@@ -686,6 +706,7 @@ impl SketchApp {
             crop_rect: None,
             panning: false,
             space_down: false,
+            was_focused: true,
             show_brush_library: false,
             show_color_editor: false,
             show_layers: false,
@@ -783,7 +804,7 @@ impl SketchApp {
             exit_requested: false,
         };
         // Default brush: Soft Round (index 15)
-        app.brush_idx = app.presets.iter().position(|p| p.name == "Soft Round").unwrap_or(15);
+        app.brush_idx = app.presets.iter().position(|p| p.name == "柔边圆").unwrap_or(15);
         app.set_fg(app.fg);
         app.resize_buffers();
         app.configure_style(&cc.egui_ctx);
@@ -1022,8 +1043,8 @@ impl SketchApp {
 
     pub fn active_brush_name(&self) -> String {
         match self.tool {
-            Tool::Eraser => "Eraser".to_string(),
-            Tool::Smudge => "Smudge".to_string(),
+            Tool::Eraser => "橡皮擦".to_string(),
+            Tool::Smudge => "涂抹".to_string(),
             _ => self.presets.get(self.brush_idx).map(|b| b.name.clone()).unwrap_or_default(),
         }
     }
@@ -1053,7 +1074,7 @@ impl SketchApp {
                 self.crop_rect = None;
                 self.resize_buffers();
                 self.view_ready = false;
-                self.toast(ctx, format!("Cropped to {} × {}", self.doc.width, self.doc.height));
+                self.toast(ctx, format!("已裁剪为 {} × {}", self.doc.width, self.doc.height));
             }
         }
     }
@@ -1115,7 +1136,7 @@ impl SketchApp {
         self.crop_rect = None;
         self.resize_buffers();
         self.view_ready = false;
-        self.toast(ctx, format!("Image resized to {} × {}", new_w, new_h));
+        self.toast(ctx, format!("图像已缩放到 {} × {}", new_w, new_h));
     }
 
     /// Change the canvas size keeping the artwork centred (Image ▸ Canvas Size).
@@ -1134,7 +1155,7 @@ impl SketchApp {
         self.crop_rect = None;
         self.resize_buffers();
         self.view_ready = false;
-        self.toast(ctx, format!("Canvas resized to {} × {}", new_w, new_h));
+        self.toast(ctx, format!("画布已调整为 {} × {}", new_w, new_h));
     }
 
     /// Rotate every layer 90° clockwise or counter-clockwise (Image ▸ Rotate Image).
@@ -1162,7 +1183,7 @@ impl SketchApp {
         self.crop_rect = None;
         self.resize_buffers();
         self.view_ready = false;
-        self.toast(ctx, if cw { "Image rotated 90° clockwise" } else { "Image rotated 90° counter-clockwise" });
+        self.toast(ctx, if cw { "图像顺时针旋转 90°" } else { "图像逆时针旋转 90°" });
     }
 
     /// Mirror (horizontal flip) or flip vertically, either the whole canvas (all layers) or the active layer.
@@ -1194,10 +1215,10 @@ impl SketchApp {
         self.history.push_snapshot(before);
         self.mark_full_dirty();
         let msg = match (all_layers, horizontal) {
-            (true, true) => "Canvas mirrored",
-            (true, false) => "Canvas flipped vertically",
-            (false, true) => "Layer mirrored",
-            (false, false) => "Layer flipped vertically",
+            (true, true) => "画布已水平镜像",
+            (true, false) => "画布已垂直翻转",
+            (false, true) => "图层已水平镜像",
+            (false, false) => "图层已垂直翻转",
         };
         self.toast(ctx, msg);
     }
@@ -1234,13 +1255,13 @@ impl SketchApp {
         self.history.push_snapshot(before);
         self.mark_full_dirty();
         let name = match kind {
-            0 => "Brightness / Contrast",
-            1 => "Hue / Saturation",
-            2 => "Color Balance",
-            3 => "Grayscale",
-            _ => "Invert",
+            0 => "亮度 / 对比度",
+            1 => "色相 / 饱和度",
+            2 => "色彩平衡",
+            3 => "灰度",
+            _ => "反相",
         };
-        self.toast(ctx, format!("{name} applied"));
+        self.toast(ctx, format!("已应用{name}"));
     }
 
     pub fn undo(&mut self) {
@@ -1258,7 +1279,7 @@ impl SketchApp {
     }
 
     pub fn new_document(&mut self, w: usize, h: usize) {
-        self.doc = Document::new("Untitled", w, h);
+        self.doc = Document::new("未命名", w, h);
         self.history.clear();
         self.selection = None;
         self.crop_rect = None;
@@ -1283,7 +1304,7 @@ impl SketchApp {
                 store::clear_autosave();
                 self.last_autosave = 0.0;
                 self.recent_files = store::add_recent(path);
-                self.toast(ctx, format!("Opened {}", path.display()));
+                self.toast(ctx, format!("已打开 {}", path.display()));
                 true
             }
             Err(e) => {
@@ -1302,7 +1323,7 @@ impl SketchApp {
                 store::clear_autosave();
                 self.last_autosave = 0.0;
                 self.recent_files = store::add_recent(path);
-                self.toast(ctx, format!("Saved {}", path.display()));
+                self.toast(ctx, format!("已保存 {}", path.display()));
                 true
             }
             Err(e) => {
@@ -1315,7 +1336,7 @@ impl SketchApp {
     pub fn export_png_path(&mut self, ctx: &egui::Context, path: &std::path::Path) -> bool {
         match io::export_png(&self.doc, path) {
             Ok(()) => {
-                self.toast(ctx, format!("Exported {}", path.display()));
+                self.toast(ctx, format!("已导出 {}", path.display()));
                 true
             }
             Err(e) => {
@@ -1328,7 +1349,7 @@ impl SketchApp {
     pub fn export_tiff_path(&mut self, ctx: &egui::Context, path: &std::path::Path) -> bool {
         match io::export_tiff(&self.doc, path) {
             Ok(()) => {
-                self.toast(ctx, format!("Exported {}", path.display()));
+                self.toast(ctx, format!("已导出 {}", path.display()));
                 true
             }
             Err(e) => {
@@ -1353,7 +1374,7 @@ impl SketchApp {
         // Put a short marker into the system clipboard: egui only delivers Ctrl+V as a
         // Paste event when the system clipboard holds text, so this keeps the shortcut alive.
         ctx.copy_text(format!("sketchcraft-clip {cw}x{ch}"));
-        self.toast(ctx, format!("Copied {cw} × {ch} px"));
+        self.toast(ctx, format!("已复制 {cw} × {ch} 像素"));
     }
 
     /// Edit ▸ Copy Merged: copy the flattened composite (through the selection) to the clipboard.
@@ -1368,7 +1389,7 @@ impl SketchApp {
         let (cw, ch) = (clip.w, clip.h);
         self.clipboard = Some(clip);
         ctx.copy_text(format!("sketchcraft-clip {cw}x{ch}"));
-        self.toast(ctx, format!("Copied merged {cw} × {ch} px"));
+        self.toast(ctx, format!("已复制合并结果 {cw} × {ch} 像素"));
     }
 
     /// Copy, then clear the selected pixels (or the whole active layer when nothing is selected).
@@ -1376,13 +1397,13 @@ impl SketchApp {
         self.copy_selection(ctx);
         self.delete_selection(ctx);
         let dims = self.clipboard.as_ref().map(|c| (c.w, c.h)).unwrap_or((0, 0));
-        self.toast(ctx, format!("Cut {} × {} px", dims.0, dims.1));
+        self.toast(ctx, format!("已剪切 {} × {} 像素", dims.0, dims.1));
     }
 
     /// Paste the clipboard into the active layer at its original position and select it.
     pub fn paste_clipboard(&mut self, ctx: &egui::Context) {
         let Some(clip) = self.clipboard.clone() else {
-            self.toast(ctx, "Clipboard is empty");
+            self.toast(ctx, "剪贴板为空");
             return;
         };
         let w = self.doc.width;
@@ -1402,10 +1423,10 @@ impl SketchApp {
         }
         self.selection = sel;
         if let Some(s) = &mut self.selection {
-            s.label = "Pasted";
+            s.label = "已粘贴";
             self.tool = Tool::Move;
         }
-        self.toast(ctx, format!("Pasted {} × {} px", clip.w, clip.h));
+        self.toast(ctx, format!("已粘贴 {} × {} 像素", clip.w, clip.h));
     }
 
     /// Flip or rotate the selected pixels (or the whole active layer) in place.
@@ -1466,12 +1487,12 @@ impl SketchApp {
         self.selection = if had_selection { sel } else { None };
         let what = if had_selection { "selection" } else { "layer" };
         let label = match kind {
-            TransformKind::FlipH => "Flipped horizontally",
-            TransformKind::FlipV => "Flipped vertically",
-            TransformKind::Rotate90Cw => "Rotated 90° clockwise",
-            TransformKind::Rotate90Ccw => "Rotated 90° counter-clockwise",
+            TransformKind::FlipH => "已水平翻转",
+            TransformKind::FlipV => "已垂直翻转",
+            TransformKind::Rotate90Cw => "已顺时针旋转 90°",
+            TransformKind::Rotate90Ccw => "已逆时针旋转 90°",
         };
-        self.toast(ctx, format!("{label} ({what})"));
+        self.toast(ctx, format!("{label}（{what}）"));
     }
 
     // ---------- compositing / texture ----------
@@ -1592,13 +1613,13 @@ impl SketchApp {
     /// Rotate Canvas Left (`9`): quarter turn counter-clockwise around the view centre.
     pub fn rotate_view_left(&mut self, ctx: &egui::Context) {
         self.rotate_about(self.last_canvas, self.view_center_screen(self.last_canvas), -std::f32::consts::FRAC_PI_2);
-        self.toast(ctx, "Rotated canvas left");
+        self.toast(ctx, "画布已向左旋转");
     }
 
     /// Rotate Canvas Right (`0`): quarter turn clockwise around the view centre.
     pub fn rotate_view_right(&mut self, ctx: &egui::Context) {
         self.rotate_about(self.last_canvas, self.view_center_screen(self.last_canvas), std::f32::consts::FRAC_PI_2);
-        self.toast(ctx, "Rotated canvas right");
+        self.toast(ctx, "画布已向右旋转");
     }
 
     /// Zoom to 100 %, keeping the view centre fixed.
@@ -1625,7 +1646,7 @@ impl SketchApp {
         if self.ruler.is_some() {
             self.ruler = None;
             self.guide_drag = None;
-            self.toast(ctx, "Ruler off");
+            self.toast(ctx, "标尺已关闭");
         } else {
             let w = self.doc.width as f32;
             let h = self.doc.height as f32;
@@ -1637,7 +1658,7 @@ impl SketchApp {
             });
             self.ellipse_guide = None;
             self.guide_drag = None;
-            self.toast(ctx, "Ruler on — drag it onto the canvas, strokes snap to its edge (R to hide)");
+            self.toast(ctx, "标尺已开启 — 把它拖到画布上，笔触会吸附到尺边（按 R 隐藏）");
         }
     }
 
@@ -1646,7 +1667,7 @@ impl SketchApp {
         if self.ellipse_guide.is_some() {
             self.ellipse_guide = None;
             self.guide_drag = None;
-            self.toast(ctx, "Ellipse guide off");
+            self.toast(ctx, "椭圆参考线已关闭");
         } else {
             let w = self.doc.width as f32;
             let h = self.doc.height as f32;
@@ -1659,7 +1680,7 @@ impl SketchApp {
             });
             self.ruler = None;
             self.guide_drag = None;
-            self.toast(ctx, "Ellipse guide on — strokes follow the ellipse (E to hide)");
+            self.toast(ctx, "椭圆参考线已开启 — 笔触会沿椭圆绘制（按 E 隐藏）");
         }
     }
 
@@ -1682,6 +1703,7 @@ impl SketchApp {
 
     /// Open a marking menu (radial sub-menu) around a press point.
     pub fn open_marking(&mut self, kind: MarkingKind, center: Pos2, now: f64, layer_idx: usize) {
+        let center = Self::clamp_mark_center(self.last_canvas, center);
         let items = self.marking_items(kind);
         let swallow_row = matches!(kind, MarkingKind::LayerRow(_));
         self.marking = Some(MarkingMenu {
@@ -1699,12 +1721,12 @@ impl SketchApp {
         let mk = |ic: MarkIcon, label: &str, act: MarkAct| MarkItem { icon: ic, label: label.to_string(), act };
         match kind {
             MarkingKind::LagoonView => vec![
-                mk(MarkIcon::Text("1:1"), "Actual Size", MarkAct::ActualSize),
-                mk(MarkIcon::Text("⊡"), "Fit to View", MarkAct::FitView),
-                mk(MarkIcon::Text("↺"), "Rotate Canvas Left", MarkAct::RotateLeft),
-                mk(MarkIcon::Text("↻"), "Rotate Canvas Right", MarkAct::RotateRight),
-                mk(MarkIcon::Text("◐"), "Toggle UI", MarkAct::ToggleUi),
-                mk(MarkIcon::Text("▣"), "Toggle Fullscreen", MarkAct::ToggleFullscreen),
+                mk(MarkIcon::Text("1:1"), "实际大小", MarkAct::ActualSize),
+                mk(MarkIcon::Text("⊡"), "适合窗口", MarkAct::FitView),
+                mk(MarkIcon::Text("↺"), "画布左旋", MarkAct::RotateLeft),
+                mk(MarkIcon::Text("↻"), "画布右旋", MarkAct::RotateRight),
+                mk(MarkIcon::Text("◐"), "隐藏界面", MarkAct::ToggleUi),
+                mk(MarkIcon::Text("▣"), "全屏", MarkAct::ToggleFullscreen),
             ],
             MarkingKind::LagoonBrush => {
                 let n = self.presets.len();
@@ -1720,36 +1742,36 @@ impl SketchApp {
             }
             MarkingKind::LagoonColor => {
                 let sw: [([u8; 3], &str); 8] = [
-                    ([20, 20, 22], "Black"),
-                    ([78, 80, 86], "Dark Gray"),
-                    ([140, 142, 148], "Gray"),
-                    ([205, 207, 212], "Light Gray"),
-                    ([255, 255, 255], "White"),
-                    ([222, 52, 58], "Red"),
-                    ([52, 176, 88], "Green"),
-                    ([46, 112, 226], "Blue"),
+                    ([20, 20, 22], "黑色"),
+                    ([78, 80, 86], "深灰"),
+                    ([140, 142, 148], "灰色"),
+                    ([205, 207, 212], "浅灰"),
+                    ([255, 255, 255], "白色"),
+                    ([222, 52, 58], "红色"),
+                    ([52, 176, 88], "绿色"),
+                    ([46, 112, 226], "蓝色"),
                 ];
                 sw.iter().map(|(c, name)| mk(MarkIcon::Swatch(*c), name, MarkAct::SetColor(*c))).collect()
             }
             MarkingKind::LagoonPointer => vec![
-                mk(MarkIcon::Text("V"), "Move (V)", MarkAct::SetTool(Tool::Move)),
-                mk(MarkIcon::Text("M"), "Rect Select (M)", MarkAct::SetTool(Tool::SelectRect)),
-                mk(MarkIcon::Text("N"), "Ellipse Select (N)", MarkAct::SetTool(Tool::SelectEllipse)),
-                mk(MarkIcon::Text("Q"), "Lasso (Q)", MarkAct::SetTool(Tool::Lasso)),
-                mk(MarkIcon::Text("W"), "Magic Wand (W)", MarkAct::SetTool(Tool::MagicWand)),
-                mk(MarkIcon::Text("C"), "Crop (C)", MarkAct::SetTool(Tool::Crop)),
-                mk(MarkIcon::Text("T"), "Text (T)", MarkAct::SetTool(Tool::Text)),
-                mk(MarkIcon::Text("✕"), "Deselect", MarkAct::Deselect),
+                mk(MarkIcon::Text("V"), "移动 V", MarkAct::SetTool(Tool::Move)),
+                mk(MarkIcon::Text("M"), "矩形 M", MarkAct::SetTool(Tool::SelectRect)),
+                mk(MarkIcon::Text("N"), "椭圆 N", MarkAct::SetTool(Tool::SelectEllipse)),
+                mk(MarkIcon::Text("Q"), "套索 Q", MarkAct::SetTool(Tool::Lasso)),
+                mk(MarkIcon::Text("W"), "魔棒 W", MarkAct::SetTool(Tool::MagicWand)),
+                mk(MarkIcon::Text("C"), "裁剪 C", MarkAct::SetTool(Tool::Crop)),
+                mk(MarkIcon::Text("T"), "文本 T", MarkAct::SetTool(Tool::Text)),
+                mk(MarkIcon::Text("✕"), "取消选择", MarkAct::Deselect),
             ],
             MarkingKind::LagoonLayer | MarkingKind::LayerRow(_) => vec![
-                mk(MarkIcon::Text("+"), "New Layer", MarkAct::LayerAction(LayerAction::Add)),
-                mk(MarkIcon::Text("D"), "Duplicate", MarkAct::LayerAction(LayerAction::Duplicate)),
-                mk(MarkIcon::Text("×"), "Delete", MarkAct::LayerAction(LayerAction::Delete)),
-                mk(MarkIcon::Text("R"), "Rename", MarkAct::LayerAction(LayerAction::Rename)),
-                mk(MarkIcon::Text("↑"), "Move Up", MarkAct::LayerAction(LayerAction::MoveUp)),
-                mk(MarkIcon::Text("↓"), "Move Down", MarkAct::LayerAction(LayerAction::MoveDown)),
-                mk(MarkIcon::Text("M"), "Merge Down", MarkAct::LayerAction(LayerAction::MergeDown)),
-                mk(MarkIcon::Text("▣"), "Lock / Unlock", MarkAct::LayerAction(LayerAction::ToggleLock)),
+                mk(MarkIcon::Text("+"), "新建", MarkAct::LayerAction(LayerAction::Add)),
+                mk(MarkIcon::Text("D"), "副本", MarkAct::LayerAction(LayerAction::Duplicate)),
+                mk(MarkIcon::Text("×"), "删除", MarkAct::LayerAction(LayerAction::Delete)),
+                mk(MarkIcon::Text("R"), "重命名", MarkAct::LayerAction(LayerAction::Rename)),
+                mk(MarkIcon::Text("↑"), "上移", MarkAct::LayerAction(LayerAction::MoveUp)),
+                mk(MarkIcon::Text("↓"), "下移", MarkAct::LayerAction(LayerAction::MoveDown)),
+                mk(MarkIcon::Text("M"), "合并", MarkAct::LayerAction(LayerAction::MergeDown)),
+                mk(MarkIcon::Text("▣"), "锁定", MarkAct::LayerAction(LayerAction::ToggleLock)),
             ],
         }
     }
@@ -1759,17 +1781,17 @@ impl SketchApp {
             MarkAct::FitView => {
                 let c = self.last_canvas;
                 self.fit_view(c);
-                self.toast(ctx, "Fit to view");
+                self.toast(ctx, "适合窗口");
             }
             MarkAct::ActualSize => {
                 self.actual_size();
-                self.toast(ctx, "Actual size (100%)");
+                self.toast(ctx, "实际大小（100%）");
             }
             MarkAct::RotateLeft => self.rotate_view_left(ctx),
             MarkAct::RotateRight => self.rotate_view_right(ctx),
             MarkAct::ToggleUi => {
                 self.ui_hidden = !self.ui_hidden;
-                let msg = if self.ui_hidden { "Panels hidden — press T to restore" } else { "Panels restored" };
+                let msg = if self.ui_hidden { "面板已隐藏 — 按 T 恢复" } else { "面板已恢复" };
                 self.toast(ctx, msg);
             }
             MarkAct::ToggleFullscreen => self.toggle_fullscreen(ctx),
@@ -1780,7 +1802,7 @@ impl SketchApp {
                     let blend = p.params.blend;
                     self.brush_idx = i;
                     self.tool = if blend == DabBlend::Erase { Tool::Eraser } else { Tool::Brush };
-                    self.toast(ctx, format!("Brush: {name}"));
+                    self.toast(ctx, format!("画笔：{name}"));
                 }
             }
             MarkAct::SetColor(rgb) => {
@@ -1794,7 +1816,7 @@ impl SketchApp {
             }
             MarkAct::Deselect => {
                 self.selection = None;
-                self.toast(ctx, "Deselected");
+                self.toast(ctx, "已取消选择");
             }
             MarkAct::LayerAction(a) => {
                 let idx = self.marking.as_ref().map(|m| m.layer_idx).unwrap_or(self.doc.active);
@@ -1811,21 +1833,42 @@ impl SketchApp {
 
     fn color_name_hint(&self, rgb: [u8; 3]) -> &'static str {
         match rgb {
-            [20, 20, 22] => "Black",
-            [78, 80, 86] => "Dark Gray",
-            [140, 142, 148] => "Gray",
-            [205, 207, 212] => "Light Gray",
-            [255, 255, 255] => "White",
-            [222, 52, 58] => "Red",
-            [52, 176, 88] => "Green",
-            [46, 112, 226] => "Blue",
-            _ => "Color",
+            [20, 20, 22] => "黑色",
+            [78, 80, 86] => "深灰",
+            [140, 142, 148] => "灰色",
+            [205, 207, 212] => "浅灰",
+            [255, 255, 255] => "白色",
+            [222, 52, 58] => "红色",
+            [52, 176, 88] => "绿色",
+            [46, 112, 226] => "蓝色",
+            _ => "颜色",
         }
+    }
+
+    /// Clamp an expanded-ring centre so all 8 slots stay inside the canvas.
+    fn clamp_ring_center(canvas: Rect, c: Pos2) -> Pos2 {
+        let pad = RING_RADIUS + RING_BUTTON * 0.5 + 6.0;
+        let x0 = canvas.left() + pad;
+        let x1 = (canvas.right() - pad).max(x0);
+        let y0 = canvas.top() + pad;
+        let y1 = (canvas.bottom() - pad).max(y0);
+        Pos2::new(c.x.clamp(x0, x1), c.y.clamp(y0, y1))
+    }
+
+    /// Clamp a marking-menu centre so every slot and label stays inside the canvas.
+    fn clamp_mark_center(canvas: Rect, c: Pos2) -> Pos2 {
+        let pad = MARK_RADIUS + MARK_BUTTON * 0.5 + 30.0;
+        let x0 = canvas.left() + pad;
+        let x1 = (canvas.right() - pad).max(x0);
+        let y0 = canvas.top() + pad;
+        let y1 = (canvas.bottom() - pad).max(y0);
+        Pos2::new(c.x.clamp(x0, x1), c.y.clamp(y0, y1))
     }
 
     /// Open the expanded Puck ring (Lagoon menu) anchored at Lagoon icon `i` (persistent).
     pub fn open_lagoon_ring(&mut self, i: usize) {
         let c = crate::canvas_ui::lagoon_band_items(self.last_canvas, self.lagoon_corner)[i.min(5)].0;
+        let c = Self::clamp_ring_center(self.last_canvas, c);
         self.puck_ring = Some(PuckRing {
             center: c,
             hover: None,
@@ -1843,7 +1886,7 @@ impl SketchApp {
         } else {
             let c = self.last_canvas;
             self.nav_puck = Some(NavPuck { pos: c.center(), persistent: true });
-            self.toast(ctx, "Zoom / Rotate / Move canvas — drag centre: zoom · ring: pan · bottom knob: rotate");
+            self.toast(ctx, "缩放 / 旋转 / 移动画布 — 拖动中心：缩放 · 拖动外环：平移 · 底部旋钮：旋转");
         }
     }
 
@@ -1854,28 +1897,28 @@ impl SketchApp {
             1 => self.toggle_ellipse_guide(ctx),
             2 => {
                 self.show_layers = !self.show_layers;
-                let msg = if self.show_layers { "Layer Editor" } else { "Layer Editor closed" };
+                let msg = if self.show_layers { "图层面板" } else { "图层面板已关闭" };
                 self.toast(ctx, msg);
             }
             3 => {
                 self.toggle_sym(2);
                 let on = self.sym_mode == 2;
-                self.toast(ctx, if on { "Symmetry X on (mirror top / bottom)" } else { "Symmetry off" });
+                self.toast(ctx, if on { "X 对称已开启（上下镜像）" } else { "对称已关闭" });
             }
             4 => {
                 self.toggle_sym(1);
                 let on = self.sym_mode == 1;
-                self.toast(ctx, if on { "Symmetry Y on (mirror left / right)" } else { "Symmetry off" });
+                self.toast(ctx, if on { "Y 对称已开启（左右镜像）" } else { "对称已关闭" });
             }
             5 => {
                 self.actual_size();
-                self.toast(ctx, "Actual size (100%)");
+                self.toast(ctx, "实际大小（100%）");
             }
             6 => self.toggle_nav_puck(ctx),
             _ => {
                 let c = self.last_canvas;
                 self.fit_view(c);
-                self.toast(ctx, "Fit to view");
+                self.toast(ctx, "适合窗口");
             }
         }
     }
@@ -1886,26 +1929,26 @@ impl SketchApp {
             0 => {
                 let c = self.last_canvas;
                 self.fit_view(c);
-                self.toast(ctx, "Fit to view");
+                self.toast(ctx, "适合窗口");
             }
             1 => self.open_lagoon_ring(1),
             2 => {
                 self.show_brush_library = !self.show_brush_library;
-                let msg = if self.show_brush_library { "Brush Library" } else { "Brush Library closed" };
+                let msg = if self.show_brush_library { "画笔库" } else { "画笔库已关闭" };
                 self.toast(ctx, msg);
             }
             3 => {
                 self.show_color_editor = !self.show_color_editor;
-                let msg = if self.show_color_editor { "Color Editor" } else { "Color Editor closed" };
+                let msg = if self.show_color_editor { "颜色编辑器" } else { "颜色编辑器已关闭" };
                 self.toast(ctx, msg);
             }
             4 => {
                 self.set_tool(Tool::Move);
-                self.toast(ctx, "Pointer tool (Move layer)");
+                self.toast(ctx, "指针工具（移动图层）");
             }
             _ => {
                 self.show_layers = !self.show_layers;
-                let msg = if self.show_layers { "Layer Editor" } else { "Layer Editor closed" };
+                let msg = if self.show_layers { "图层面板" } else { "图层面板已关闭" };
                 self.toast(ctx, msg);
             }
         }
@@ -1943,28 +1986,26 @@ impl SketchApp {
             FitView => {
                 let c = self.last_canvas;
                 self.fit_view(c);
-                self.toast(ctx, "Fit to view");
+                self.toast(ctx, "适合窗口");
             }
             Undo => self.undo(),
             Redo => self.redo(),
             ToggleFullscreen => self.toggle_fullscreen(ctx),
             OpenColorEditor => {
                 self.show_color_editor = !self.show_color_editor;
-                self.toast(ctx, if self.show_color_editor { "Color Editor" } else { "Color Editor closed" });
+                self.toast(ctx, if self.show_color_editor { "颜色编辑器" } else { "颜色编辑器已关闭" });
             }
             OpenBrushLibrary => {
                 self.show_brush_library = !self.show_brush_library;
-                self.toast(ctx, if self.show_brush_library { "Brush Library" } else { "Brush Library closed" });
+                self.toast(ctx, if self.show_brush_library { "画笔库" } else { "画笔库已关闭" });
             }
         }
     }
 
-    /// Abort a touch-started stroke/tool-drag without leaving marks (when a 2nd finger lands).
-    fn cancel_touch_stroke(&mut self) {
-        if !self.touch_state.single_draw {
-            return;
-        }
-        if let Some(_stroke) = self.stroke.take() {
+    /// Abort an in-flight stroke/tool-drag without leaving marks (when a second finger lands
+    /// or the contacts are lost).
+    fn cancel_touch_stroke(&mut self, ctx: &egui::Context) {
+        if self.stroke.take().is_some() {
             if let Some(before) = self.stroke_before.take() {
                 let a = self.stroke_layer;
                 if let Some(layer) = self.doc.layers.get_mut(a) {
@@ -1990,75 +2031,79 @@ impl SketchApp {
             self.drag_current = None;
             self.lasso_pts.clear();
         }
-        self.touch_state.single_draw = false;
-        self.touch_state.last_doc = None;
         self.stroke_smooth = None;
         self.pen_pressure = None;
+        let _ = ctx;
     }
 
-    /// Process raw touch events: single-finger draw, two-finger pan/zoom/rotate, multi-finger taps & swipes.
-    /// Returns true while touches are being handled (canvas pointer logic is skipped).
+    /// True when a modal dialog / text draft owns the canvas: pointer and touch must not draw.
+    fn modal_open(&self) -> bool {
+        self.dialog.is_some()
+            || self.recover_prompt.is_some()
+            || self.size_dialog.is_some()
+            || self.adjust_dialog.is_some()
+            || self.rename_dialog.is_some()
+            || self.text_draft.is_some()
+    }
+
+    /// Process raw touch events.
+    ///
+    /// * Single finger → handled by the synthetic mouse pointer from `egui-winit` (returns false),
+    ///   so drawing, pucks, menus and egui widgets behave exactly as with a mouse.
+    /// * Two fingers → pan / pinch / rotate (returns true, suppresses the synthetic pointer).
+    /// * Three fingers → tap = undo, double-tap = fullscreen, swipes = undo / redo / colour / brushes.
+    /// * Contacts are only created by `Start` events: pen hover and stray `Move` packets never
+    ///   create a phantom finger, and contacts whose `End` was lost are recovered instead of
+    ///   freezing the canvas.
     fn handle_touch(&mut self, ctx: &egui::Context, canvas: Rect) -> bool {
-        let (events, now) = ctx.input(|i| {
+        let (events, now, any_pointer_down) = ctx.input(|i| {
             let mut ev = Vec::new();
             for e in &i.events {
                 if let egui::Event::Touch { id, phase, pos, force, .. } = e {
                     ev.push((id.0, *phase, *pos, *force));
                 }
             }
-            (ev, i.time)
+            (ev, i.time, i.pointer.any_down())
         });
+
+        let had_events = !events.is_empty();
         {
             let ts = &mut self.touch_state;
             for (id, phase, pos, force) in events {
-                match phase {
-                    egui::TouchPhase::Start | egui::TouchPhase::Move => {
-                        if let Some(t) = ts.touches.iter_mut().find(|t| t.0 == id) {
-                            t.1 = pos;
-                            if force.is_some() {
-                                t.2 = force;
-                            }
-                        } else {
-                            ts.touches.push((id, pos, force));
-                        }
-                    }
-                    egui::TouchPhase::End | egui::TouchPhase::Cancel => {
-                        ts.touches.retain(|t| t.0 != id);
-                    }
-                }
+                // Only a Start creates a contact: pen hover / stray Move packets are ignored.
+                crate::gesture::apply_contact(&mut ts.touches, id, phase, pos, force);
+            }
+            if had_events {
+                ts.last_event = now;
             }
             ts.touches.sort_by_key(|t| t.0);
         }
+
+        // Recovery: contacts remain but the pointer is up and nothing has arrived for a while
+        // (lost End event, system gesture takeover, …). Never let that hold the canvas hostage.
+        if crate::gesture::contacts_stale(self.touch_state.touches.len(), any_pointer_down, now, self.touch_state.last_event, 1.0) {
+            self.cancel_touch_stroke(ctx);
+            self.touch_state.clear_all();
+            return false;
+        }
+
         let positions: Vec<Pos2> = self.touch_state.touches.iter().map(|t| t.1).collect();
         let actions = self.touch_state.tracker.set_touches(&positions, now);
         for a in actions {
             self.run_tap_action(ctx, a);
         }
-        let n = self.touch_state.touches.len();
+        let n = positions.len();
         if n == 0 {
-            if self.touch_state.single_draw {
-                let (x, y) = self.touch_state.last_doc.map(|(_, x, y)| (x, y)).unwrap_or((0.0, 0.0));
-                if matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Smudge) {
-                    let (cx, cy) = self.constrain_point(x, y);
-                    self.on_pointer_up(ctx, cx, cy, false);
-                } else {
-                    self.on_pointer_up(ctx, x, y, false);
-                }
-            }
-            self.touch_state.single_draw = false;
-            self.touch_state.last_doc = None;
             self.touch_state.prev_pair = None;
-            self.touch_state.started = false;
             self.touch_state.suppress = false;
-            self.pen_pressure = None;
             return false;
         }
         if n >= 2 {
-            if self.touch_state.single_draw {
-                self.cancel_touch_stroke();
+            // Multi-finger gesture takes over: abort a stroke the first finger may have begun.
+            if self.stroke.is_some() || self.drag_tool.is_some() {
+                self.cancel_touch_stroke(ctx);
             }
             self.touch_state.suppress = true;
-            self.touch_state.started = true;
             if !self.touch_gestures {
                 self.touch_state.prev_pair = Some((positions[0], positions[1]));
                 return true;
@@ -2071,17 +2116,19 @@ impl SketchApp {
                     let centroid = Pos2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
                     if d.pan.length_sq() > 0.0001 {
                         self.pan += d.pan;
+                        ctx.request_repaint();
                     }
                     if (d.zoom - 1.0).abs() > 1e-4 {
                         self.zoom_at(canvas, centroid, d.zoom);
+                        ctx.request_repaint();
                     }
                     if d.rot.abs() > 1e-5 {
                         self.rotate_about(canvas, centroid, d.rot);
+                        ctx.request_repaint();
                     }
-                    if d.zoom != 1.0 || d.rot != 0.0 {
+                    if (d.zoom - 1.0).abs() > 1e-4 || d.rot.abs() > 1e-5 {
                         self.status = format!("{:.0}%  ·  {:.0}°", self.zoom * 100.0, self.view_rot.to_degrees());
                         self.status_time = f64::MAX;
-                        ctx.request_repaint();
                     }
                 }
                 self.touch_state.prev_pair = Some((a, b));
@@ -2090,59 +2137,35 @@ impl SketchApp {
             }
             return true;
         }
-        // single active touch
+        // Single remaining contact.
         self.touch_state.prev_pair = None;
-        let (_, pos, force) = self.touch_state.touches[0];
-        self.touch_state.started = true;
-        if self.touch_state.suppress || self.pen_mode {
+        if self.touch_state.suppress {
+            // Leftover finger after a gesture: wait for every finger to lift.
             return true;
         }
-        let in_canvas = canvas.contains(pos) && !self.over_floating_ui(pos);
-        if !self.touch_state.single_draw {
-            if !in_canvas || self.marking.is_some() || self.puck_ring.is_some() || self.press_hold.is_some() {
+        // Pen Mode: fingers never draw (only a pen, which reports pressure, or the mouse).
+        let (_, pos, force) = self.touch_state.touches[0];
+        if self.pen_mode {
+            if force.is_none() {
                 return true;
             }
-            if let Some(f) = force {
-                self.pen_pressure = Some(f.clamp(0.0, 1.0));
-                crate::tablet::note_seen();
-            } else {
-                self.pen_pressure = None;
-            }
-            let (x, y) = self.screen_to_doc(canvas, pos);
-            let (x, y) = if matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Smudge) {
-                self.constrain_point(x, y)
-            } else {
-                (x, y)
-            };
-            let shift = ctx.input(|i| i.modifiers.shift);
-            let alt = ctx.input(|i| i.modifiers.alt);
-            self.on_pointer_down(ctx, x, y, shift, alt);
-            self.touch_state.single_draw = true;
-            self.touch_state.last_doc = Some((false, x, y));
-            return true;
+            let _ = pos;
         }
-        if let Some(f) = force {
-            self.pen_pressure = Some(f.clamp(0.0, 1.0));
-        }
-        let (x, y) = self.screen_to_doc(canvas, pos);
-        let (x, y) = if matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Smudge) {
-            self.constrain_point(x, y)
-        } else {
-            (x, y)
-        };
-        self.touch_state.last_doc = Some((false, x, y));
-        let shift = ctx.input(|i| i.modifiers.shift);
-        let alt = ctx.input(|i| i.modifiers.alt);
-        self.on_pointer_move(ctx, x, y, shift, alt);
-        ctx.request_repaint();
-        true
+        // Otherwise hand the contact to the synthetic pointer path.
+        false
     }
 
     // ---------- frame input handling (canvas) ----------
 
     pub fn handle_canvas(&mut self, ctx: &egui::Context, canvas: Rect) {
         self.last_canvas = canvas;
+        if self.press_hold.is_some() {
+        }
         if self.handle_touch(ctx, canvas) {
+            return;
+        }
+        // Dialogs / text drafts own the canvas: no drawing, puck dragging or menus behind them.
+        if self.modal_open() {
             return;
         }
         let brush_puck = crate::canvas_ui::brush_puck_pos(canvas, self.brush_puck_offset());
@@ -2219,12 +2242,13 @@ impl SketchApp {
                 if primary_pressed {
                     if let Some(i) = ring.hover {
                         self.run_ring_action(ctx, i);
-                    } else if (mouse - ring.center).length() <= RING_RADIUS + 26.0 {
-                        self.puck_ring = Some(ring);
                     }
-                    return;
+                    // Clicking anywhere else closes the ring — never leave it stuck open.
+                } else if secondary_pressed {
+                    // right click also dismisses
+                } else {
+                    self.puck_ring = Some(ring);
                 }
-                self.puck_ring = Some(ring);
                 return;
             }
             if held {
@@ -2265,6 +2289,9 @@ impl SketchApp {
 
         // ---- pending press-and-hold (Lagoon band icons / Layer Editor rows) ----
         if let Some(mut ph) = self.press_hold {
+            // Keep frames coming while a button is held so the 0.35 s hold timer actually fires
+            // without needing mouse movement.
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
             match ph.kind {
                 HoldKind::Lagoon(i) => {
                     if primary_down {
@@ -2277,7 +2304,7 @@ impl SketchApp {
                             ph.opened = true;
                             if i == 1 {
                                 // Lagoon Menu icon: open the expanded ring anchored on the icon
-                                let c = lag_buttons[1].0;
+                                let c = Self::clamp_ring_center(canvas, lag_buttons[1].0);
                                 self.puck_ring = Some(PuckRing {
                                     center: c,
                                     hover: None,
@@ -2438,7 +2465,7 @@ impl SketchApp {
                                 if dx.abs() > 0.01 {
                                     self.zoom_at(canvas, np.pos, (dx * 0.01).exp());
                                     d.last = p;
-                                    self.status = format!("Zoom {:.0}%", self.zoom * 100.0);
+                                    self.status = format!("缩放 {:.0}%", self.zoom * 100.0);
                                     self.status_time = f64::MAX;
                                 }
                             }
@@ -2450,7 +2477,7 @@ impl SketchApp {
                                 let ang = (p.y - np.pos.y).atan2(p.x - np.pos.x);
                                 let delta = crate::gesture::normalize_angle(ang - d.start_angle);
                                 self.view_rot = crate::gesture::normalize_angle(d.start_rot + delta);
-                                self.status = format!("Rotate {:.0}°", self.view_rot.to_degrees());
+                                self.status = format!("旋转 {:.0}°", self.view_rot.to_degrees());
                                 self.status_time = f64::MAX;
                             }
                         }
@@ -2533,7 +2560,7 @@ impl SketchApp {
                         }
                         self.ruler = Some(r);
                     }
-                    self.status = if gd.ellipse { "Drag the ellipse guide · handles resize · centre moves".to_string() } else { "Drag the ruler · end handle rotates & resizes".to_string() };
+                    self.status = if gd.ellipse { "拖动椭圆参考线 · 手柄调整大小 · 中心可移动".to_string() } else { "拖动标尺 · 端点手柄旋转并缩放".to_string() };
                     self.status_time = f64::MAX;
                 }
                 return;
@@ -2552,7 +2579,7 @@ impl SketchApp {
                     let (_, s, val) = crate::ui::hsv_of(self.fg);
                     let rgb = crate::ui::rgb_of(h, s.max(0.6), val.max(0.6));
                     self.set_fg(rgb);
-                    self.status = format!("Hue {:.0}°  ·  {}", h * 360.0, crate::ui::hex(rgb));
+                    self.status = format!("色相 {:.0}°    ·    {}", h * 360.0, crate::ui::hex(rgb));
                     self.status_time = f64::MAX;
                 }
                 return;
@@ -2582,9 +2609,9 @@ impl SketchApp {
                         params.size = size;
                         params.opacity = opacity;
                         self.status = match d.axis {
-                            Some(DragAxis::Horizontal) => format!("Size {:.0} px  ·  axis locked ↔", params.size),
-                            Some(DragAxis::Vertical) => format!("Opacity {:.0}%  ·  axis locked ↕", params.opacity * 100.0),
-                            None => "Drag ↔ size or ↕ opacity".to_string(),
+                            Some(DragAxis::Horizontal) => format!("大小 {:.0} px    ·    已锁定 ↔", params.size),
+                            Some(DragAxis::Vertical) => format!("不透明度 {:.0}%    ·    已锁定 ↕", params.opacity * 100.0),
+                            None => "左右拖动调大小，上下拖动调不透明度".to_string(),
                         };
                         self.status_time = f64::MAX;
                     }
@@ -2619,9 +2646,9 @@ impl SketchApp {
                         let (rgb, s, v) = sv_values_after_drag(self.hue, sv.base_sat, sv.base_val, dx, dy, sv.axis);
                         self.set_fg(rgb);
                         self.status = match sv.axis {
-                            Some(DragAxis::Horizontal) => format!("Saturation {:.0}%  ·  axis locked ↔  ·  {}", s * 100.0, crate::ui::hex(rgb)),
-                            Some(DragAxis::Vertical) => format!("Value {:.0}%  ·  axis locked ↕  ·  {}", v * 100.0, crate::ui::hex(rgb)),
-                            None => "Drag ↔ saturation or ↕ value".to_string(),
+                            Some(DragAxis::Horizontal) => format!("饱和度 {:.0}%    ·    已锁定 ↔    ·    {}", s * 100.0, crate::ui::hex(rgb)),
+                            Some(DragAxis::Vertical) => format!("明度 {:.0}%    ·    已锁定 ↕    ·    {}", v * 100.0, crate::ui::hex(rgb)),
+                            None => "左右拖动调饱和度，上下拖动调明度".to_string(),
                         };
                         self.status_time = f64::MAX;
                     }
@@ -2649,6 +2676,7 @@ impl SketchApp {
                 let on_color = self.show_color_puck && p.distance(color_puck) <= 44.0;
                 if on_brush || on_color {
                     let c = if on_brush { brush_puck } else { color_puck };
+                    let c = Self::clamp_ring_center(canvas, c);
                     self.puck_ring = Some(PuckRing {
                         center: c,
                         hover: None,
@@ -2733,7 +2761,7 @@ impl SketchApp {
                         let bg = self.bg;
                         self.bg = fg;
                         self.set_fg(bg);
-                        self.toast(ctx, "Swapped foreground / background colours");
+                        self.toast(ctx, "已交换前景色与背景色");
                         return;
                     }
                     let d = p.distance(color_puck);
@@ -2744,7 +2772,7 @@ impl SketchApp {
                         let rgb = crate::ui::rgb_of(h, s.max(0.6), val.max(0.6));
                         self.set_fg(rgb);
                         self.hue_drag = true;
-                        self.status = format!("Hue {:.0}°  ·  {}", h * 360.0, crate::ui::hex(rgb));
+                        self.status = format!("色相 {:.0}°    ·    {}", h * 360.0, crate::ui::hex(rgb));
                         self.status_time = f64::MAX;
                         return;
                     }
@@ -2874,7 +2902,7 @@ impl SketchApp {
         match action {
             LayerAction::Add => {
                 let before = self.doc.clone();
-                let layer = Layer::new(&format!("Layer {}", n + 1), self.doc.width, self.doc.height);
+                let layer = Layer::new(&format!("图层 {}", n + 1), self.doc.width, self.doc.height);
                 self.doc.insert_layer(idx + 1, layer);
                 self.doc.active = (idx + 1).min(self.doc.layers.len() - 1);
                 self.history.push_snapshot(before);
@@ -2884,7 +2912,7 @@ impl SketchApp {
                 let before = self.doc.clone();
                 if let Some(src) = self.doc.layers.get(idx).cloned() {
                     let mut nl = src.clone();
-                    nl.name = format!("{} copy", src.name);
+                    nl.name = format!("{} 副本", src.name);
                     self.doc.insert_layer(idx + 1, nl);
                     self.doc.active = (idx + 1).min(self.doc.layers.len() - 1);
                     self.history.push_snapshot(before);
@@ -2899,7 +2927,7 @@ impl SketchApp {
                     self.history.push_snapshot(before);
                     self.mark_full_dirty();
                 } else {
-                    self.toast(ctx, "The last layer can't be deleted");
+                    self.toast(ctx, "最后一个图层不能删除");
                 }
             }
             LayerAction::MergeDown => {
@@ -2907,9 +2935,9 @@ impl SketchApp {
                 if self.doc.merge_down() {
                     self.history.push_snapshot(before);
                     self.mark_full_dirty();
-                    self.toast(ctx, "Merged down");
+                    self.toast(ctx, "已向下合并");
                 } else {
-                    self.toast(ctx, "Nothing below to merge into");
+                    self.toast(ctx, "下方没有可合并的图层");
                 }
             }
             LayerAction::MoveUp => {
@@ -2945,7 +2973,7 @@ impl SketchApp {
             }
             LayerAction::Clear => {
                 if self.doc.layers.get(idx).map_or(false, |l| l.locked) {
-                    self.toast(ctx, "Layer is locked");
+                    self.toast(ctx, "图层已锁定");
                     return;
                 }
                 let before = self.doc.clone();
@@ -2955,7 +2983,7 @@ impl SketchApp {
                 self.doc.modified = true;
                 self.history.push_snapshot(before);
                 self.mark_full_dirty();
-                self.toast(ctx, "Layer cleared");
+                self.toast(ctx, "图层已清空");
             }
             LayerAction::Rename => {
                 if let Some(l) = self.doc.layers.get(idx) {
@@ -2992,7 +3020,7 @@ impl SketchApp {
         let a = self.doc.active;
         let layer = self.doc.layers.get(a)?;
         if layer.locked {
-            self.toast_ctx("Layer is locked");
+            self.toast_ctx("图层已锁定");
             return None;
         }
         Some(layer.px.clone())
@@ -3010,7 +3038,7 @@ impl SketchApp {
                 let c = [self.cache[i], self.cache[i + 1], self.cache[i + 2]];
                 self.set_fg(c);
                 self.push_history_color(c);
-                self.toast(ctx, format!("Picked #{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
+                self.toast(ctx, format!("已取色 #{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
             }
         }
     }
@@ -3130,15 +3158,15 @@ impl SketchApp {
                 let op = self.sel_op;
                 let new = tools::magic_wand_mask(&src, w, h, ix, iy, tol, true);
                 if op == SelectOp::Subtract && self.selection.is_none() {
-                    self.toast(ctx, "Nothing to subtract from — make a selection first");
+                    self.toast(ctx, "没有可减选的选区 — 请先建立选区");
                 } else {
                     self.selection = tools::combine_selection(self.selection.take(), new, op, w, h);
                     match (op, self.selection.is_some()) {
-                        (SelectOp::Add, true) => self.toast(ctx, "Added to selection"),
-                        (SelectOp::Subtract, true) => self.toast(ctx, "Subtracted from selection"),
-                        (SelectOp::Subtract, false) => self.toast(ctx, "Selection cleared"),
-                        (_, true) => self.toast(ctx, "Magic Wand selection — Ctrl+D to deselect"),
-                        (_, false) => self.toast(ctx, "No matching area"),
+                        (SelectOp::Add, true) => self.toast(ctx, "已加入选区"),
+                        (SelectOp::Subtract, true) => self.toast(ctx, "已从选区减去"),
+                        (SelectOp::Subtract, false) => self.toast(ctx, "已取消选择"),
+                        (_, true) => self.toast(ctx, "魔棒已建立选区 — 按 Ctrl+D 取消选择"),
+                        (_, false) => self.toast(ctx, "没有匹配的区域"),
                     }
                 }
                 self.drag_tool = None;
@@ -3320,14 +3348,14 @@ impl SketchApp {
                 };
                 let op = self.sel_op;
                 if op == SelectOp::Subtract && self.selection.is_none() {
-                    self.toast(ctx, "Nothing to subtract from — make a selection first");
+                    self.toast(ctx, "没有可减选的选区 — 请先建立选区");
                 } else {
                     self.selection = tools::combine_selection(self.selection.take(), new, op, w, h);
                     match (op, self.selection.is_some()) {
-                        (SelectOp::Replace, false) => self.toast(ctx, "Selection cleared"),
-                        (SelectOp::Add, true) => self.toast(ctx, "Added to selection"),
-                        (SelectOp::Subtract, true) => self.toast(ctx, "Subtracted from selection"),
-                        (SelectOp::Subtract, false) => self.toast(ctx, "Selection cleared"),
+                        (SelectOp::Replace, false) => self.toast(ctx, "已取消选择"),
+                        (SelectOp::Add, true) => self.toast(ctx, "已加入选区"),
+                        (SelectOp::Subtract, true) => self.toast(ctx, "已从选区减去"),
+                        (SelectOp::Subtract, false) => self.toast(ctx, "已取消选择"),
                         _ => {}
                     }
                 }
@@ -3339,7 +3367,7 @@ impl SketchApp {
                 let by = start.1.max(y);
                 if bx - ax > 4.0 && by - ay > 4.0 {
                     self.crop_rect = Some((ax, ay, bx, by));
-                    self.toast(ctx, "Crop area set — press Enter or the Crop button to apply");
+                    self.toast(ctx, "已设置裁剪区域 — 按 Enter 或点击“裁剪”按钮应用");
                 }
             }
             Tool::Move => {
@@ -3370,14 +3398,14 @@ impl SketchApp {
 
     pub fn lagoon_items() -> [(&'static str, &'static str); 8] {
         [
-            ("Undo", "↶"),
-            ("Redo", "↷"),
-            ("Brushes", "✎"),
-            ("Colors", "◑"),
-            ("Layers", "▤"),
-            ("Fit", "⇱"),
-            ("Save PNG", "⬇"),
-            ("Prefs", "⚙"),
+            ("撤销", "↶"),
+            ("重做", "↷"),
+            ("画笔", "✎"),
+            ("颜色", "◑"),
+            ("图层", "▤"),
+            ("适合窗口", "⇱"),
+            ("保存 PNG", "⬇"),
+            ("首选项", "⚙"),
         ]
     }
 
@@ -3440,18 +3468,115 @@ impl SketchApp {
         st
     }
 
+    /// Reset every transient pointer / keyboard hold. Called when the window loses focus so a
+    /// missed button-up or key-up can never leave the canvas ("stuck") unresponsive.
+    fn reset_transient_input(&mut self, ctx: &egui::Context) {
+        self.touch_state.clear_all();
+        self.space_down = false;
+        self.panning = false;
+        self.nav_drag = None;
+        if let Some(np) = self.nav_puck {
+            if !np.persistent {
+                self.nav_puck = None;
+            }
+        }
+        self.layout_drag = None;
+        self.lagoon_dragging = false;
+        self.puck_drag = None;
+        self.sv_drag = None;
+        self.hue_drag = false;
+        self.guide_drag = None;
+        self.press_hold = None;
+        self.marking = None;
+        self.puck_ring = None;
+        self.lagoon = None;
+        self.flyout = None;
+        self.tool_press = None;
+        self.layer_click_suppress = false;
+        self.drag_ui = None;
+        // Finish any in-flight stroke / drag where it stands instead of leaving it dangling.
+        if self.stroke.is_some() || self.drag_tool.is_some() {
+            let (x, y) = self.drag_current.or(self.cursor_doc).unwrap_or((0.0, 0.0));
+            let x = x.clamp(0.0, (self.doc.width as f32 - 0.001).max(0.0));
+            let y = y.clamp(0.0, (self.doc.height as f32 - 0.001).max(0.0));
+            self.on_pointer_up(ctx, x, y, false);
+        }
+        self.stroke_smooth = None;
+        self.pen_pressure = None;
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // Window lost focus (Alt-Tab, system dialog, lock screen…): release every held state
+        // once on the focus-loss edge (not every frame — some embedders/window managers never
+        // report focus, and a per-frame reset would drop legitimate holds).
+        let focused_now = ctx.input(|i| i.focused);
+        if self.was_focused && !focused_now {
+            self.reset_transient_input(ctx);
+        }
+        self.was_focused = focused_now;
+
         // Tab toggles the floating panels even when a menu button currently holds keyboard focus
         // (egui otherwise swallows the second Tab for focus traversal).
         if !self.shot_mode_keyboard_blocked() && ctx.input(|i| i.key_pressed(egui::Key::Tab)) {
             self.ui_hidden = !self.ui_hidden;
             self.flyout = None;
             let hidden = self.ui_hidden;
-            self.toast(ctx, if hidden { "Panels hidden — press Tab to restore" } else { "Panels restored" });
+            self.toast(ctx, if hidden { "面板已隐藏 — 按 Tab 恢复" } else { "面板已恢复" });
             if let Some(id) = ctx.memory(|m| m.focused()) {
                 ctx.memory_mut(|m| m.surrender_focus(id));
             }
             return;
+        }
+        // Space held shows the Zoom / Rotate / Move Canvas navigation puck. Keep the state
+        // synchronised before the keyboard-focus early return, otherwise a space tap inside a
+        // text field could leave `space_down` stuck on and turn every drag into a canvas pan.
+        let space_now = !ctx.wants_keyboard_input() && ctx.input(|i| i.key_down(egui::Key::Space));
+        if self.space_down != space_now {
+            self.space_down = space_now;
+            if space_now {
+                if self.nav_puck.is_none() && !self.modal_open() && !self.show_prefs && !self.show_guide && !self.show_about && !self.show_stylus {
+                    let c = self.last_canvas;
+                    let p = self.cursor_screen.filter(|p| c.contains(*p)).unwrap_or_else(|| c.center());
+                    self.nav_puck = Some(crate::app::NavPuck { pos: p, persistent: false });
+                }
+            } else if let Some(np) = self.nav_puck {
+                if !np.persistent {
+                    self.nav_puck = None;
+                    self.nav_drag = None;
+                }
+            }
+        }
+        // Escape always closes the topmost transient panel / dialog, even while a text field
+        // holds keyboard focus (egui may keep the focus after Ctrl+, or inside renaming).
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.lagoon = None;
+            self.puck_ring = None;
+            self.marking = None;
+            self.press_hold = None;
+            self.nav_puck = self.nav_puck.filter(|n| n.persistent);
+            self.nav_drag = None;
+            self.guide_drag = None;
+            self.crop_rect = None;
+            self.text_draft = None;
+            self.flyout = None;
+            self.size_dialog = None;
+            self.adjust_dialog = None;
+            self.rename_dialog = None;
+            self.dialog = None;
+            self.show_prefs = false;
+            self.show_guide = false;
+            self.show_stylus = false;
+            self.show_about = false;
+            self.show_color_editor = false;
+            self.show_brush_library = false;
+            self.show_custom_colors = false;
+            if let Some(id) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+            }
+            // Esc during an in-flight drag aborts it cleanly.
+            if self.stroke.is_some() || self.drag_tool.is_some() {
+                self.cancel_touch_stroke(ctx);
+            }
         }
         if ctx.wants_keyboard_input() {
             return;
@@ -3486,22 +3611,6 @@ impl SketchApp {
             )
         });
         let _ = keys;
-        // Space toggles the Zoom / Rotate / Move Canvas navigation puck (hold) — original behaviour.
-        let space_now = ctx.input(|i| i.key_down(egui::Key::Space));
-        if self.space_down != space_now {
-            self.space_down = space_now;
-            if space_now {
-                if self.nav_puck.is_none() && self.dialog.is_none() && self.size_dialog.is_none() && self.adjust_dialog.is_none() {
-                    let c = self.last_canvas;
-                    let p = self.cursor_screen.filter(|p| c.contains(*p)).unwrap_or_else(|| c.center());
-                    self.nav_puck = Some(crate::app::NavPuck { pos: p, persistent: false });
-                }
-            } else if let Some(np) = self.nav_puck {
-                if !np.persistent {
-                    self.nav_puck = None;
-                }
-            }
-        }
         if ctrl {
             let alt = ctx.input(|i| i.modifiers.alt);
             if alt && ctx.input(|i| i.key_pressed(egui::Key::Num0)) {
@@ -3567,28 +3676,6 @@ impl SketchApp {
                 let p = self.active_params_mut();
                 p.size = (p.size * 1.1).clamp(1.0, 800.0);
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                self.lagoon = None;
-                self.puck_ring = None;
-                self.marking = None;
-                self.press_hold = None;
-                self.nav_puck = self.nav_puck.filter(|n| n.persistent);
-                self.guide_drag = None;
-                self.crop_rect = None;
-                self.text_draft = None;
-                self.flyout = None;
-                self.size_dialog = None;
-                self.adjust_dialog = None;
-                if self.show_prefs {
-                    self.show_prefs = false;
-                } else if self.show_guide {
-                    self.show_guide = false;
-                } else if self.show_stylus {
-                    self.show_stylus = false;
-                } else if self.show_about {
-                    self.show_about = false;
-                }
-            }
             // ---- original single-key shortcuts: guides, symmetry, rotate view, toggle UI ----
             if ctx.input(|i| i.key_pressed(egui::Key::R)) {
                 self.toggle_ruler(ctx);
@@ -3599,18 +3686,18 @@ impl SketchApp {
             if ctx.input(|i| i.key_pressed(egui::Key::X)) {
                 self.toggle_sym(2);
                 let on = self.sym_mode == 2;
-                self.toast(ctx, if on { "Symmetry X on (mirror top / bottom)" } else { "Symmetry X off" });
+                self.toast(ctx, if on { "X 对称已开启（上下镜像）" } else { "X 对称已关闭" });
             }
             if ctx.input(|i| i.key_pressed(egui::Key::Y)) {
                 self.toggle_sym(1);
                 let on = self.sym_mode == 1;
-                self.toast(ctx, if on { "Symmetry Y on (mirror left / right)" } else { "Symmetry Y off" });
+                self.toast(ctx, if on { "Y 对称已开启（左右镜像）" } else { "Y 对称已关闭" });
             }
             if ctx.input(|i| i.key_pressed(egui::Key::T)) {
                 self.ui_hidden = !self.ui_hidden;
                 self.flyout = None;
                 let hidden = self.ui_hidden;
-                self.toast(ctx, if hidden { "UI hidden — press T or Tab to restore" } else { "UI restored" });
+                self.toast(ctx, if hidden { "界面已隐藏 — 按 T 或 Tab 恢复" } else { "界面已恢复" });
             }
             if ctx.input(|i| i.key_pressed(egui::Key::Num9)) {
                 self.rotate_view_left(ctx);
@@ -3728,7 +3815,7 @@ impl SketchApp {
             None => return,
         };
         let Some(mask) = self.selection.as_ref().map(|s| s.mask.clone()) else {
-            self.toast(ctx, "No selection");
+            self.toast(ctx, "没有选区");
             return;
         };
         let color = [self.fg[0], self.fg[1], self.fg[2], 255];
@@ -3744,7 +3831,7 @@ impl SketchApp {
 
     pub fn select_all(&mut self, ctx: &egui::Context) {
         self.selection = Some(tools::Selection::select_all(self.doc.width, self.doc.height));
-        self.toast(ctx, "Selected the whole canvas");
+        self.toast(ctx, "已选择整个画布");
     }
 
     pub fn invert_selection(&mut self, ctx: &egui::Context) {
@@ -3752,7 +3839,7 @@ impl SketchApp {
         let h = self.doc.height;
         if self.selection.is_none() {
             self.selection = Some(tools::Selection::select_all(w, h));
-            self.toast(ctx, "No selection — selected the whole canvas");
+            self.toast(ctx, "没有选区 — 已选择整个画布");
             return;
         }
         let active = if let Some(sel) = &mut self.selection {
@@ -3762,14 +3849,14 @@ impl SketchApp {
             false
         };
         if active {
-            self.toast(ctx, "Selection inverted");
+            self.toast(ctx, "选区已反选");
         } else {
             self.selection = None;
-            self.toast(ctx, "Selection cleared");
+            self.toast(ctx, "已取消选择");
         }
     }
 
-    /// Import a `.skbrushes` pack: every brush is appended to the library in the "Imported" group.
+    /// Import a `.skbrushes` pack: every brush is appended to the library in the "导入" group.
     pub fn import_brushes_path(&mut self, ctx: &egui::Context, path: &std::path::Path) -> bool {
         match crate::skbrushes::import_file(path) {
             Ok(list) => {
@@ -3799,11 +3886,11 @@ impl SketchApp {
                     self.lib_group = gi;
                 }
                 let fname = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                self.toast(ctx, format!("Imported {added} brushes ({stamped} stamped) from {fname}"));
+                self.toast(ctx, format!("已从 {fname} 导入 {added} 支画笔（其中 {stamped} 支带笔尖图案）"));
                 added > 0
             }
             Err(e) => {
-                self.toast(ctx, format!("Brush import failed: {e}"));
+                self.toast(ctx, format!("画笔导入失败：{e}"));
                 false
             }
         }
@@ -3813,7 +3900,7 @@ impl SketchApp {
     pub fn open_recent_path(&mut self, ctx: &egui::Context, path: &std::path::Path) -> bool {
         if !path.exists() {
             self.recent_files = store::load_recent();
-            self.toast(ctx, format!("File no longer exists: {}", path.display()));
+            self.toast(ctx, format!("文件已不存在：{}", path.display()));
             return false;
         }
         let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -3829,7 +3916,7 @@ impl SketchApp {
                 self.resize_buffers();
                 self.view_ready = false;
                 self.recent_files = store::add_recent(path);
-                self.toast(ctx, format!("Imported {}", path.display()));
+                self.toast(ctx, format!("已导入 {}", path.display()));
                 true
             }
             Err(e) => {
@@ -3845,7 +3932,7 @@ impl SketchApp {
             Ok(mut doc) => {
                 doc.file = None;
                 doc.modified = true;
-                doc.name = "Recovered".to_string();
+                doc.name = "已恢复".to_string();
                 self.doc = doc;
                 self.history.clear();
                 self.selection = None;
@@ -3855,12 +3942,12 @@ impl SketchApp {
                 self.view_ready = false;
                 self.recover_prompt = None;
                 self.last_autosave = ctx.input(|i| i.time);
-                self.toast(ctx, "Recovered unsaved work — save it to a project file");
+                self.toast(ctx, "已恢复未保存的作品 — 请将其保存为项目文件");
             }
             Err(e) => {
                 self.recover_prompt = None;
                 store::clear_autosave();
-                self.toast(ctx, format!("Could not recover autosave: {e}"));
+                self.toast(ctx, format!("无法恢复自动保存：{e}"));
             }
         }
     }
@@ -3884,7 +3971,7 @@ impl SketchApp {
             }
             if io::save_project(&self.doc, &path).is_ok() {
                 self.last_autosave = now;
-                self.status = "Autosaved".to_string();
+                self.status = "已自动保存".to_string();
                 self.status_time = now + 1.5;
             }
         }
@@ -3909,7 +3996,7 @@ impl SketchApp {
         if let Some(b) = bbox {
             self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
         }
-        self.toast(ctx, "Text placed");
+        self.toast(ctx, "文字已放置");
     }
 
     // ---------- screenshot ----------

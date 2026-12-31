@@ -6,6 +6,68 @@
 
 use eframe::egui::{Pos2, Vec2};
 
+/// How one raw touch event changed the active contact list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContactUpdate {
+    Started,
+    Updated,
+    Removed,
+    Ignored,
+}
+
+/// Apply one `Event::Touch` packet to the active contact set.
+///
+/// Only `Start` can create a contact. `Move` packets for unknown ids (pen hover, duplicate
+/// packets, a finger that started while another gesture was in progress) must never create a
+/// phantom contact — doing so used to freeze the canvas.
+pub fn apply_contact(
+    contacts: &mut Vec<(u64, Pos2, Option<f32>)>,
+    id: u64,
+    phase: eframe::egui::TouchPhase,
+    pos: Pos2,
+    force: Option<f32>,
+) -> ContactUpdate {
+    match phase {
+        eframe::egui::TouchPhase::Start => {
+            if let Some(t) = contacts.iter_mut().find(|t| t.0 == id) {
+                t.1 = pos;
+                if force.is_some() {
+                    t.2 = force;
+                }
+            } else {
+                contacts.push((id, pos, force));
+            }
+            ContactUpdate::Started
+        }
+        eframe::egui::TouchPhase::Move => {
+            if let Some(t) = contacts.iter_mut().find(|t| t.0 == id) {
+                t.1 = pos;
+                if force.is_some() {
+                    t.2 = force;
+                }
+                ContactUpdate::Updated
+            } else {
+                ContactUpdate::Ignored
+            }
+        }
+        eframe::egui::TouchPhase::End | eframe::egui::TouchPhase::Cancel => {
+            let before = contacts.len();
+            contacts.retain(|t| t.0 != id);
+            if contacts.len() != before {
+                ContactUpdate::Removed
+            } else {
+                ContactUpdate::Ignored
+            }
+        }
+    }
+}
+
+/// Contacts whose `End` was lost must not freeze the canvas: treat them as stale when the
+/// synthetic pointer is up and nothing has been reported for `timeout` seconds.
+pub fn contacts_stale(contact_count: usize, pointer_down: bool, now: f64, last_event: f64, timeout: f64) -> bool {
+    contact_count > 0 && !pointer_down && now - last_event > timeout
+}
+
 /// Normalise an angle to `(-PI, PI]`.
 pub fn normalize_angle(a: f32) -> f32 {
     let t = std::f32::consts::TAU;

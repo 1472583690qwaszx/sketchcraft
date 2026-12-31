@@ -220,55 +220,55 @@ pub fn default_presets() -> Vec<BrushPreset> {
     let d = BrushParams::default;
     vec![
         // Pencils
-        p("Pencil", "Pencils", BrushParams { size: 4.0, flow: 0.22, hardness: 0.3, grain: 0.55, spacing: 0.12, ..d() }),
-        p("2B Pencil", "Pencils", BrushParams { size: 7.0, flow: 0.3, hardness: 0.25, grain: 0.6, spacing: 0.12, ..d() }),
-        p("6B Pencil", "Pencils", BrushParams { size: 12.0, flow: 0.38, hardness: 0.22, grain: 0.7, spacing: 0.14, ..d() }),
-        p("Mechanical Pencil", "Pencils", BrushParams { size: 2.4, flow: 0.55, hardness: 0.78, grain: 0.22, spacing: 0.1, ..d() }),
-        p("Colored Pencil", "Pencils", BrushParams { size: 6.0, flow: 0.4, hardness: 0.45, grain: 0.8, spacing: 0.12, ..d() }),
+        p("铅笔", "铅笔", BrushParams { size: 4.0, flow: 0.22, hardness: 0.3, grain: 0.55, spacing: 0.12, ..d() }),
+        p("2B 铅笔", "铅笔", BrushParams { size: 7.0, flow: 0.3, hardness: 0.25, grain: 0.6, spacing: 0.12, ..d() }),
+        p("6B 铅笔", "铅笔", BrushParams { size: 12.0, flow: 0.38, hardness: 0.22, grain: 0.7, spacing: 0.14, ..d() }),
+        p("自动铅笔", "铅笔", BrushParams { size: 2.4, flow: 0.55, hardness: 0.78, grain: 0.22, spacing: 0.1, ..d() }),
+        p("彩色铅笔", "铅笔", BrushParams { size: 6.0, flow: 0.4, hardness: 0.45, grain: 0.8, spacing: 0.12, ..d() }),
         // Markers
-        p("Marker", "Markers", BrushParams { size: 18.0, flow: 0.65, hardness: 0.92, roundness: 0.35, angle: 45.0, spacing: 0.1, ..d() }),
-        p("Copic Broad", "Markers", BrushParams { size: 24.0, flow: 0.55, hardness: 0.95, roundness: 0.28, angle: 40.0, spacing: 0.08, ..d() }),
-        p("Copic Fine", "Markers", BrushParams { size: 5.0, flow: 0.8, hardness: 0.92, spacing: 0.12, ..d() }),
-        p("Highlighter", "Markers", BrushParams { size: 26.0, flow: 0.32, hardness: 0.85, roundness: 0.3, angle: 45.0, spacing: 0.1, ..d() }),
-        p("Chisel Tip", "Markers", BrushParams { size: 30.0, flow: 0.72, hardness: 0.9, roundness: 0.22, angle: 55.0, spacing: 0.08, ..d() }),
+        p("马克笔", "马克笔", BrushParams { size: 18.0, flow: 0.65, hardness: 0.92, roundness: 0.35, angle: 45.0, spacing: 0.1, ..d() }),
+        p("Copic 宽头", "马克笔", BrushParams { size: 24.0, flow: 0.55, hardness: 0.95, roundness: 0.28, angle: 40.0, spacing: 0.08, ..d() }),
+        p("Copic 细头", "马克笔", BrushParams { size: 5.0, flow: 0.8, hardness: 0.92, spacing: 0.12, ..d() }),
+        p("荧光笔", "马克笔", BrushParams { size: 26.0, flow: 0.32, hardness: 0.85, roundness: 0.3, angle: 45.0, spacing: 0.1, ..d() }),
+        p("扁头", "马克笔", BrushParams { size: 30.0, flow: 0.72, hardness: 0.9, roundness: 0.22, angle: 55.0, spacing: 0.08, ..d() }),
         // Inks
-        p("Ink Pen", "Inks", BrushParams { size: 3.2, flow: 0.95, hardness: 0.96, spacing: 0.1, ..d() }),
-        p("Fineliner", "Inks", BrushParams { size: 2.0, flow: 1.0, hardness: 0.98, spacing: 0.08, ..d() }),
-        p("Brush Pen", "Inks", BrushParams { size: 14.0, flow: 0.7, hardness: 0.55, roundness: 0.55, spacing: 0.1, ..d() }),
-        p("Calligraphy", "Inks", BrushParams { size: 16.0, flow: 0.85, hardness: 0.9, roundness: 0.18, angle: 35.0, spacing: 0.08, ..d() }),
-        p("Sumi Ink", "Inks", BrushParams { size: 22.0, flow: 0.45, hardness: 0.35, grain: 0.25, spacing: 0.1, ..d() }),
+        p("墨水笔", "墨水", BrushParams { size: 3.2, flow: 0.95, hardness: 0.96, spacing: 0.1, ..d() }),
+        p("针管笔", "墨水", BrushParams { size: 2.0, flow: 1.0, hardness: 0.98, spacing: 0.08, ..d() }),
+        p("毛笔", "墨水", BrushParams { size: 14.0, flow: 0.7, hardness: 0.55, roundness: 0.55, spacing: 0.1, ..d() }),
+        p("书法笔", "墨水", BrushParams { size: 16.0, flow: 0.85, hardness: 0.9, roundness: 0.18, angle: 35.0, spacing: 0.08, ..d() }),
+        p("墨汁", "墨水", BrushParams { size: 22.0, flow: 0.45, hardness: 0.35, grain: 0.25, spacing: 0.1, ..d() }),
         // Paint
-        p("Soft Round", "Paint", BrushParams { size: 28.0, flow: 0.55, hardness: 0.15, spacing: 0.12, ..d() }),
-        p("Hard Round", "Paint", BrushParams { size: 14.0, flow: 0.9, hardness: 0.9, spacing: 0.1, ..d() }),
-        p("Airbrush", "Paint", BrushParams { size: 48.0, flow: 0.07, hardness: 0.02, spacing: 0.08, ..d() }),
-        p("Fine Airbrush", "Paint", BrushParams { size: 22.0, flow: 0.12, hardness: 0.05, spacing: 0.08, ..d() }),
-        p("Spray", "Paint", BrushParams { size: 36.0, flow: 0.25, hardness: 0.3, grain: 0.15, scatter: 0.6, spacing: 0.05, ..d() }),
-        p("Paint Brush", "Paint", BrushParams { size: 22.0, flow: 0.7, hardness: 0.5, grain: 0.12, spacing: 0.12, ..d() }),
-        p("Acrylic", "Paint", BrushParams { size: 26.0, flow: 0.8, hardness: 0.7, grain: 0.15, spacing: 0.1, ..d() }),
-        p("Oil Paint", "Paint", BrushParams { size: 32.0, flow: 0.65, hardness: 0.4, grain: 0.2, spacing: 0.14, ..d() }),
-        p("Watercolor", "Paint", BrushParams { size: 56.0, flow: 0.18, hardness: 0.05, grain: 0.3, grain_scale: 3.0, spacing: 0.1, ..d() }),
-        p("Gouache", "Paint", BrushParams { size: 30.0, flow: 0.7, hardness: 0.6, grain: 0.08, spacing: 0.12, ..d() }),
+        p("柔边圆", "颜料", BrushParams { size: 28.0, flow: 0.55, hardness: 0.15, spacing: 0.12, ..d() }),
+        p("硬边圆", "颜料", BrushParams { size: 14.0, flow: 0.9, hardness: 0.9, spacing: 0.1, ..d() }),
+        p("喷枪", "颜料", BrushParams { size: 48.0, flow: 0.07, hardness: 0.02, spacing: 0.08, ..d() }),
+        p("精细喷枪", "颜料", BrushParams { size: 22.0, flow: 0.12, hardness: 0.05, spacing: 0.08, ..d() }),
+        p("喷雾", "颜料", BrushParams { size: 36.0, flow: 0.25, hardness: 0.3, grain: 0.15, scatter: 0.6, spacing: 0.05, ..d() }),
+        p("油画笔", "颜料", BrushParams { size: 22.0, flow: 0.7, hardness: 0.5, grain: 0.12, spacing: 0.12, ..d() }),
+        p("丙烯", "颜料", BrushParams { size: 26.0, flow: 0.8, hardness: 0.7, grain: 0.15, spacing: 0.1, ..d() }),
+        p("油画颜料", "颜料", BrushParams { size: 32.0, flow: 0.65, hardness: 0.4, grain: 0.2, spacing: 0.14, ..d() }),
+        p("水彩", "颜料", BrushParams { size: 56.0, flow: 0.18, hardness: 0.05, grain: 0.3, grain_scale: 3.0, spacing: 0.1, ..d() }),
+        p("水粉", "颜料", BrushParams { size: 30.0, flow: 0.7, hardness: 0.6, grain: 0.08, spacing: 0.12, ..d() }),
         // Dry media
-        p("Charcoal", "Dry", BrushParams { size: 20.0, flow: 0.35, hardness: 0.28, grain: 0.85, grain_scale: 1.2, spacing: 0.14, ..d() }),
-        p("Chalk", "Dry", BrushParams { size: 16.0, flow: 0.55, hardness: 0.5, grain: 0.75, spacing: 0.12, ..d() }),
-        p("Sponge", "Dry", BrushParams { size: 30.0, flow: 0.35, hardness: 0.55, grain: 0.9, grain_scale: 1.8, scatter: 0.4, spacing: 0.1, ..d() }),
-        p("Bristle", "Dry", BrushParams { size: 20.0, flow: 0.5, hardness: 0.45, grain: 0.65, roundness: 0.5, spacing: 0.12, ..d() }),
-        p("Stipple", "Dry", BrushParams { size: 8.0, flow: 0.6, hardness: 0.8, grain: 0.5, scatter: 0.9, spacing: 0.35, ..d() }),
+        p("炭笔", "干媒介", BrushParams { size: 20.0, flow: 0.35, hardness: 0.28, grain: 0.85, grain_scale: 1.2, spacing: 0.14, ..d() }),
+        p("粉笔", "干媒介", BrushParams { size: 16.0, flow: 0.55, hardness: 0.5, grain: 0.75, spacing: 0.12, ..d() }),
+        p("海绵", "干媒介", BrushParams { size: 30.0, flow: 0.35, hardness: 0.55, grain: 0.9, grain_scale: 1.8, scatter: 0.4, spacing: 0.1, ..d() }),
+        p("鬃毛", "干媒介", BrushParams { size: 20.0, flow: 0.5, hardness: 0.45, grain: 0.65, roundness: 0.5, spacing: 0.12, ..d() }),
+        p("点绘", "干媒介", BrushParams { size: 8.0, flow: 0.6, hardness: 0.8, grain: 0.5, scatter: 0.9, spacing: 0.35, ..d() }),
         // Erasers
-        p("Eraser", "Erasers", BrushParams { size: 20.0, flow: 0.9, hardness: 0.8, spacing: 0.12, blend: DabBlend::Erase, ..d() }),
-        p("Soft Eraser", "Erasers", BrushParams { size: 40.0, flow: 0.5, hardness: 0.08, spacing: 0.1, blend: DabBlend::Erase, ..d() }),
-        p("Hard Eraser", "Erasers", BrushParams { size: 8.0, flow: 1.0, hardness: 0.98, spacing: 0.08, blend: DabBlend::Erase, ..d() }),
+        p("橡皮擦", "橡皮擦", BrushParams { size: 20.0, flow: 0.9, hardness: 0.8, spacing: 0.12, blend: DabBlend::Erase, ..d() }),
+        p("软橡皮", "橡皮擦", BrushParams { size: 40.0, flow: 0.5, hardness: 0.08, spacing: 0.1, blend: DabBlend::Erase, ..d() }),
+        p("硬橡皮", "橡皮擦", BrushParams { size: 8.0, flow: 1.0, hardness: 0.98, spacing: 0.08, blend: DabBlend::Erase, ..d() }),
         // Smudge
-        p("Smudge", "Smudge", BrushParams { size: 30.0, flow: 0.65, hardness: 0.35, spacing: 0.06, blend: DabBlend::Smudge, smear: 0.7, ..d() }),
-        p("Blender", "Smudge", BrushParams { size: 40.0, flow: 0.4, hardness: 0.15, spacing: 0.06, blend: DabBlend::Smudge, smear: 0.5, ..d() }),
+        p("涂抹", "涂抹", BrushParams { size: 30.0, flow: 0.65, hardness: 0.35, spacing: 0.06, blend: DabBlend::Smudge, smear: 0.7, ..d() }),
+        p("调和笔", "涂抹", BrushParams { size: 40.0, flow: 0.4, hardness: 0.15, spacing: 0.06, blend: DabBlend::Smudge, smear: 0.5, ..d() }),
     ]
 }
 
 /// Group name used by presets imported from `.skbrushes` packs.
-pub const IMPORTED_GROUP: &str = "Imported";
+pub const IMPORTED_GROUP: &str = "导入";
 
 pub fn preset_groups() -> Vec<&'static str> {
-    vec!["Pencils", "Markers", "Inks", "Paint", "Dry", "Erasers", "Smudge", IMPORTED_GROUP]
+    vec!["铅笔", "马克笔", "墨水", "颜料", "干媒介", "橡皮擦", "涂抹", IMPORTED_GROUP]
 }
 
 /// Tiny deterministic RNG (xorshift64*).

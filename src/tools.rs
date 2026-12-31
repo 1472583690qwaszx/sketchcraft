@@ -43,38 +43,38 @@ impl Tool {
     ];
     pub fn label(self) -> &'static str {
         match self {
-            Tool::Crop => "Crop",
-            Tool::SelectRect => "Rectangular Marquee",
-            Tool::SelectEllipse => "Elliptical Marquee",
-            Tool::Lasso => "Lasso",
-            Tool::MagicWand => "Magic Wand",
-            Tool::Move => "Move Layer",
-            Tool::Text => "Text",
-            Tool::Brush => "Brush",
-            Tool::Eraser => "Eraser",
-            Tool::Smudge => "Smudge",
-            Tool::Bucket => "Flood Fill",
-            Tool::Gradient => "Gradient",
-            Tool::Line => "Line",
-            Tool::Rect => "Rectangle",
-            Tool::Ellipse => "Ellipse",
-            Tool::Pick => "Color Picker",
+            Tool::Crop => "裁剪",
+            Tool::SelectRect => "矩形选框",
+            Tool::SelectEllipse => "椭圆选框",
+            Tool::Lasso => "套索",
+            Tool::MagicWand => "魔棒",
+            Tool::Move => "移动图层",
+            Tool::Text => "文本",
+            Tool::Brush => "画笔",
+            Tool::Eraser => "橡皮擦",
+            Tool::Smudge => "涂抹",
+            Tool::Bucket => "油漆桶",
+            Tool::Gradient => "渐变",
+            Tool::Line => "直线",
+            Tool::Rect => "矩形",
+            Tool::Ellipse => "椭圆",
+            Tool::Pick => "吸管",
         }
     }
     pub fn hint(self) -> &'static str {
         match self {
-            Tool::Crop => "Drag a rectangle, then press Enter or the Crop button to apply; Esc cancels",
-            Tool::SelectRect => "Drag to select; Shift adds, Alt subtracts is not needed — Ctrl+D deselects",
-            Tool::SelectEllipse => "Drag to make an elliptical selection",
-            Tool::Lasso => "Drag a freehand loop to select",
-            Tool::MagicWand => "Click a colour region to select it",
-            Tool::Move => "Drag to move the current layer's pixels",
-            Tool::Text => "Click the canvas to place text",
-            Tool::Brush | Tool::Eraser | Tool::Smudge => "Drag to paint; hold Shift for straight lines, [ ] change size",
-            Tool::Bucket => "Click to flood fill a region (tolerance in Edit > Preferences)",
-            Tool::Gradient => "Drag from start to end; uses foreground → transparent",
-            Tool::Line | Tool::Rect | Tool::Ellipse => "Drag to draw the shape into the active layer",
-            Tool::Pick => "Click to pick a colour from the canvas",
+            Tool::Crop => "拖出一个矩形，然后按 Enter 或点击“裁剪”按钮应用；按 Esc 取消",
+            Tool::SelectRect => "拖动以框选；按住 Shift 加选，按住 Alt 减选；按 Ctrl+D 取消选择",
+            Tool::SelectEllipse => "拖动以创建椭圆选区",
+            Tool::Lasso => "拖动绘制任意形状来选取",
+            Tool::MagicWand => "点击某个颜色区域进行选择",
+            Tool::Move => "拖动以移动当前图层的像素",
+            Tool::Text => "点击画布放置文字",
+            Tool::Brush | Tool::Eraser | Tool::Smudge => "拖动即可绘画；按住 Shift 画直线，[ ] 调整画笔大小",
+            Tool::Bucket => "点击以填充该区域（容差在“编辑 > 首选项”中设置）",
+            Tool::Gradient => "从起点拖到终点；颜色从前景色渐变到透明",
+            Tool::Line | Tool::Rect | Tool::Ellipse => "拖动以在当前图层上绘制形状",
+            Tool::Pick => "点击以拾取画布上的颜色",
         }
     }
     pub fn shortcut(self) -> &'static str {
@@ -206,7 +206,7 @@ impl Selection {
         if mask.len() != w * h {
             return None;
         }
-        let mut sel = Selection { mask, bounds: (0, 0, 0, 0), label: "Selection" };
+        let mut sel = Selection { mask, bounds: (0, 0, 0, 0), label: "选区" };
         sel.recompute_bounds(w, h);
         if sel.is_active() {
             Some(sel)
@@ -216,7 +216,7 @@ impl Selection {
     }
 
     pub fn select_all(w: usize, h: usize) -> Selection {
-        Selection { mask: vec![255; w * h], bounds: (0, 0, w, h), label: "Selection" }
+        Selection { mask: vec![255; w * h], bounds: (0, 0, w, h), label: "选区" }
     }
 
     /// Add another mask to this selection (Shift-drag / "add to selection").
@@ -297,7 +297,7 @@ pub fn rect_selection(w: usize, h: usize, x0: f32, y0: f32, x1: f32, y1: f32) ->
             mask[y * w + x] = 255;
         }
     }
-    Some(Selection { mask, bounds: (ax, ay, bx, by), label: "Rectangular" })
+    Some(Selection { mask, bounds: (ax, ay, bx, by), label: "矩形" })
 }
 
 pub fn ellipse_selection(w: usize, h: usize, x0: f32, y0: f32, x1: f32, y1: f32) -> Option<Selection> {
@@ -322,7 +322,7 @@ pub fn ellipse_selection(w: usize, h: usize, x0: f32, y0: f32, x1: f32, y1: f32)
             }
         }
     }
-    Some(Selection { mask, bounds: (ax, ay, bx, by), label: "Elliptical" })
+    Some(Selection { mask, bounds: (ax, ay, bx, by), label: "椭圆" })
 }
 
 pub fn polygon_selection(w: usize, h: usize, pts: &[(f32, f32)]) -> Option<Selection> {
@@ -370,7 +370,7 @@ pub fn polygon_selection(w: usize, h: usize, pts: &[(f32, f32)]) -> Option<Selec
             k += 2;
         }
     }
-    Some(Selection { mask, bounds: (ax, ay, bx, by), label: "Lasso" })
+    Some(Selection { mask, bounds: (ax, ay, bx, by), label: "套索" })
 }
 
 fn color_diff(a: [u8; 4], b: [u8; 4]) -> u32 {
@@ -438,7 +438,7 @@ pub fn magic_wand_mask(src: &[u8], w: usize, h: usize, x: usize, y: usize, toler
     if maxx < minx {
         return None;
     }
-    Some(Selection { mask, bounds: (minx, miny, maxx + 1, maxy + 1), label: "Magic Wand" })
+    Some(Selection { mask, bounds: (minx, miny, maxx + 1, maxy + 1), label: "魔棒" })
 }
 
 /// Flood fill the active layer at (x, y) with `color`. Returns the changed bounds.

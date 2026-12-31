@@ -1,39 +1,62 @@
-//! Text tool: rasterize a line of text into the active layer with fontdue + an embedded
-//! open-licensed font (DejaVu Sans, Bitstream Vera license).
+//! Text tool: rasterize a line of text into the active layer with fontdue + embedded
+//! open-licensed fonts (DejaVu Sans for Latin, Droid Sans Fallback for CJK).
 
 use crate::doc::Layer;
 use fontdue::{Font, FontSettings};
 
 static REGULAR: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
 static BOLD: &[u8] = include_bytes!("../assets/DejaVuSans-Bold.ttf");
+/// CJK fallback font (Droid Sans Fallback, Apache License 2.0) — also used for the Chinese UI.
+static CJK: &[u8] = include_bytes!("../assets/DroidSansFallbackFull.ttf");
 
-/// Register DejaVu Sans as a UI fallback font so symbol glyphs (▲ ✕ ❐ …) render.
+/// Characters that need the CJK font (Chinese, Japanese, Korean, full-width punctuation).
+fn needs_cjk(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x3000..=0x303F
+    )
+}
+
+/// Register DejaVu Sans + Droid Sans Fallback as UI fonts so symbol glyphs and Chinese render.
 pub fn install_ui_fonts(ctx: &egui::Context) {
     let mut defs = egui::FontDefinitions::default();
     defs.font_data
         .insert("dejavu".to_owned(), std::sync::Arc::new(egui::FontData::from_static(REGULAR)));
     defs.font_data
         .insert("dejavu_bold".to_owned(), std::sync::Arc::new(egui::FontData::from_static(BOLD)));
+    defs.font_data
+        .insert("cjk".to_owned(), std::sync::Arc::new(egui::FontData::from_static(CJK)));
     for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
         let list = defs.families.entry(fam).or_default();
         list.push("dejavu".to_owned());
+        list.push("cjk".to_owned());
     }
     ctx.set_fonts(defs);
 }
 
-fn load(bold: bool) -> Option<Font> {
-    Font::from_bytes(if bold { BOLD } else { REGULAR }, FontSettings::default()).ok()
+fn load(bold: bool) -> Option<(Font, Font)> {
+    let latin = Font::from_bytes(if bold { BOLD } else { REGULAR }, FontSettings::default()).ok()?;
+    let cjk = Font::from_bytes(CJK, FontSettings::default()).ok()?;
+    Some((latin, cjk))
+}
+
+fn pick<'a>(fonts: &'a (Font, Font), ch: char) -> &'a Font {
+    if needs_cjk(ch) {
+        &fonts.1
+    } else {
+        &fonts.0
+    }
 }
 
 /// Measure a single line's width and height in pixels at `px_size`.
 pub fn measure(text: &str, px_size: f32, bold: bool) -> (f32, f32) {
-    let font = match load(bold) {
+    let fonts = match load(bold) {
         Some(f) => f,
         None => return (0.0, px_size),
     };
     let mut width = 0.0f32;
     for ch in text.chars() {
-        let m = font.metrics(ch, px_size);
+        let m = pick(&fonts, ch).metrics(ch, px_size);
         width += m.advance_width;
     }
     (width, px_size * 1.25)
@@ -56,8 +79,9 @@ pub fn rasterize_text(
     if text.is_empty() || px_size < 1.0 {
         return None;
     }
-    let font = load(bold)?;
-    let lm = font
+    let fonts = load(bold)?;
+    let lm = fonts
+        .0
         .horizontal_line_metrics(px_size)
         .unwrap_or(fontdue::LineMetrics { ascent: px_size * 0.8, descent: -px_size * 0.2, line_gap: 0.0, new_line_size: px_size * 1.2 });
     let baseline = y + lm.ascent;
@@ -67,6 +91,7 @@ pub fn rasterize_text(
     let ca = color[3] as f32 / 255.0;
 
     for ch in text.chars() {
+        let font = pick(&fonts, ch);
         let (m, bmp) = font.rasterize(ch, px_size);
         if m.width > 0 && m.height > 0 {
             let gx0 = (pen_x + m.xmin as f32).round() as i32;

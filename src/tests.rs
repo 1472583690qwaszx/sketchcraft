@@ -296,8 +296,8 @@ fn default_presets_cover_all_groups() {
         }
         assert!(ps.iter().any(|p| p.group == *g), "missing group {g}");
     }
-    assert!(ps.iter().any(|p| p.name == "Soft Round"));
-    assert!(ps.iter().any(|p| p.name == "Eraser"));
+    assert!(ps.iter().any(|p| p.name == "柔边圆"));
+    assert!(ps.iter().any(|p| p.name == "橡皮擦"));
     for p in &ps {
         assert!(p.params.size >= 1.0 && p.params.spacing > 0.0);
     }
@@ -525,7 +525,7 @@ fn project_roundtrip_and_png_export() {
     assert_eq!((imported.width, imported.height), (40, 30));
     assert_eq!(imported.layers.len(), 2);
     assert_eq!(imported.active, 1);
-    assert_eq!(imported.layers[1].name, "Imported");
+    assert_eq!(imported.layers[1].name, "导入");
     let q = img.get_pixel(0, 0);
     assert_eq!(&imported.layers[1].px[0..4], &[q[0], q[1], q[2], 255]);
     assert_eq!(&imported.layers[0].px[0..4], &[255, 255, 255, 255]);
@@ -1286,4 +1286,56 @@ fn adjust_pixel_kinds() {
     let desat = tools::adjust_pixel(1, [200, 50, 50, 255], 0.0, -100.0, 0.0);
     assert!(desat[0] == desat[1] && desat[1] == desat[2], "{desat:?}");
     assert!((desat[0] as i32 - 200).abs() <= 1);
+}
+
+#[test]
+fn touch_contacts_ignore_hover_and_stray_moves() {
+    use crate::gesture::{apply_contact, ContactUpdate};
+    use eframe::egui::{pos2, Pos2, TouchPhase};
+    let mut c: Vec<(u64, Pos2, Option<f32>)> = Vec::new();
+    // Pen hovering over the tablet sends Move packets without a Start: must not create a finger.
+    assert_eq!(apply_contact(&mut c, 7, TouchPhase::Move, pos2(100.0, 100.0), Some(0.0)), ContactUpdate::Ignored);
+    assert!(c.is_empty());
+    // Finger down creates a contact, move updates it (and pressure), end removes it.
+    assert_eq!(apply_contact(&mut c, 3, TouchPhase::Start, pos2(10.0, 20.0), None), ContactUpdate::Started);
+    assert_eq!(c.len(), 1);
+    assert_eq!(apply_contact(&mut c, 3, TouchPhase::Move, pos2(12.0, 22.0), Some(0.6)), ContactUpdate::Updated);
+    assert_eq!(c[0].1, pos2(12.0, 22.0));
+    assert_eq!(c[0].2, Some(0.6));
+    // Second finger lands, first is cancelled by the system gesture recogniser.
+    assert_eq!(apply_contact(&mut c, 5, TouchPhase::Start, pos2(50.0, 60.0), None), ContactUpdate::Started);
+    assert_eq!(c.len(), 2);
+    assert_eq!(apply_contact(&mut c, 3, TouchPhase::Cancel, pos2(12.0, 22.0), None), ContactUpdate::Removed);
+    assert_eq!(c.len(), 1);
+    // Stray Move / End for unknown ids never create or resurrect contacts.
+    assert_eq!(apply_contact(&mut c, 9, TouchPhase::End, pos2(0.0, 0.0), None), ContactUpdate::Ignored);
+    assert_eq!(apply_contact(&mut c, 9, TouchPhase::Move, pos2(0.0, 0.0), None), ContactUpdate::Ignored);
+    assert_eq!(c.len(), 1);
+    assert_eq!(apply_contact(&mut c, 5, TouchPhase::End, pos2(50.0, 60.0), None), ContactUpdate::Removed);
+    assert!(c.is_empty());
+}
+
+#[test]
+fn touch_stale_contacts_recover() {
+    use crate::gesture::contacts_stale;
+    // Contacts whose End was lost with the pointer up and no events for > 1 s must be reclaimed.
+    assert!(contacts_stale(1, false, 10.0, 8.5, 1.0));
+    // While the synthetic pointer is down the contact is alive (a finger can rest still).
+    assert!(!contacts_stale(1, true, 10.0, 2.0, 1.0));
+    // Recent events keep the contact alive even after the first finger lifted.
+    assert!(!contacts_stale(2, false, 10.0, 9.7, 1.0));
+    assert!(!contacts_stale(0, false, 10.0, 0.0, 1.0));
+}
+
+#[test]
+fn cjk_text_rasterises() {
+    // The Text tool must render Chinese with the embedded CJK fallback font.
+    let mut layer = Layer::new("t", 96, 40);
+    let (w, _) = crate::fonts::measure("中文", 24.0, false);
+    assert!(w > 20.0, "CJK width {w}");
+    let bbox = crate::fonts::rasterize_text(&mut layer, 96, 40, "中文", 2.0, 2.0, 24.0, [0, 0, 0, 255], false, None);
+    let bb = bbox.expect("CJK text should rasterise");
+    assert!(bb.2 > bb.0 + 8 && bb.3 > bb.1 + 8, "CJK bbox {bb:?}");
+    let painted = layer.px.chunks_exact(4).filter(|p| p[3] > 0).count();
+    assert!(painted > 30, "CJK painted pixels {painted}");
 }

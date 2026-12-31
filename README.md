@@ -9,7 +9,7 @@
 cargo build --release
 ./target/release/sketchcraft                 # 正常启动（默认 1280×860 窗口）
 ./target/release/sketchcraft --screenshot out.png   # 约 120 帧后保存窗口 PNG 并退出，不抢焦点
-cargo test --release                          # 48 项内核测试
+cargo test --release                          # 57 项内核测试
 ```
 
 ## 架构（`src/`）
@@ -125,7 +125,7 @@ cargo test --release                          # 48 项内核测试
 ### 触控手势（对照 Sketchbook Pro 手势文档）
 - `gesture.rs`：`two_finger_delta(prev, cur)` 由两指质心/距离/角度差给出 `{pan, zoom, rot}`（zoom 限 0.5..2.0）；`TapTracker` 分类 2/3 指轻点、双击与三指滑动。
 - 手势 → 动作：**双指拖 = 平移、张开/捏合 = 缩放、扭转 = 旋转视图**；**双指双击 = Fit to View**；**三指单击 = Undo**；**三指双击 = 切换全屏**；**三指左滑 = Undo、右滑 = Redo、上滑 = Color Editor、下滑 = Brush Library**。
-- **单指在画布上可绘制**（带 `Event::Touch.force` 压感）；多指落下时立即取消单指笔触并吞掉后续单指直到全部抬起（`cancel_touch_stroke`）；首选项 `Touch & Gestures` 可关闭触控手势或开启 **Pen Mode**（忽略单指绘制，仅用于手势/平移缩放）。手势期间状态条显示 `缩放% · 角度°`。
+- **单指在画布上可绘制**（带 `Event::Touch.force` 压感）；多指落下时立即取消单指笔触并吞掉后续单指直到全部抬起（`cancel_touch_stroke`）；首选项 `触控与手势` 可关闭触控手势或开启 **笔模式**（忽略单指绘制，仅用于手势/平移缩放）。手势期间状态条显示 `缩放% · 角度°`。（round-9 起单指不再自绘，而是统一交给系统合成指针路径，见下文）
 - 设置持久化：`touch_gestures / pen_mode / brush_outline_mode / brush_crosshair / brush_stamp` 写入 `settings.json`。
 
 ### 快捷键（对齐原版）
@@ -134,3 +134,26 @@ cargo test --release                          # 48 项内核测试
 ### 验证
 - `cargo test --release`：**54 passed**（新增 6 项：`two_finger_delta_pan_zoom_rotate`、`tap_tracker_three_finger_tap_and_swipes`、`symmetry_x_and_radial_mirror_dabs`、`ruler_and_ellipse_guides_constrain`、`ring_and_marking_slot_hit_tests`、`adjust_pixel_kinds`）。
 - Xvfb + xdotool 走查截图见 `checks/round-8/`；Windows 交叉编译在 Wine 下 `--screenshot` 通过。
+
+## round-9：中文界面 · 触控与界面卡死修复
+
+### 界面中文化
+- 整个 UI 改为简体中文：菜单栏（文件/编辑/图像/视图/窗口/帮助，含全部二级子菜单）、工具栏提示、画笔面板、图层面板与右键菜单、笔刷库、颜色编辑器、自定义颜色、首选项（含「触控与手势」「操作说明」）、图像大小/调整/重命名/恢复等对话框、Lagoon 悬停标签、标记菜单/展开环标签、图层与混合模式名称、画笔预设与分组名称、toast 与状态文字。保留的英文仅有产品名 `Sketchcraft`、`HEX`、快捷键写法（`Ctrl+0` 等）与工程魔数 `SKCRAFT1`。
+- **中文字体**：`assets/DroidSansFallbackFull.ttf`（Apache 2.0，4.03 MB）内嵌进二进制，`fonts.rs` 新增 `install_ui_fonts` 把 `cjk` 注册为 egui 回退字体（界面标签/菜单/窗口标题全中文可读），`measure` / `rasterize_text` 按字符在 DejaVu 与 CJK 字体间选择——**文字工具可直接在画布上输入并渲染中文**（如「中文测试」，单测 `cjk_text_rasterises` 覆盖）。
+
+### 触控卡死（根因与修复）
+- 根因 1：旧的 `handle_touch` 对任意未登记触摸 `id` 的 `Move` 也新建「接触」，hover / 杂散触摸事件会留下永不消失的幻影手指，画布从此被吞、双指手势被误判。现改为 `gesture::apply_contact`：只有 `Start` 才创建接触，`Move` 仅更新已存在的 `id`（未知 `id` 返回 `Ignored`），`End|Cancel` 移除；另加 `contacts_stale(count, pointer_down, now, last_event, 1.0s)` 时钟兜底，系统丢失 End 事件时自动清空。
+- 根因 2：单指自绘与 egui 控件争抢事件（圆盘/菜单/关闭按钮在触摸下失灵）。现单指不再自行绘制，`handle_touch` 在单指时返回 `false`，把接触交回 egui-winit 合成的指针路径，画布/圆盘/展开环/标记菜单/所有控件统一按指针处理；仅 `pen_mode` 且无压感时吞掉单指。双指及以上：先 `cancel_touch_stroke` 回滚已起的笔画，置 `suppress`，按质心/距离/角度驱动 pan/zoom/rotate 并持续重绘；任一手指全部抬起前不再响应单指。
+- 根因 3：窗口失焦或文本框持有键盘焦点时 `space_down`/拖动/长按等瞬态状态残留。现 `reset_transient_input` 只在**失焦边沿**触发一次（原来每帧复位，导致部分窗口管理器/Xvfb 下长按菜单永远打不开），并清空触摸、导航 Puck、拖动、长按、标记菜单等；`Space` / `Esc` 在任何焦点下都先同步/处理；Esc 会关闭全部面板与对话框并取消进行中的笔画；新增 `modal_open()` 让对话框/文字草稿打开时画布不再响应。
+
+### 界面卡死（根因与修复）
+- `press_hold` 分支每帧 `request_repaint_after(30ms)`：鼠标按住不动时计时器也会触发，长按 0.35 s 的 Lagoon 标记菜单/展开环/图层行菜单可靠弹出。
+- 展开环改为 **点任意处必关**（含点空白与右键），不再滞留卡住输入；长按 Lagoon 图标打开的环与标记菜单、右键 Puck 打开的环，中心一律用 `clamp_ring_center` / `clamp_mark_center` 夹进画布范围，靠画布边缘（Lagoon 四角、图层面板行）也能完整显示 8 个槽位与标签。
+- 标记菜单的小标签改放在按钮外侧并夹在画布内，悬停标签缩短，不再与中心 hub 或 Layer Editor 标题栏文字互相压叠。
+- 首选项「测试压力」未启用时显示「关闭」而非 `off`。
+
+### 验证
+- `cargo test --release`：**57 passed / 0 failed**（round-8 的 54 项 + 新增 `touch_contacts_ignore_hover_and_stray_moves`、`touch_stale_contacts_recover`、`cjk_text_rasterises`）。
+- `cargo build --release`：Linux 15.17 MB（含内嵌 CJK 字体）、Windows 交叉编译 17.99 MB 均通过。
+- `--screenshot` 契约：Linux 退出码 0 / 1280×860 / 2973 色（`checks/round-9/contract-linux.png`）；Wine 下 Windows exe 退出码 0 / 1280×860（`checks/round-9/windows-wine.png`），两端菜单栏中文正常无缺字。
+- Xvfb + xdotool 走查：中文绘制与文字工具「中文测试」、文件/编辑/图像/视图/窗口/帮助菜单、首选项（滚动至底部）、画笔库、颜色编辑器、图像大小对话框、Lagoon 长按展开环、Lagoon 画笔图标长按 8 支笔刷标记菜单、图层行标记菜单、Esc/点击关闭面板——截图见 `checks/round-9/`。

@@ -75,7 +75,7 @@ pub fn icon_button_enabled(
     if enabled {
         resp.on_hover_text(tooltip)
     } else {
-        resp.on_hover_text(format!("{} (unavailable)", tooltip))
+        resp.on_hover_text(format!("{}（不可用）", tooltip))
     }
 }
 
@@ -347,38 +347,38 @@ impl SketchApp {
     pub fn ui_menubar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         egui::MenuBar::new().ui(ui, |ui| {
             // ================= File =================
-            ui.menu_button("File", |ui| {
-                ui.menu_button("New ▸", |ui| {
-                    if ui.button("New Empty Flipbook…").clicked() {
+            ui.menu_button("文件", |ui| {
+                ui.menu_button("新建 ▸", |ui| {
+                    if ui.button("新建空白翻页本…").clicked() {
                         self.new_document(1280, 800);
                         ui.close();
                     }
-                    if ui.button("New Flipbook from Image Sequence…").clicked() {
+                    if ui.button("从图像序列新建翻页本…").clicked() {
                         self.dialog = Some(self.make_dialog_now(DialogKind::OpenImage));
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("New Canvas 1280 × 800").clicked() {
+                    if ui.button("新建画布 1280 × 800").clicked() {
                         self.new_document(1280, 800);
                         ui.close();
                     }
-                    if ui.button("New Canvas 1600 × 1000").clicked() {
+                    if ui.button("新建画布 1600 × 1000").clicked() {
                         self.new_document(1600, 1000);
                         ui.close();
                     }
-                    if ui.button("New Canvas 800 × 800").clicked() {
+                    if ui.button("新建画布 800 × 800").clicked() {
                         self.new_document(800, 800);
                         ui.close();
                     }
                 });
-                if ui.button("Open…            Ctrl+O").clicked() {
+                if ui.button("打开…            Ctrl+O").clicked() {
                     self.dialog = Some(self.make_dialog_now(DialogKind::OpenProject));
                     ui.close();
                 }
                 let recent = self.recent_files.clone();
-                ui.menu_button("Open Recent ▸", |ui| {
+                ui.menu_button("最近打开 ▸", |ui| {
                     if recent.is_empty() {
-                        ui.label(egui::RichText::new("No recent files").size(11.0).color(MUTED));
+                        ui.label(egui::RichText::new("没有最近打开的文件").size(11.0).color(MUTED));
                     } else {
                         let mut picked: Option<std::path::PathBuf> = None;
                         for p in &recent {
@@ -395,7 +395,7 @@ impl SketchApp {
                     }
                 });
                 ui.separator();
-                if ui.button("Save             Ctrl+S").clicked() {
+                if ui.button("保存             Ctrl+S").clicked() {
                     if let Some(p) = self.doc.file.clone() {
                         self.save_project_path(ctx, &p);
                     } else {
@@ -403,142 +403,142 @@ impl SketchApp {
                     }
                     ui.close();
                 }
-                if ui.button("Save As…         Ctrl+Shift+S").clicked() {
+                if ui.button("另存为…         Ctrl+Shift+S").clicked() {
                     self.dialog = Some(self.make_dialog_now(DialogKind::SaveProject));
                     ui.close();
                 }
-                if ui.button("Send a Copy As…").clicked() {
-                    self.toast(ctx, "Send a Copy: choose a folder and name in the Save dialog, then share the file");
+                if ui.button("发送副本另存为…").clicked() {
+                    self.toast(ctx, "发送副本：在保存对话框中选择文件夹和文件名，然后分享该文件");
                     self.dialog = Some(self.make_dialog_now(DialogKind::SaveProject));
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Add Image…").clicked() {
+                if ui.button("添加图像…").clicked() {
                     self.dialog = Some(self.make_dialog_now(DialogKind::OpenImage));
                     ui.close();
                 }
-                if ui.button("Add Images as Frames").clicked() {
+                if ui.button("添加图像作为帧").clicked() {
                     self.dialog = Some(self.make_dialog_now(DialogKind::OpenImage));
                     ui.close();
                 }
-                if ui.button("Import Brush Pack (.skbrushes)…").clicked() {
+                if ui.button("导入画笔包 (.skbrushes)…").clicked() {
                     self.dialog = Some(self.make_dialog_now(DialogKind::OpenBrushes));
                     ui.close();
                 }
                 ui.separator();
-                ui.menu_button("Export ▸", |ui| {
-                    if ui.button("PNG Image…").clicked() {
+                ui.menu_button("导出 ▸", |ui| {
+                    if ui.button("PNG 图像…").clicked() {
                         self.dialog = Some(self.make_dialog_now(DialogKind::ExportPng));
                         ui.close();
                     }
-                    if ui.button("TIFF Image…").clicked() {
+                    if ui.button("TIFF 图像…").clicked() {
                         self.dialog = Some(self.make_dialog_now(DialogKind::ExportTiff));
                         ui.close();
                     }
                 });
                 ui.separator();
-                if ui.button("Page Setup…      Ctrl+Shift+P").clicked() {
-                    self.toast(ctx, format!("Page setup: canvas {} × {} px is used as the page size", self.doc.width, self.doc.height));
+                if ui.button("页面设置…      Ctrl+Shift+P").clicked() {
+                    self.toast(ctx, format!("页面设置：画布 {} × {} 像素作为页面尺寸", self.doc.width, self.doc.height));
                     ui.close();
                 }
-                if ui.button("Print…           Ctrl+P").clicked() {
-                    self.toast(ctx, "Printing is not built in — export PNG/TIFF and print from your image viewer");
+                if ui.button("打印…           Ctrl+P").clicked() {
+                    self.toast(ctx, "未内置打印功能 — 请导出 PNG/TIFF 后使用图像查看器打印");
                     ui.close();
                 }
-                if ui.button("Send Mail…").clicked() {
-                    self.toast(ctx, "Mail export is not built in — use Export ▸ PNG Image… instead");
+                if ui.button("发送邮件…").clicked() {
+                    self.toast(ctx, "未内置邮件发送功能 — 请改用“导出 ▸ PNG 图像…”");
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Exit             Ctrl+Q").clicked() {
+                if ui.button("退出             Ctrl+Q").clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
 
             // ================= Edit =================
-            ui.menu_button("Edit", |ui| {
+            ui.menu_button("编辑", |ui| {
                 let can_undo = self.history.can_undo();
                 let can_redo = self.history.can_redo();
-                if ui.add_enabled(can_undo, egui::Button::new("Undo             Ctrl+Z")).clicked() {
+                if ui.add_enabled(can_undo, egui::Button::new("撤销             Ctrl+Z")).clicked() {
                     self.undo();
                     ui.close();
                 }
-                if ui.add_enabled(can_redo, egui::Button::new("Redo             Ctrl+Y")).clicked() {
+                if ui.add_enabled(can_redo, egui::Button::new("重做             Ctrl+Y")).clicked() {
                     self.redo();
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Cut              Ctrl+X").clicked() {
+                if ui.button("剪切              Ctrl+X").clicked() {
                     self.cut_selection(ctx);
                     ui.close();
                 }
-                if ui.button("Copy             Ctrl+C").clicked() {
+                if ui.button("复制             Ctrl+C").clicked() {
                     self.copy_selection(ctx);
                     ui.close();
                 }
-                if ui.button("Copy Merged      Ctrl+Shift+C").clicked() {
+                if ui.button("复制合并      Ctrl+Shift+C").clicked() {
                     self.copy_merged(ctx);
                     ui.close();
                 }
-                if ui.add_enabled(self.clipboard.is_some(), egui::Button::new("Paste            Ctrl+V")).clicked() {
+                if ui.add_enabled(self.clipboard.is_some(), egui::Button::new("粘贴            Ctrl+V")).clicked() {
                     self.paste_clipboard(ctx);
                     ui.close();
                 }
-                if ui.button("Clear            Del").clicked() {
+                if ui.button("清除            Del").clicked() {
                     self.delete_selection(ctx);
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Select All       Ctrl+A").clicked() {
+                if ui.button("全选       Ctrl+A").clicked() {
                     self.select_all(ctx);
                     ui.close();
                 }
-                if ui.add_enabled(self.selection.is_some(), egui::Button::new("Deselect         Ctrl+D")).clicked() {
+                if ui.add_enabled(self.selection.is_some(), egui::Button::new("取消选择         Ctrl+D")).clicked() {
                     self.selection = None;
                     ui.close();
                 }
-                if ui.add_enabled(self.selection.is_some(), egui::Button::new("Invert Selection Ctrl+Shift+I")).clicked() {
+                if ui.add_enabled(self.selection.is_some(), egui::Button::new("反选选区 Ctrl+Shift+I")).clicked() {
                     self.invert_selection(ctx);
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Fill Selection with Foreground").clicked() {
+                if ui.button("用前景色填充选区").clicked() {
                     self.fill_selection_with_fg(ctx);
                     ui.close();
                 }
-                ui.menu_button("Transform Selection ▸", |ui| {
-                    if ui.button("Flip Horizontal").clicked() {
+                ui.menu_button("选区变换 ▸", |ui| {
+                    if ui.button("水平翻转").clicked() {
                         self.transform_selection(ctx, crate::app::TransformKind::FlipH);
                         ui.close();
                     }
-                    if ui.button("Flip Vertical").clicked() {
+                    if ui.button("垂直翻转").clicked() {
                         self.transform_selection(ctx, crate::app::TransformKind::FlipV);
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Rotate 90° Clockwise").clicked() {
+                    if ui.button("顺时针旋转 90°").clicked() {
                         self.transform_selection(ctx, crate::app::TransformKind::Rotate90Cw);
                         ui.close();
                     }
-                    if ui.button("Rotate 90° Counter-clockwise").clicked() {
+                    if ui.button("逆时针旋转 90°").clicked() {
                         self.transform_selection(ctx, crate::app::TransformKind::Rotate90Ccw);
                         ui.close();
                     }
                 });
                 ui.separator();
-                if ui.button("Stylus Responsiveness…").clicked() {
+                if ui.button("压感响应…").clicked() {
                     self.show_stylus = true;
                     ui.close();
                 }
-                if ui.button("Preferences…     Ctrl+,").clicked() {
+                if ui.button("首选项…     Ctrl+,").clicked() {
                     self.show_prefs = true;
                     ui.close();
                 }
             });
 
             // ================= Image =================
-            ui.menu_button("Image", |ui| {
-                if ui.button("Image Size…").clicked() {
+            ui.menu_button("图像", |ui| {
+                if ui.button("图像大小…").clicked() {
                     self.size_dialog = Some(crate::app::SizeDialog {
                         canvas: false,
                         w: self.doc.width.to_string(),
@@ -546,7 +546,7 @@ impl SketchApp {
                     });
                     ui.close();
                 }
-                if ui.button("Canvas Size…").clicked() {
+                if ui.button("画布大小…").clicked() {
                     self.size_dialog = Some(crate::app::SizeDialog {
                         canvas: true,
                         w: self.doc.width.to_string(),
@@ -555,11 +555,11 @@ impl SketchApp {
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Crop             C").clicked() {
+                if ui.button("裁剪             C").clicked() {
                     self.set_tool(Tool::Crop);
                     ui.close();
                 }
-                if ui.add_enabled(self.selection.is_some(), egui::Button::new("Crop to Selection")).clicked() {
+                if ui.add_enabled(self.selection.is_some(), egui::Button::new("裁剪到选区")).clicked() {
                     if let Some(s) = &self.selection {
                         let (x0, y0, x1, y1) = s.bounds;
                         self.crop_rect = Some((x0 as f32, y0 as f32, x1 as f32, y1 as f32));
@@ -567,94 +567,94 @@ impl SketchApp {
                     self.apply_crop(ctx);
                     ui.close();
                 }
-                if ui.add_enabled(self.crop_rect.is_some(), egui::Button::new("Apply Crop       Enter")).clicked() {
+                if ui.add_enabled(self.crop_rect.is_some(), egui::Button::new("应用裁剪       Enter")).clicked() {
                     self.apply_crop(ctx);
                     ui.close();
                 }
                 ui.separator();
-                ui.menu_button("Adjust ▸", |ui| {
-                    if ui.button("Brightness / Contrast…").clicked() {
+                ui.menu_button("调整 ▸", |ui| {
+                    if ui.button("亮度 / 对比度…").clicked() {
                         self.adjust_dialog = Some(crate::app::AdjustDialog { kind: 0, a: 0.0, b: 0.0, c: 0.0 });
                         ui.close();
                     }
-                    if ui.button("Hue / Saturation…").clicked() {
+                    if ui.button("色相 / 饱和度…").clicked() {
                         self.adjust_dialog = Some(crate::app::AdjustDialog { kind: 1, a: 0.0, b: 0.0, c: 0.0 });
                         ui.close();
                     }
-                    if ui.button("Color Balance…").clicked() {
+                    if ui.button("色彩平衡…").clicked() {
                         self.adjust_dialog = Some(crate::app::AdjustDialog { kind: 2, a: 0.0, b: 0.0, c: 0.0 });
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Grayscale").clicked() {
+                    if ui.button("灰度").clicked() {
                         self.apply_adjust(ctx, 3, 0.0, 0.0, 0.0);
                         ui.close();
                     }
-                    if ui.button("Invert").clicked() {
+                    if ui.button("反相").clicked() {
                         self.apply_adjust(ctx, 4, 0.0, 0.0, 0.0);
                         ui.close();
                     }
                 });
                 ui.separator();
-                if ui.button("Rotate Image 90° CCW").clicked() {
+                if ui.button("图像逆时针旋转 90°").clicked() {
                     self.rotate_image(ctx, false);
                     ui.close();
                 }
-                if ui.button("Rotate Image 90° CW").clicked() {
+                if ui.button("图像顺时针旋转 90°").clicked() {
                     self.rotate_image(ctx, true);
                     ui.close();
                 }
-                if ui.button("Mirror Canvas").clicked() {
+                if ui.button("水平镜像画布").clicked() {
                     self.flip_image(ctx, true, true);
                     ui.close();
                 }
-                if ui.button("Flip Canvas Vertically").clicked() {
+                if ui.button("垂直翻转画布").clicked() {
                     self.flip_image(ctx, false, true);
                     ui.close();
                 }
-                if ui.button("Mirror Layer").clicked() {
+                if ui.button("水平镜像图层").clicked() {
                     self.flip_image(ctx, true, false);
                     ui.close();
                 }
-                if ui.button("Flip Layer Vertically").clicked() {
+                if ui.button("垂直翻转图层").clicked() {
                     self.flip_image(ctx, false, false);
                     ui.close();
                 }
                 ui.separator();
-                ui.menu_button("Symmetry ▸", |ui| {
-                    if ui.add(egui::Button::new("Symmetry X (top / bottom)   X").selected(self.sym_mode == 2)).clicked() {
+                ui.menu_button("对称 ▸", |ui| {
+                    if ui.add(egui::Button::new("X 对称（上下）   X").selected(self.sym_mode == 2)).clicked() {
                         self.toggle_sym(2);
                         ui.close();
                     }
-                    if ui.add(egui::Button::new("Symmetry Y (left / right)   Y").selected(self.sym_mode == 1)).clicked() {
+                    if ui.add(egui::Button::new("Y 对称（左右）   Y").selected(self.sym_mode == 1)).clicked() {
                         self.toggle_sym(1);
                         ui.close();
                     }
-                    if ui.add(egui::Button::new("Radial Symmetry (4-way)").selected(self.sym_mode == 3)).clicked() {
+                    if ui.add(egui::Button::new("径向对称（四向）").selected(self.sym_mode == 3)).clicked() {
                         self.toggle_sym(3);
                         ui.close();
                     }
-                    if ui.add(egui::Button::new("Free Symmetry (Ruler / Ellipse guides)").selected(false)).clicked() {
+                    if ui.add(egui::Button::new("自由对称（标尺 / 椭圆参考线）").selected(false)).clicked() {
                         self.toggle_ruler(ctx);
                         ui.close();
                     }
                     ui.separator();
-                    if ui.add(egui::Button::new("Off").selected(self.sym_mode == 0)).clicked() {
+                    if ui.add(egui::Button::new("关闭").selected(self.sym_mode == 0)).clicked() {
                         self.sym_mode = 0;
                         ui.close();
                     }
                 });
                 ui.separator();
-                if ui.button("Flatten Image").clicked() {
+                if ui.button("拼合图像").clicked() {
                     let before = self.doc.clone();
                     self.doc.flatten();
                     self.history.push_snapshot(before);
                     self.selection = None;
                     self.mark_full_dirty();
-                    self.toast(ctx, "Image flattened");
+                    self.toast(ctx, "图像已拼合");
                     ui.close();
                 }
-                if ui.button("Merge Down").clicked() {
+                if ui.button("向下合并").clicked() {
                     let a = self.doc.active;
                     self.apply_layer_action(ctx, a, crate::app::LayerAction::MergeDown);
                     ui.close();
@@ -662,13 +662,13 @@ impl SketchApp {
             });
 
             // ================= View =================
-            ui.menu_button("View", |ui| {
-                if ui.button("Zoom In          Ctrl++").clicked() {
+            ui.menu_button("视图", |ui| {
+                if ui.button("放大          Ctrl++").clicked() {
                     let r = self.last_canvas;
                     self.zoom_at(r, self.view_center_screen(r), 1.25);
                     ui.close();
                 }
-                if ui.button("Zoom Out         Ctrl+-").clicked() {
+                if ui.button("缩小         Ctrl+-").clicked() {
                     let r = self.last_canvas;
                     self.zoom_at(r, self.view_center_screen(r), 0.8);
                     ui.close();
@@ -677,112 +677,112 @@ impl SketchApp {
                     self.actual_size();
                     ui.close();
                 }
-                if ui.button("Fit to View").clicked() {
+                if ui.button("适合窗口").clicked() {
                     let r = self.last_canvas;
                     self.fit_view(r);
                     ui.close();
                 }
-                if ui.button("Actual Size      Ctrl+Alt+0").clicked() {
+                if ui.button("实际大小      Ctrl+Alt+0").clicked() {
                     self.actual_size();
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Rotate Canvas Left   9").clicked() {
+                if ui.button("画布左旋   9").clicked() {
                     self.rotate_view_left(ctx);
                     ui.close();
                 }
-                if ui.button("Rotate Canvas Right  0").clicked() {
+                if ui.button("画布右旋  0").clicked() {
                     self.rotate_view_right(ctx);
                     ui.close();
                 }
-                if ui.button("Reset Rotation").clicked() {
+                if ui.button("重置旋转").clicked() {
                     self.view_rot = 0.0;
                     let r = self.last_canvas;
                     self.fit_view(r);
                     ui.close();
                 }
                 ui.separator();
-                if ui.button(if self.is_fullscreen { "Toggle Fullscreen Ctrl+Alt+J  ✓" } else { "Toggle Fullscreen Ctrl+Alt+J" }).clicked() {
+                if ui.button(if self.is_fullscreen { "切换全屏 Ctrl+Alt+J  ✓" } else { "切换全屏 Ctrl+Alt+J" }).clicked() {
                     self.toggle_fullscreen(ctx);
                     ui.close();
                 }
-                if ui.button("Toggle UI        T").clicked() {
+                if ui.button("显示/隐藏界面        T").clicked() {
                     self.ui_hidden = !self.ui_hidden;
                     self.flyout = None;
                     ui.close();
                 }
                 ui.separator();
-                if ui.checkbox(&mut (self.sym_mode == 1), "Symmetry Y (left / right)").clicked() {
+                if ui.checkbox(&mut (self.sym_mode == 1), "Y 对称（左右）").clicked() {
                     self.toggle_sym(1);
                     ui.close();
                 }
-                if ui.checkbox(&mut (self.sym_mode == 2), "Symmetry X (top / bottom)").clicked() {
+                if ui.checkbox(&mut (self.sym_mode == 2), "X 对称（上下）").clicked() {
                     self.toggle_sym(2);
                     ui.close();
                 }
                 ui.separator();
                 let cross = self.brush_crosshair;
-                if ui.checkbox(&mut self.brush_crosshair, "Brush Crosshair").changed() && cross != self.brush_crosshair {
+                if ui.checkbox(&mut self.brush_crosshair, "画笔十字准星").changed() && cross != self.brush_crosshair {
                     self.mark_settings_dirty();
                 }
                 let stamp = self.brush_stamp;
-                if ui.checkbox(&mut self.brush_stamp, "Brush Stamp").changed() && stamp != self.brush_stamp {
+                if ui.checkbox(&mut self.brush_stamp, "画笔笔尖预览").changed() && stamp != self.brush_stamp {
                     self.mark_settings_dirty();
                 }
-                ui.menu_button("Brush Outline ▸", |ui| {
+                ui.menu_button("画笔轮廓 ▸", |ui| {
                     let cur = self.outline_mode;
-                    if ui.add(egui::Button::new("Auto").selected(cur == 0)).clicked() {
+                    if ui.add(egui::Button::new("自动").selected(cur == 0)).clicked() {
                         self.outline_mode = 0;
                         self.show_brush_cursor = true;
                         self.mark_settings_dirty();
                         ui.close();
                     }
-                    if ui.add(egui::Button::new("Always").selected(cur == 1)).clicked() {
+                    if ui.add(egui::Button::new("始终").selected(cur == 1)).clicked() {
                         self.outline_mode = 1;
                         self.show_brush_cursor = true;
                         self.mark_settings_dirty();
                         ui.close();
                     }
-                    if ui.add(egui::Button::new("Off").selected(cur == 2)).clicked() {
+                    if ui.add(egui::Button::new("关闭").selected(cur == 2)).clicked() {
                         self.outline_mode = 2;
                         self.show_brush_cursor = false;
                         self.mark_settings_dirty();
                         ui.close();
                     }
                 });
-                ui.menu_button("Guides ▸", |ui| {
-                    if ui.add(egui::Button::new("Ruler Guide          R").selected(self.ruler.is_some())).clicked() {
+                ui.menu_button("参考线 ▸", |ui| {
+                    if ui.add(egui::Button::new("标尺参考线          R").selected(self.ruler.is_some())).clicked() {
                         self.toggle_ruler(ctx);
                         ui.close();
                     }
-                    if ui.add(egui::Button::new("Ellipse Guide        E").selected(self.ellipse_guide.is_some())).clicked() {
+                    if ui.add(egui::Button::new("椭圆参考线        E").selected(self.ellipse_guide.is_some())).clicked() {
                         self.toggle_ellipse_guide(ctx);
                         ui.close();
                     }
                     ui.separator();
-                    ui.label(egui::RichText::new("Drag the centre dot to move a guide;\ndrag its end / axis handles to resize and rotate.\nFreehand strokes snap to the guide edge.").size(10.0).color(MUTED));
+                    ui.label(egui::RichText::new("拖动中心圆点移动参考线；\n拖动端点 / 轴手柄可缩放和旋转。\n手绘笔触会吸附到参考线边缘。").size(10.0).color(MUTED));
                 });
             });
 
             // ================= Window =================
-            ui.menu_button("Window", |ui| {
-                ui.checkbox(&mut self.show_toolbar, "Toolbar");
-                ui.checkbox(&mut self.show_lagoon, "Lagoon");
-                ui.checkbox(&mut self.show_color_puck, "Color Puck");
-                ui.checkbox(&mut self.show_brush_puck, "Brush Puck");
+            ui.menu_button("窗口", |ui| {
+                ui.checkbox(&mut self.show_toolbar, "工具栏");
+                ui.checkbox(&mut self.show_lagoon, "Lagoon 环形栏");
+                ui.checkbox(&mut self.show_color_puck, "颜色圆盘");
+                ui.checkbox(&mut self.show_brush_puck, "画笔圆盘");
                 ui.separator();
-                ui.checkbox(&mut self.show_brush_palette, "Brush Palette");
-                ui.checkbox(&mut self.show_brush_library, "Brush Library");
-                ui.checkbox(&mut self.show_layers, "Layer Editor");
-                ui.checkbox(&mut self.show_color_editor, "Color Editor");
-                ui.checkbox(&mut self.show_custom_colors, "Custom Colors");
+                ui.checkbox(&mut self.show_brush_palette, "画笔面板");
+                ui.checkbox(&mut self.show_brush_library, "画笔库");
+                ui.checkbox(&mut self.show_layers, "图层面板");
+                ui.checkbox(&mut self.show_color_editor, "颜色编辑器");
+                ui.checkbox(&mut self.show_custom_colors, "自定义颜色");
                 ui.separator();
-                if ui.button("Collect Windows").clicked() {
+                if ui.button("整理窗口").clicked() {
                     self.reset_layout_positions();
-                    self.toast(ctx, "Windows collected to their default positions");
+                    self.toast(ctx, "窗口已整理到默认位置");
                     ui.close();
                 }
-                if ui.button("Default Layout").clicked() {
+                if ui.button("默认布局").clicked() {
                     self.show_toolbar = true;
                     self.show_lagoon = true;
                     self.show_color_puck = true;
@@ -803,35 +803,35 @@ impl SketchApp {
                     self.reset_layout_positions();
                     let r = self.last_canvas;
                     self.fit_view(r);
-                    self.toast(ctx, "Default layout restored");
+                    self.toast(ctx, "已恢复默认布局");
                     ui.close();
                 }
                 ui.add_space(2.0);
-                ui.label(egui::RichText::new("Drag the ⋮⋮ grips to move the toolbar, palette and pucks;\ndrag the Lagoon hollow to dock it in another corner;\ndrag window title bars to move panels.").size(10.0).color(MUTED));
+                ui.label(egui::RichText::new("拖动 ⋮⋮ 握柄可移动工具栏、画笔面板和圆盘；\n拖动 Lagoon 空心区域可停靠到其他角落；\n拖动窗口标题栏可移动面板。").size(10.0).color(MUTED));
             });
 
             // ================= Help =================
-            ui.menu_button("Help", |ui| {
-                if ui.button("Sketchcraft Help         F1").clicked() {
+            ui.menu_button("帮助", |ui| {
+                if ui.button("Sketchcraft 帮助         F1").clicked() {
                     self.show_guide = true;
                     ui.close();
                 }
-                if ui.button("What's New").clicked() {
+                if ui.button("更新内容").clicked() {
                     self.show_guide = true;
-                    self.toast(ctx, "Round 8: expanded Puck rings, marking menus, touch gestures, guides & new adjustments");
+                    self.toast(ctx, "第 8 轮更新：展开式圆盘环、标记菜单、触控手势、参考线与新的调整功能");
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Sketchbook Blog").clicked() {
+                if ui.button("Sketchbook 博客").clicked() {
                     self.toast(ctx, "https://help.sketchbook.com");
                     ui.close();
                 }
-                if ui.button("Download Free Extras").clicked() {
-                    self.toast(ctx, "Import brush packs with File ▸ Import Brush Pack (.skbrushes)…");
+                if ui.button("下载免费素材").clicked() {
+                    self.toast(ctx, "通过“文件 ▸ 导入画笔包 (.skbrushes)…”导入画笔");
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("About Sketchcraft").clicked() {
+                if ui.button("关于 Sketchcraft").clicked() {
                     self.show_about = true;
                     ui.close();
                 }
@@ -901,7 +901,7 @@ impl SketchApp {
                                     );
                                 }
                             }
-                            let _ = gresp.on_hover_text("Drag to move the toolbar");
+                            let _ = gresp.on_hover_text("拖动以移动工具栏");
                             ui.add_space(1.0);
                             let sep = |ui: &mut Ui| {
                             ui.add_space(2.0);
@@ -916,7 +916,7 @@ impl SketchApp {
                         let mut tool_btn = |ui: &mut Ui, app: &mut SketchApp, t: Tool, fly: Option<crate::app::FlyoutKind>| {
                             let selected = app.tool == t;
                             let tip = match fly {
-                                Some(_) => format!("{} ({}) · hold or right-click for more", t.label(), t.shortcut()),
+                                Some(_) => format!("{}（{}）· 长按或右键查看更多", t.label(), t.shortcut()),
                                 None => format!("{} ({})", t.label(), t.shortcut()),
                             };
                             let resp = icon_button(ui, icon_w, selected, &tip, |p, r, c| {
@@ -968,13 +968,13 @@ impl SketchApp {
                         // --- history, zoom ---
                         let can_undo = self.history.can_undo();
                         let can_redo = self.history.can_redo();
-                        if icon_button_enabled(ui, icon_w, false, can_undo, "Undo (Ctrl+Z)", |p, r, c| draw_history_icon(p, r, false, c)).clicked() {
+                        if icon_button_enabled(ui, icon_w, false, can_undo, "撤销 (Ctrl+Z)", |p, r, c| draw_history_icon(p, r, false, c)).clicked() {
                             self.undo();
                         }
-                        if icon_button_enabled(ui, icon_w, false, can_redo, "Redo (Ctrl+Shift+Z)", |p, r, c| draw_history_icon(p, r, true, c)).clicked() {
+                        if icon_button_enabled(ui, icon_w, false, can_redo, "重做 (Ctrl+Shift+Z)", |p, r, c| draw_history_icon(p, r, true, c)).clicked() {
                             self.redo();
                         }
-                        let zoom_resp = icon_button(ui, icon_w, false, "Fit to Window (Ctrl+0) · hold or right-click for zoom options", |p, r, c| {
+                        let zoom_resp = icon_button(ui, icon_w, false, "适合窗口 (Ctrl+0) · 长按或右键查看更多缩放选项", |p, r, c| {
                             draw_zoom_icon(p, r, c);
                         });
                         {
@@ -1022,9 +1022,9 @@ impl SketchApp {
                         tool_btn(ui, self, Tool::Lasso, None);
                         tool_btn(ui, self, Tool::SelectEllipse, None);
                         let has_sel = self.selection.is_some();
-                        if icon_button_enabled(ui, icon_w, false, has_sel, "Deselect (Ctrl+D)", |p, r, c| draw_deselect_icon(p, r, c)).clicked() {
+                        if icon_button_enabled(ui, icon_w, false, has_sel, "取消选择 (Ctrl+D)", |p, r, c| draw_deselect_icon(p, r, c)).clicked() {
                             self.selection = None;
-                            self.toast(ctx, "Deselected");
+                            self.toast(ctx, "已取消选择");
                         }
                         sep(ui);
                         tool_btn(ui, self, Tool::Crop, None);
@@ -1045,26 +1045,26 @@ impl SketchApp {
                         tool_btn(ui, self, Tool::Ellipse, None);
                         // Symmetry toggle
                         let sym = self.sym_mode == 1;
-                        if icon_button(ui, icon_w, sym, "Vertical Symmetry (Y) · mirrors left / right", |p, r, c| {
+                        if icon_button(ui, icon_w, sym, "垂直对称 (Y) · 左右镜像", |p, r, c| {
                             draw_symmetry_icon(p, r, c);
                         })
                         .clicked()
                         {
                             self.toggle_sym(1);
                             let on = self.sym_mode != 0;
-                            self.toast(ctx, if on { "Symmetry on" } else { "Symmetry off" });
+                            self.toast(ctx, if on { "对称已开启" } else { "对称已关闭" });
                         }
                         sep(ui);
                         // Panels
                         let show_layers = self.show_layers;
-                        if icon_button(ui, icon_w, show_layers, "Layer Editor", |p, r, c| draw_layers_icon(p, r, c)).clicked() {
+                        if icon_button(ui, icon_w, show_layers, "图层面板", |p, r, c| draw_layers_icon(p, r, c)).clicked() {
                             self.show_layers = !show_layers;
                         }
                         let show_ce = self.show_color_editor;
-                        if icon_button(ui, icon_w, show_ce, "Color Editor", |p, r, c| draw_color_wheel_icon(p, r, c)).clicked() {
+                        if icon_button(ui, icon_w, show_ce, "颜色编辑器", |p, r, c| draw_color_wheel_icon(p, r, c)).clicked() {
                             self.show_color_editor = !show_ce;
                         }
-                        if icon_button(ui, icon_w, self.lagoon.is_some(), "Lagoon radial menu (also right-click on the canvas)", |p, r, c| {
+                        if icon_button(ui, icon_w, self.lagoon.is_some(), "Lagoon 环形菜单（也可在画布上点右键打开）", |p, r, c| {
                             draw_lagoon_icon(p, r, c);
                         })
                         .clicked()
@@ -1105,10 +1105,10 @@ impl SketchApp {
                         match fl.kind {
                             crate::app::FlyoutKind::Zoom => {
                                 for (id, label) in [
-                                    (0u8, "Fit to Window        Ctrl+0"),
-                                    (1, "Actual Size             Ctrl+1"),
-                                    (2, "Zoom In"),
-                                    (3, "Zoom Out"),
+                                    (0u8, "适合窗口        Ctrl+0"),
+                                    (1, "实际大小             Ctrl+1"),
+                                    (2, "放大"),
+                                    (3, "缩小"),
                                 ] {
                                     if ui.add(egui::Button::new(label).frame(false)).clicked() {
                                         picked_zoom = Some(id);
@@ -1172,7 +1172,7 @@ impl SketchApp {
                     );
                 }
             }
-            let _ = gresp.on_hover_text("Drag to move the Brush Palette");
+            let _ = gresp.on_hover_text("拖动以移动画笔面板");
         }
         ui.add_space(1.0);
 
@@ -1181,11 +1181,11 @@ impl SketchApp {
             ui.add_space(2.0);
             let tab_props = self.palette_tab == 1;
             let tab_grid = self.palette_tab == 0;
-            if icon_button(ui, 33.0, tab_props, "Brush Properties (sliders)", |p, r, c| draw_sliders_icon(p, r, c)).clicked() {
+            if icon_button(ui, 33.0, tab_props, "画笔属性（滑块）", |p, r, c| draw_sliders_icon(p, r, c)).clicked() {
                 self.palette_tab = 1;
                 self.palette_collapsed = false;
             }
-            if icon_button(ui, 33.0, tab_grid, "Brush Presets", |p, r, c| draw_grid_icon(p, r, c)).clicked() {
+            if icon_button(ui, 33.0, tab_grid, "画笔预设", |p, r, c| draw_grid_icon(p, r, c)).clicked() {
                 self.palette_tab = 0;
                 self.palette_collapsed = false;
             }
@@ -1206,7 +1206,7 @@ impl SketchApp {
                 [70.0, 16.0],
                 egui::Button::new(egui::RichText::new(if self.palette_collapsed { "▾" } else { "—" }).size(12.0).color(MUTED)).frame(false),
             )
-            .on_hover_text(if self.palette_collapsed { "Expand the Brush Palette" } else { "Minimize the Brush Palette" });
+            .on_hover_text(if self.palette_collapsed { "展开画笔面板" } else { "收起画笔面板" });
         if resp.clicked() {
             self.palette_collapsed = !self.palette_collapsed;
         }
@@ -1240,40 +1240,40 @@ impl SketchApp {
                         let img = egui::Image::new((tex.id(), Vec2::new(32.0, 26.0)));
                         img.paint_at(ui, Rect::from_center_size(rect.center(), Vec2::new(32.0, 26.0)));
                     }
-                    let resp = resp.on_hover_text(format!("{}  (click to select · right-click for more)", self.presets[i].name));
+                    let resp = resp.on_hover_text(format!("{}    （点击选择 · 右键查看更多）", self.presets[i].name));
                     if resp.clicked() {
                         action = Some((i, Act::Select));
                     }
                     resp.context_menu(|ui| {
                         ui.label(egui::RichText::new(&self.presets[i].name).size(11.0).strong().color(TEXT));
                         ui.separator();
-                        if ui.button("Select Brush").clicked() {
+                        if ui.button("选择画笔").clicked() {
                             action = Some((i, Act::Select));
                             ui.close();
                         }
-                        if ui.button("Edit Properties (sliders)").clicked() {
+                        if ui.button("编辑属性（滑块）").clicked() {
                             action = Some((i, Act::Properties));
                             ui.close();
                         }
-                        if ui.button("Open in Brush Library").clicked() {
+                        if ui.button("在画笔库中打开").clicked() {
                             action = Some((i, Act::Library));
                             ui.close();
                         }
                         ui.separator();
-                        if ui.button("Duplicate").clicked() {
+                        if ui.button("创建副本").clicked() {
                             action = Some((i, Act::Duplicate));
                             ui.close();
                         }
-                        if ui.button("Rename…").clicked() {
+                        if ui.button("重命名…").clicked() {
                             action = Some((i, Act::Rename));
                             ui.close();
                         }
-                        if ui.add_enabled(self.presets.len() > 1, egui::Button::new("Delete")).clicked() {
+                        if ui.add_enabled(self.presets.len() > 1, egui::Button::new("删除")).clicked() {
                             action = Some((i, Act::Delete));
                             ui.close();
                         }
                         ui.separator();
-                        if ui.add_enabled(self.presets[i].builtin, egui::Button::new("Reset to Default")).clicked() {
+                        if ui.add_enabled(self.presets[i].builtin, egui::Button::new("恢复默认")).clicked() {
                             action = Some((i, Act::Reset));
                             ui.close();
                         }
@@ -1307,7 +1307,7 @@ impl SketchApp {
             }
             2 => {
                 let mut copy = self.presets[i].clone();
-                copy.name = format!("{} copy", copy.name);
+                copy.name = format!("{} 副本", copy.name);
                 copy.builtin = false;
                 self.presets.push(copy);
                 self.ensure_previews(ctx);
@@ -1365,20 +1365,20 @@ impl SketchApp {
                 }
                 ui.add(s).changed()
             };
-            changed |= row(ui, "Size", &mut p.size, 1.0, 400.0, true, 1.0, " px", 0);
-            changed |= row(ui, "Opacity", &mut p.opacity, 0.01, 1.0, false, 100.0, "%", 0);
-            changed |= row(ui, "Flow", &mut p.flow, 0.01, 1.0, false, 100.0, "%", 0);
-            changed |= row(ui, "Hardness", &mut p.hardness, 0.0, 1.0, false, 100.0, "%", 0);
-            changed |= row(ui, "Spacing", &mut p.spacing, 0.02, 1.0, false, 1.0, "×", 2);
-            changed |= row(ui, "Roundness", &mut p.roundness, 0.05, 1.0, false, 100.0, "%", 0);
-            changed |= row(ui, "Angle", &mut p.angle, 0.0, 180.0, false, 1.0, "°", 0);
-            changed |= row(ui, "Smear", &mut p.smear, 0.0, 1.0, false, 100.0, "%", 0);
-            changed |= row(ui, "Size Jitter", &mut p.size_jitter, 0.0, 1.0, false, 100.0, "%", 0);
-            changed |= row(ui, "Flow Jitter", &mut p.flow_jitter, 0.0, 1.0, false, 100.0, "%", 0);
-            changed |= row(ui, "Scatter", &mut p.scatter, 0.0, 1.0, false, 100.0, "%", 0);
-            changed |= row(ui, "Stabilizer", &mut p.stabilizer, 0.0, 1.0, false, 100.0, "%", 0);
+            changed |= row(ui, "大小", &mut p.size, 1.0, 400.0, true, 1.0, " 像素", 0);
+            changed |= row(ui, "不透明度", &mut p.opacity, 0.01, 1.0, false, 100.0, "%", 0);
+            changed |= row(ui, "流量", &mut p.flow, 0.01, 1.0, false, 100.0, "%", 0);
+            changed |= row(ui, "硬度", &mut p.hardness, 0.0, 1.0, false, 100.0, "%", 0);
+            changed |= row(ui, "间距", &mut p.spacing, 0.02, 1.0, false, 1.0, "×", 2);
+            changed |= row(ui, "圆度", &mut p.roundness, 0.05, 1.0, false, 100.0, "%", 0);
+            changed |= row(ui, "角度", &mut p.angle, 0.0, 180.0, false, 1.0, "°", 0);
+            changed |= row(ui, "涂抹强度", &mut p.smear, 0.0, 1.0, false, 100.0, "%", 0);
+            changed |= row(ui, "大小抖动", &mut p.size_jitter, 0.0, 1.0, false, 100.0, "%", 0);
+            changed |= row(ui, "流量抖动", &mut p.flow_jitter, 0.0, 1.0, false, 100.0, "%", 0);
+            changed |= row(ui, "散布", &mut p.scatter, 0.0, 1.0, false, 100.0, "%", 0);
+            changed |= row(ui, "稳定器", &mut p.stabilizer, 0.0, 1.0, false, 100.0, "%", 0);
             ui.add_space(4.0);
-            ui.label(egui::RichText::new(format!("Editing: {}", self.active_brush_name())).size(8.5).color(MUTED));
+            ui.label(egui::RichText::new(format!("正在编辑：{}", self.active_brush_name())).size(8.5).color(MUTED));
         });
         if changed {
             *self.active_params_mut() = p;
@@ -1459,12 +1459,12 @@ impl SketchApp {
         let active = self.doc.active;
         ui.horizontal(|ui| {
             let buttons: [(&str, &str, crate::app::LayerAction); 6] = [
-                ("+", "Add layer", crate::app::LayerAction::Add),
-                ("❐", "Duplicate layer", crate::app::LayerAction::Duplicate),
-                ("▲", "Move layer up", crate::app::LayerAction::MoveUp),
-                ("▼", "Move layer down", crate::app::LayerAction::MoveDown),
-                ("⇩", "Merge down", crate::app::LayerAction::MergeDown),
-                ("✕", "Delete layer", crate::app::LayerAction::Delete),
+                ("+", "添加图层", crate::app::LayerAction::Add),
+                ("❐", "复制图层", crate::app::LayerAction::Duplicate),
+                ("▲", "图层上移", crate::app::LayerAction::MoveUp),
+                ("▼", "图层下移", crate::app::LayerAction::MoveDown),
+                ("⇩", "向下合并", crate::app::LayerAction::MergeDown),
+                ("✕", "删除图层", crate::app::LayerAction::Delete),
             ];
             let mut clicked: Option<crate::app::LayerAction> = None;
             for (label, tip, act) in buttons {
@@ -1549,7 +1549,7 @@ impl SketchApp {
                 p.text(
                     Pos2::new(rect.left() + 74.0, rect.center().y + 9.0),
                     Align2::LEFT_CENTER,
-                    format!("{}% · {}{}", (opacity * 100.0).round() as i32, blend.label(), if builtin_locked { " · locked" } else { "" }),
+                    format!("{}% · {}{}", (opacity * 100.0).round() as i32, blend.label(), if builtin_locked { " · 已锁定" } else { "" }),
                     FontId::proportional(9.5),
                     MUTED,
                 );
@@ -1586,51 +1586,51 @@ impl SketchApp {
                 resp.context_menu(|ui| {
                     ui.label(egui::RichText::new(&name).size(11.0).strong().color(TEXT));
                     ui.separator();
-                    if ui.button("New Layer").clicked() {
+                    if ui.button("新建图层").clicked() {
                         row_action = Some((idx, crate::app::LayerAction::Add));
                         ui.close();
                     }
-                    if ui.button("Duplicate Layer").clicked() {
+                    if ui.button("复制图层").clicked() {
                         row_action = Some((idx, crate::app::LayerAction::Duplicate));
                         ui.close();
                     }
-                    if ui.button("Rename Layer…").clicked() {
+                    if ui.button("重命名图层…").clicked() {
                         row_action = Some((idx, crate::app::LayerAction::Rename));
                         ui.close();
                     }
                     ui.separator();
-                    if ui.add_enabled(idx + 1 < count, egui::Button::new("Move Layer Up")).clicked() {
+                    if ui.add_enabled(idx + 1 < count, egui::Button::new("图层上移")).clicked() {
                         row_action = Some((idx, crate::app::LayerAction::MoveUp));
                         ui.close();
                     }
-                    if ui.add_enabled(idx > 0, egui::Button::new("Move Layer Down")).clicked() {
+                    if ui.add_enabled(idx > 0, egui::Button::new("图层下移")).clicked() {
                         row_action = Some((idx, crate::app::LayerAction::MoveDown));
                         ui.close();
                     }
-                    if ui.add_enabled(idx > 0, egui::Button::new("Merge Down")).clicked() {
+                    if ui.add_enabled(idx > 0, egui::Button::new("向下合并")).clicked() {
                         row_action = Some((idx, crate::app::LayerAction::MergeDown));
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button(if visible { "Hide Layer" } else { "Show Layer" }).clicked() {
+                    if ui.button(if visible { "隐藏图层" } else { "显示图层" }).clicked() {
                         row_action = Some((idx, crate::app::LayerAction::ToggleVisible));
                         ui.close();
                     }
-                    if ui.button(if locked { "Unlock Layer" } else { "Lock Layer" }).clicked() {
+                    if ui.button(if locked { "解锁图层" } else { "锁定图层" }).clicked() {
                         row_action = Some((idx, crate::app::LayerAction::ToggleLock));
                         ui.close();
                     }
-                    if ui.button("Clear Layer").clicked() {
+                    if ui.button("清空图层").clicked() {
                         row_action = Some((idx, crate::app::LayerAction::Clear));
                         ui.close();
                     }
                     ui.separator();
-                    if ui.add_enabled(count > 1, egui::Button::new("Delete Layer")).clicked() {
+                    if ui.add_enabled(count > 1, egui::Button::new("删除图层")).clicked() {
                         row_action = Some((idx, crate::app::LayerAction::Delete));
                         ui.close();
                     }
                     ui.add_space(2.0);
-                    ui.label(egui::RichText::new("Click eye / lock on the row to toggle").size(9.5).color(MUTED));
+                    ui.label(egui::RichText::new("点击行内的眼睛 / 锁图标可切换").size(9.5).color(MUTED));
                 });
                 ui.add_space(3.0);
             }
@@ -1650,7 +1650,7 @@ impl SketchApp {
             let mut name = layer.name.clone();
             let mut opacity_changed = false;
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Blend").size(11.0).color(MUTED));
+                ui.label(egui::RichText::new("混合模式").size(11.0).color(MUTED));
                 egui::ComboBox::from_id_salt("blend_combo")
                     .width(128.0)
                     .selected_text(blend.label())
@@ -1661,12 +1661,12 @@ impl SketchApp {
                     });
             });
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Opacity").size(11.0).color(MUTED));
+                ui.label(egui::RichText::new("不透明度").size(11.0).color(MUTED));
                 let resp = ui.add(egui::Slider::new(&mut opacity, 0.0..=1.0).show_value(true));
                 opacity_changed = resp.changed();
             });
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Name").size(11.0).color(MUTED));
+                ui.label(egui::RichText::new("名称").size(11.0).color(MUTED));
                 ui.add(egui::TextEdit::singleline(&mut name).desired_width(120.0));
             });
             let a = self.doc.active;

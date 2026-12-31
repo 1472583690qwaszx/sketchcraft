@@ -46,7 +46,7 @@ impl SketchApp {
         let Some(path) = self.recover_prompt.clone() else { return };
         let mut restore = false;
         let mut discard = false;
-        egui::Window::new("Recover Unsaved Work")
+        egui::Window::new("恢复未保存的作品")
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .resizable(false)
             .collapsible(false)
@@ -54,10 +54,10 @@ impl SketchApp {
             .show(ctx, |ui| {
                 ui.set_width(380.0);
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new("Unsaved work found").size(16.0).strong().color(TEXT));
+                ui.label(egui::RichText::new("发现未保存的作品").size(16.0).strong().color(TEXT));
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new("Sketchcraft closed or crashed before the last project was saved. Restore the autosaved painting?")
+                    egui::RichText::new("Sketchcraft 上次关闭或崩溃前项目尚未保存。要恢复自动保存的画作吗？")
                         .size(12.0)
                         .color(TEXT),
                 );
@@ -66,12 +66,12 @@ impl SketchApp {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new(egui::RichText::new("Restore").color(Color32::WHITE)).fill(ACCENT))
+                        .add(egui::Button::new(egui::RichText::new("恢复").color(Color32::WHITE)).fill(ACCENT))
                         .clicked()
                     {
                         restore = true;
                     }
-                    if ui.button("Discard").clicked() {
+                    if ui.button("丢弃").clicked() {
                         discard = true;
                     }
                 });
@@ -81,7 +81,7 @@ impl SketchApp {
         } else if discard {
             crate::store::clear_autosave();
             self.recover_prompt = None;
-            self.toast(ctx, "Autosave discarded");
+            self.toast(ctx, "已丢弃自动保存");
         }
     }
 
@@ -146,7 +146,7 @@ impl SketchApp {
             let c = self.last_canvas;
             Pos2::new((c.right() - 252.0).max(c.left() + 8.0), c.top() + 124.0)
         });
-        let mut win = egui::Window::new("Layer Editor").open(&mut open);
+        let mut win = egui::Window::new("图层面板").open(&mut open);
         if self.layer_editor_force_pos {
             win = win.current_pos(default);
             self.layer_editor_force_pos = false;
@@ -181,7 +181,7 @@ impl SketchApp {
             let c = self.last_canvas;
             Pos2::new((c.center().x - 380.0).max(c.left() + 30.0), c.top() + 70.0)
         });
-        let mut win = egui::Window::new("Brush Library").open(&mut open);
+        let mut win = egui::Window::new("画笔库").open(&mut open);
         if self.brush_library_force_pos {
             win = win.current_pos(default);
             self.brush_library_force_pos = false;
@@ -198,7 +198,7 @@ impl SketchApp {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Import .skbrushes…").on_hover_text("Load a brush pack archive").clicked() {
+                        if ui.button("导入 .skbrushes…").on_hover_text("加载画笔包压缩文件").clicked() {
                             self.dialog = Some(self.make_dialog_now(DialogKind::OpenBrushes));
                         }
                     });
@@ -246,29 +246,29 @@ impl SketchApp {
                                 resp.context_menu(|ui| {
                                     ui.label(egui::RichText::new(&self.presets[i].name).size(11.0).strong().color(TEXT));
                                     ui.separator();
-                                    if ui.button("Select Brush").clicked() {
+                                    if ui.button("选择画笔").clicked() {
                                         lib_action = Some((i, 0));
                                         ui.close();
                                     }
-                                    if ui.button("Edit Properties (sliders)").clicked() {
+                                    if ui.button("编辑属性（滑块）").clicked() {
                                         lib_action = Some((i, 1));
                                         ui.close();
                                     }
                                     ui.separator();
-                                    if ui.button("Duplicate").clicked() {
+                                    if ui.button("创建副本").clicked() {
                                         lib_action = Some((i, 2));
                                         ui.close();
                                     }
-                                    if ui.button("Rename…").clicked() {
+                                    if ui.button("重命名…").clicked() {
                                         lib_action = Some((i, 3));
                                         ui.close();
                                     }
-                                    if ui.add_enabled(self.presets.len() > 1, egui::Button::new("Delete")).clicked() {
+                                    if ui.add_enabled(self.presets.len() > 1, egui::Button::new("删除")).clicked() {
                                         lib_action = Some((i, 4));
                                         ui.close();
                                     }
                                     ui.separator();
-                                    if ui.add_enabled(self.presets[i].builtin, egui::Button::new("Reset to Default")).clicked() {
+                                    if ui.add_enabled(self.presets[i].builtin, egui::Button::new("恢复默认")).clicked() {
                                         lib_action = Some((i, 5));
                                         ui.close();
                                     }
@@ -303,98 +303,98 @@ impl SketchApp {
                         egui::ScrollArea::vertical().id_salt("brush_params_scroll").max_height(330.0).show(ui, |ui| {
                             egui::Grid::new("brush_params").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                                 let mut sz = params.size;
-                                ui.label("Size (px)");
+                                ui.label("大小（像素）");
                                 if ui.add(egui::Slider::new(&mut sz, 1.0..=300.0).logarithmic(true)).changed() {
                                     params.size = sz;
                                     changed = true;
                                 }
                                 ui.end_row();
                                 let mut v = params.opacity;
-                                ui.label("Opacity");
+                                ui.label("不透明度");
                                 if ui.add(egui::Slider::new(&mut v, 0.01..=1.0)).changed() {
                                     params.opacity = v;
                                     changed = true;
                                 }
                                 ui.end_row();
                                 let mut v = params.flow;
-                                ui.label("Flow");
+                                ui.label("流量");
                                 if ui.add(egui::Slider::new(&mut v, 0.01..=1.0)).changed() {
                                     params.flow = v;
                                     changed = true;
                                 }
                                 ui.end_row();
                                 let mut v = params.hardness;
-                                ui.label("Hardness");
+                                ui.label("硬度");
                                 if ui.add(egui::Slider::new(&mut v, 0.0..=1.0)).changed() {
                                     params.hardness = v;
                                     changed = true;
                                 }
                                 ui.end_row();
                                 let mut v = params.spacing;
-                                ui.label("Spacing");
+                                ui.label("间距");
                                 if ui.add(egui::Slider::new(&mut v, 0.02..=0.8).logarithmic(true)).changed() {
                                     params.spacing = v;
                                     changed = true;
                                 }
                                 ui.end_row();
                                 let mut v = params.roundness;
-                                ui.label("Roundness");
+                                ui.label("圆度");
                                 if ui.add(egui::Slider::new(&mut v, 0.08..=1.0)).changed() {
                                     params.roundness = v;
                                     changed = true;
                                 }
                                 ui.end_row();
                                 let mut v = params.angle;
-                                ui.label("Angle (°)");
+                                ui.label("角度（°）");
                                 if ui.add(egui::Slider::new(&mut v, -90.0..=90.0)).changed() {
                                     params.angle = v;
                                     changed = true;
                                 }
                                 ui.end_row();
                                 let mut v = params.size_jitter;
-                                ui.label("Size jitter");
+                                ui.label("大小抖动");
                                 if ui.add(egui::Slider::new(&mut v, 0.0..=1.0)).changed() {
                                     params.size_jitter = v;
                                     changed = true;
                                 }
                                 ui.end_row();
                                 let mut v = params.flow_jitter;
-                                ui.label("Flow jitter");
+                                ui.label("流量抖动");
                                 if ui.add(egui::Slider::new(&mut v, 0.0..=1.0)).changed() {
                                     params.flow_jitter = v;
                                     changed = true;
                                 }
                                 ui.end_row();
                                 let mut v = params.angle_jitter;
-                                ui.label("Angle jitter");
+                                ui.label("角度抖动");
                                 if ui.add(egui::Slider::new(&mut v, 0.0..=1.0)).changed() {
                                     params.angle_jitter = v;
                                     changed = true;
                                 }
                                 ui.end_row();
                                 let mut v = params.grain;
-                                ui.label("Grain");
+                                ui.label("颗粒");
                                 if ui.add(egui::Slider::new(&mut v, 0.0..=1.0)).changed() {
                                     params.grain = v;
                                     changed = true;
                                 }
                                 ui.end_row();
                                 let mut v = params.grain_scale;
-                                ui.label("Grain scale");
+                                ui.label("颗粒缩放");
                                 if ui.add(egui::Slider::new(&mut v, 0.4..=8.0)).changed() {
                                     params.grain_scale = v;
                                     changed = true;
                                 }
                                 ui.end_row();
                                 let mut v = params.scatter;
-                                ui.label("Scatter");
+                                ui.label("散布");
                                 if ui.add(egui::Slider::new(&mut v, 0.0..=1.0)).changed() {
                                     params.scatter = v;
                                     changed = true;
                                 }
                                 ui.end_row();
                                 let mut v = params.stabilizer;
-                                ui.label("Stabilizer");
+                                ui.label("稳定器");
                                 if ui.add(egui::Slider::new(&mut v, 0.0..=0.95)).changed() {
                                     params.stabilizer = v;
                                     changed = true;
@@ -402,7 +402,7 @@ impl SketchApp {
                                 ui.end_row();
                                 if params.blend == crate::brush::DabBlend::Smudge {
                                     let mut v = params.smear;
-                                    ui.label("Smudge strength");
+                                    ui.label("涂抹强度");
                                     if ui.add(egui::Slider::new(&mut v, 0.05..=1.0)).changed() {
                                         params.smear = v;
                                         changed = true;
@@ -417,17 +417,17 @@ impl SketchApp {
                         }
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Reset to Defaults").clicked() {
+                            if ui.button("恢复默认").clicked() {
                                 let defaults = crate::brush::default_presets();
                                 if let Some(d) = defaults.into_iter().find(|d| d.name == name) {
                                     self.presets[idx].params = d.params;
                                     self.refresh_preview(ctx, idx);
                                 }
                             }
-                            if ui.button("Use Brush").clicked() {
+                            if ui.button("使用画笔").clicked() {
                                 self.tool = Tool::Brush;
                             }
-                            if ui.button("Close").clicked() {
+                            if ui.button("关闭").clicked() {
                                 self.show_brush_library = false;
                             }
                         });
@@ -457,7 +457,7 @@ impl SketchApp {
             let c = self.last_canvas;
             Pos2::new((c.right() - 316.0).max(c.left() + 8.0), c.top() + 62.0)
         });
-        let mut win = egui::Window::new("Color Editor").open(&mut open);
+        let mut win = egui::Window::new("颜色编辑器").open(&mut open);
         if self.color_editor_force_pos {
             win = win.current_pos(default);
             self.color_editor_force_pos = false;
@@ -574,17 +574,17 @@ impl SketchApp {
 
             // --- harmonies ---
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("Color harmonies").size(11.0).color(MUTED).strong());
+            ui.label(egui::RichText::new("配色方案").size(11.0).color(MUTED).strong());
             let h = self.hue;
             let s = self.sat.max(0.25);
             let v = self.val.max(0.35);
             let row_defs: Vec<(&str, Vec<[u8; 3]>)> = vec![
-                ("Complementary", vec![hsv_to_rgb(h, s, v), hsv_to_rgb(h + 0.5, s, v)]),
-                ("Analogous", vec![hsv_to_rgb(h - 0.083, s, v), hsv_to_rgb(h, s, v), hsv_to_rgb(h + 0.083, s, v)]),
-                ("Triadic", vec![hsv_to_rgb(h, s, v), hsv_to_rgb(h + 1.0 / 3.0, s, v), hsv_to_rgb(h + 2.0 / 3.0, s, v)]),
-                ("Split Comp.", vec![hsv_to_rgb(h, s, v), hsv_to_rgb(h + 0.42, s, v), hsv_to_rgb(h + 0.58, s, v)]),
-                ("Tetradic", vec![hsv_to_rgb(h, s, v), hsv_to_rgb(h + 0.25, s, v), hsv_to_rgb(h + 0.5, s, v), hsv_to_rgb(h + 0.75, s, v)]),
-                ("Grayscale", vec![hsv_to_rgb(h, 0.0, 0.95), hsv_to_rgb(h, 0.0, 0.7), hsv_to_rgb(h, 0.0, 0.45), hsv_to_rgb(h, 0.0, 0.2)]),
+                ("互补色", vec![hsv_to_rgb(h, s, v), hsv_to_rgb(h + 0.5, s, v)]),
+                ("类似色", vec![hsv_to_rgb(h - 0.083, s, v), hsv_to_rgb(h, s, v), hsv_to_rgb(h + 0.083, s, v)]),
+                ("三色组", vec![hsv_to_rgb(h, s, v), hsv_to_rgb(h + 1.0 / 3.0, s, v), hsv_to_rgb(h + 2.0 / 3.0, s, v)]),
+                ("分裂互补", vec![hsv_to_rgb(h, s, v), hsv_to_rgb(h + 0.42, s, v), hsv_to_rgb(h + 0.58, s, v)]),
+                ("四色组", vec![hsv_to_rgb(h, s, v), hsv_to_rgb(h + 0.25, s, v), hsv_to_rgb(h + 0.5, s, v), hsv_to_rgb(h + 0.75, s, v)]),
+                ("灰度", vec![hsv_to_rgb(h, 0.0, 0.95), hsv_to_rgb(h, 0.0, 0.7), hsv_to_rgb(h, 0.0, 0.45), hsv_to_rgb(h, 0.0, 0.2)]),
             ];
             let mut clicked_rgb: Option<[u8; 3]> = None;
             for (label, colors) in &row_defs {
@@ -606,13 +606,13 @@ impl SketchApp {
             // --- palette ---
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Palette").size(11.0).color(MUTED).strong());
-                if ui.small_button("+ Add current").clicked() {
+                ui.label(egui::RichText::new("调色板").size(11.0).color(MUTED).strong());
+                if ui.small_button("+ 添加当前颜色").clicked() {
                     if !self.palette.contains(&self.fg) {
                         self.palette.push(self.fg);
                     }
                 }
-                if ui.small_button("Custom Colors…").clicked() {
+                if ui.small_button("自定义颜色…").clicked() {
                     self.show_custom_colors = true;
                 }
             });
@@ -628,7 +628,7 @@ impl SketchApp {
             // --- history ---
             if !self.color_history.is_empty() {
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new("Recent").size(11.0).color(MUTED).strong());
+                ui.label(egui::RichText::new("最近使用").size(11.0).color(MUTED).strong());
                 ui.horizontal_wrapped(|ui| {
                     for i in 0..self.color_history.len().min(18) {
                         let c = self.color_history[i];
@@ -640,10 +640,10 @@ impl SketchApp {
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui.button("Set Background = Current").clicked() {
+                if ui.button("将背景色设为当前色").clicked() {
                     self.bg = self.fg;
                 }
-                if ui.button("Swap FG / BG").clicked() {
+                if ui.button("交换前景/背景色").clicked() {
                     let f = self.fg;
                     let b = self.bg;
                     self.fg = b;
@@ -677,7 +677,7 @@ impl SketchApp {
             let c = self.last_canvas;
             Pos2::new((c.right() - 292.0).max(c.left() + 8.0), (c.bottom() - 290.0).max(c.top() + 8.0))
         });
-        let mut win = egui::Window::new("Custom Colors").open(&mut open);
+        let mut win = egui::Window::new("自定义颜色").open(&mut open);
         if self.custom_colors_force_pos {
             win = win.current_pos(default);
             self.custom_colors_force_pos = false;
@@ -686,7 +686,7 @@ impl SketchApp {
             .default_size([280.0, 260.0])
             .resizable(false)
             .show(ctx, |ui| {
-            ui.label(egui::RichText::new("Click a swatch to paint with it. Right-click removes it.").size(11.0).color(MUTED));
+            ui.label(egui::RichText::new("点击色块即可使用该颜色，右键可移除。").size(11.0).color(MUTED));
             ui.add_space(4.0);
             let mut remove: Option<usize> = None;
             let mut pick: Option<[u8; 3]> = None;
@@ -713,12 +713,12 @@ impl SketchApp {
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui.button("+ Add Current Colour").clicked() {
+                if ui.button("+ 添加当前颜色").clicked() {
                     if !self.palette.contains(&self.fg) {
                         self.palette.push(self.fg);
                     }
                 }
-                if ui.button("Clear to Defaults").clicked() {
+                if ui.button("恢复默认颜色").clicked() {
                     self.palette = vec![
                         [28, 28, 30], [95, 95, 100], [160, 160, 166], [220, 220, 224], [255, 255, 255], [255, 214, 102],
                         [250, 170, 60], [240, 110, 70], [225, 60, 75], [200, 50, 130], [160, 70, 200], [120, 90, 220],
@@ -744,117 +744,123 @@ impl SketchApp {
 
     fn win_prefs(&mut self, ctx: &egui::Context) {
         let mut open = self.show_prefs;
-        egui::Window::new("Preferences").open(&mut open).default_size([430.0, 620.0]).resizable(false).show(ctx, |ui| {
+        egui::Window::new("首选项").open(&mut open).default_size([430.0, 620.0]).resizable(false).show(ctx, |ui| {
             egui::ScrollArea::vertical().max_height(560.0).auto_shrink([false, false]).show(ui, |ui| {
-            ui.label(egui::RichText::new("Tools").size(12.0).strong().color(TEXT));
+            ui.label(egui::RichText::new("工具").size(12.0).strong().color(TEXT));
             ui.add_space(2.0);
             ui.horizontal(|ui| {
-                ui.label("Flood fill / Magic Wand tolerance");
+                ui.label("油漆桶 / 魔棒容差");
                 ui.add(egui::Slider::new(&mut self.tolerance, 0..=255));
             });
-            ui.checkbox(&mut self.show_brush_cursor, "Show brush outline");
+            ui.checkbox(&mut self.show_brush_cursor, "显示画笔轮廓");
             ui.horizontal(|ui| {
-                ui.label("Brush outline");
+                ui.label("画笔轮廓");
                 let prev = self.outline_mode;
                 egui::ComboBox::from_id_salt("outline_mode")
                     .selected_text(match self.outline_mode {
-                        0 => "Auto (hide while painting)",
-                        1 => "Always",
-                        _ => "Off",
+                        0 => "自动（绘画时隐藏）",
+                        1 => "始终",
+                        _ => "关闭",
                     })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.outline_mode, 0, "Auto (hide while painting)");
-                        ui.selectable_value(&mut self.outline_mode, 1, "Always");
-                        ui.selectable_value(&mut self.outline_mode, 2, "Off");
+                        ui.selectable_value(&mut self.outline_mode, 0, "自动（绘画时隐藏）");
+                        ui.selectable_value(&mut self.outline_mode, 1, "始终");
+                        ui.selectable_value(&mut self.outline_mode, 2, "关闭");
                     });
                 if prev != self.outline_mode {
                     self.show_brush_cursor = self.outline_mode != 2;
                     self.mark_settings_dirty();
                 }
             });
-            if ui.checkbox(&mut self.brush_crosshair, "Brush crosshair").changed() {
+            if ui.checkbox(&mut self.brush_crosshair, "画笔十字准星").changed() {
                 self.mark_settings_dirty();
             }
-            if ui.checkbox(&mut self.brush_stamp, "Brush stamp (show tip preview at cursor)").changed() {
+            if ui.checkbox(&mut self.brush_stamp, "画笔笔尖预览（在光标处显示笔尖）").changed() {
                 self.mark_settings_dirty();
             }
-            ui.checkbox(&mut (self.sym_mode == 1), "Vertical symmetry (Y)");
-            if ui.checkbox(&mut (self.sym_mode == 2), "Horizontal symmetry (X)").clicked() {
+            ui.checkbox(&mut (self.sym_mode == 1), "垂直对称 (Y)");
+            if ui.checkbox(&mut (self.sym_mode == 2), "水平对称 (X)").clicked() {
                 self.toggle_sym(2);
             }
-            ui.checkbox(&mut self.autosave_enabled, "Autosave every 15 s while there are unsaved changes");
+            ui.checkbox(&mut self.autosave_enabled, "有未保存修改时每 15 秒自动保存");
             if let Some(p) = crate::store::autosave_path() {
-                ui.label(egui::RichText::new(format!("Autosave: {}", p.display())).size(10.0).color(MUTED));
+                ui.label(egui::RichText::new(format!("自动保存：{}", p.display())).size(10.0).color(MUTED));
             }
             ui.separator();
-            ui.label(egui::RichText::new("Canvas").size(12.0).strong().color(TEXT));
+            ui.label(egui::RichText::new("画布").size(12.0).strong().color(TEXT));
             ui.add_space(2.0);
             ui.horizontal(|ui| {
-                if ui.button("New 1280 × 800").clicked() {
+                if ui.button("新建 1280 × 800").clicked() {
                     self.new_document(1280, 800);
                 }
-                if ui.button("New 1600 × 1000").clicked() {
+                if ui.button("新建 1600 × 1000").clicked() {
                     self.new_document(1600, 1000);
                 }
-                if ui.button("New 800 × 800").clicked() {
+                if ui.button("新建 800 × 800").clicked() {
                     self.new_document(800, 800);
                 }
             });
             ui.separator();
-            ui.label(egui::RichText::new("Tablet & Pressure").size(12.0).strong().color(TEXT));
+            ui.label(egui::RichText::new("数位板与压感").size(12.0).strong().color(TEXT));
             ui.add_space(2.0);
             let mut pchanged = false;
-            pchanged |= ui.checkbox(&mut self.pressure_enabled, "Enable pen pressure sensitivity").changed();
+            pchanged |= ui.checkbox(&mut self.pressure_enabled, "启用压感").changed();
             ui.add_enabled_ui(self.pressure_enabled, |ui| {
-                pchanged |= ui.checkbox(&mut self.pressure_size, "Pressure controls brush size").changed();
+                pchanged |= ui.checkbox(&mut self.pressure_size, "压感控制画笔大小").changed();
                 ui.horizontal(|ui| {
-                    ui.label("Min size at lightest touch");
+                    ui.label("最轻触时的最小大小");
                     pchanged |= ui.add(egui::Slider::new(&mut self.pressure_min_size, 0.05..=1.0).show_value(false)).changed();
                     ui.label(format!("{:.0}%", self.pressure_min_size * 100.0));
                 });
-                pchanged |= ui.checkbox(&mut self.pressure_opacity, "Pressure controls opacity / flow").changed();
+                pchanged |= ui.checkbox(&mut self.pressure_opacity, "压感控制不透明度 / 流量").changed();
                 ui.horizontal(|ui| {
-                    ui.label("Min opacity at lightest touch");
+                    ui.label("最轻触时的最小不透明度");
                     pchanged |= ui.add(egui::Slider::new(&mut self.pressure_min_opacity, 0.05..=1.0).show_value(false)).changed();
                     ui.label(format!("{:.0}%", self.pressure_min_opacity * 100.0));
                 });
             });
             let status = match self.pen_pressure {
-                Some(p) => format!("Pen pressure: live ({:.0}%)", p * 100.0),
-                None if crate::tablet::device_seen() => "Pen pressure: pen detected (move the pen to update).".to_string(),
-                None => "Pen pressure: no pen input yet (mouse = 100%).".to_string(),
+                Some(p) => format!("笔压：实时（{:.0}%）", p * 100.0),
+                None if crate::tablet::device_seen() => "笔压：已检测到数位笔（移动笔可更新）。".to_string(),
+                None => "笔压：尚未检测到数位笔（鼠标 = 100%）。".to_string(),
             };
             ui.label(egui::RichText::new(status).size(10.5).color(if self.pen_active() { ACCENT } else { MUTED }));
             ui.label(
-                egui::RichText::new("Windows: works with pens that report Windows Ink pressure (most Wacom/Huion/XP-Pen/Surface pens).\nLinux: reads ABS_PRESSURE from the tablet's evdev node automatically.")
+                egui::RichText::new("Windows：支持报告 Windows Ink 压力的数位笔（大多数 Wacom / Huion / XP-Pen / Surface 笔）。\nLinux：自动从数位板的 evdev 设备读取 ABS_PRESSURE。")
                     .size(9.5)
                     .color(MUTED),
             );
             ui.horizontal(|ui| {
-                ui.label("Test pressure (mouse, 0 = off)");
+                ui.label("测试压力（鼠标绘制，0 表示关闭）");
                 pchanged |= ui.add(egui::Slider::new(&mut self.sim_pressure, 0.0..=1.0)).changed();
-                ui.label(if self.sim_pressure > 0.001 { format!("{:.0}%", self.sim_pressure * 100.0) } else { "off".into() });
+                ui.label(if self.sim_pressure > 0.001 { format!("{:.0}%", self.sim_pressure * 100.0) } else { "关闭".into() });
             });
             if pchanged {
                 self.mark_settings_dirty();
             }
             ui.separator();
-            ui.label(egui::RichText::new("Touch & Gestures").size(12.0).strong().color(TEXT));
+            ui.label(egui::RichText::new("触控与手势").size(12.0).strong().color(TEXT));
             ui.add_space(2.0);
             let mut tchanged = false;
-            tchanged |= ui.checkbox(&mut self.touch_gestures, "Enable touch gestures (2-finger pan / pinch / rotate, 3-finger shortcuts)").changed();
-            tchanged |= ui.checkbox(&mut self.pen_mode, "Pen Mode — ignore single-finger drawing (fingers only pan / zoom)").changed();
+            tchanged |= ui.checkbox(&mut self.touch_gestures, "启用触控手势（双指平移 / 缩放 / 旋转，三指快捷操作）").changed();
+            tchanged |= ui.checkbox(&mut self.pen_mode, "笔模式 — 忽略单指绘画（手指只用于平移 / 缩放）").changed();
             if tchanged {
                 self.mark_settings_dirty();
             }
             ui.label(
-                egui::RichText::new("2 fingers: drag = pan · pinch = zoom · twist = rotate · double-tap = Fit to View\n3 fingers: tap = Undo · double-tap = Fullscreen · swipe left/right = Undo/Redo · swipe up = Color Editor · swipe down = Brush Library\n1 finger draws on the canvas unless Pen Mode is on.")
+                egui::RichText::new("双指：拖动 = 平移 · 捏合 = 缩放 · 旋转 = 画布旋转 · 双击 = 适合窗口\n三指：轻点 = 撤销 · 双击 = 全屏 · 左右滑 = 撤销/重做 · 上滑 = 颜色编辑器 · 下滑 = 画笔库\n单指：在画布上绘画（开启“笔模式”后单指不再绘画）")
                     .size(10.0)
                     .color(MUTED),
             );
             ui.separator();
-            ui.label(egui::RichText::new("Controls").size(12.0).strong().color(TEXT));
-            ui.label(egui::RichText::new("Space + drag / middle-drag: pan  ·  Scroll: zoom  ·  [ ]: brush size  ·  Tab: toggle UI  ·  T: toggle panels\nShift + drag: straight line  ·  Right-click canvas: Lagoon menu  ·  Right-click hold a Puck: expanded Puck ring\nTap-hold a Lagoon icon or layer row: marking menu  ·  R: Ruler guide  ·  E: Ellipse guide  ·  X / Y: symmetry\n9 / 0: rotate view left / right  ·  Ctrl+0: Fit to View  ·  Ctrl+Alt+0: Actual Size  ·  Ctrl+Alt+J: Fullscreen\nCtrl+Z / Ctrl+Y: undo / redo  ·  Ctrl+A select all  ·  Ctrl+Shift+I invert  ·  Ctrl+D deselect  ·  C: Crop\nCtrl+S save  ·  Ctrl+Shift+S export PNG  ·  Ctrl+, Preferences  ·  Enter apply crop  ·  Esc cancel\nDrag ⋮⋮ grips / hollow Lagoon to rearrange components  ·  Right-click layers & brushes for menus").size(10.0).color(MUTED));
+            ui.label(egui::RichText::new("操作说明").size(12.0).strong().color(TEXT));
+            ui.label(egui::RichText::new("空格 + 拖动 / 中键拖动：平移  ·  滚轮：缩放  ·  [ ]：画笔大小  ·  Tab：显示/隐藏面板  ·  T：显示/隐藏界面
+Shift + 拖动：画直线  ·  在画布上点右键：Lagoon 环形菜单  ·  右键按住圆盘：展开圆盘环
+长按 Lagoon 图标或图层行：标记菜单  ·  R：标尺参考线  ·  E：椭圆参考线  ·  X / Y：对称
+9 / 0：画布左旋 / 右旋  ·  Ctrl+0：适合窗口  ·  Ctrl+Alt+0：实际大小  ·  Ctrl+Alt+J：全屏
+Ctrl+Z / Ctrl+Y：撤销 / 重做  ·  Ctrl+A 全选  ·  Ctrl+Shift+I 反选  ·  Ctrl+D 取消选择  ·  C：裁剪
+Ctrl+S 保存  ·  Ctrl+Shift+S 导出 PNG  ·  Ctrl+, 首选项  ·  Enter 应用裁剪  ·  Esc 取消
+拖动 ⋮⋮ 握柄 / Lagoon 空心区域可调整组件布局  ·  右键图层和画笔可打开菜单").size(10.0).color(MUTED));
             });
         });
         if !open {
@@ -875,7 +881,7 @@ impl SketchApp {
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
-        let title = if canvas_mode { "Canvas Size" } else { "Image Size" };
+        let title = if canvas_mode { "画布大小" } else { "图像大小" };
         egui::Window::new(title)
             .open(&mut open)
             .collapsible(false)
@@ -885,31 +891,31 @@ impl SketchApp {
                 ui.set_width(290.0);
                 ui.label(
                     egui::RichText::new(if canvas_mode {
-                        "New canvas size in pixels. Artwork stays centred; extra area is transparent."
+                        "输入新的画布尺寸（像素）。作品内容保持居中，新增区域为透明。"
                     } else {
-                        "New image size in pixels. Every layer is resampled."
+                        "输入新的图像尺寸（像素）。所有图层都将重新采样。"
                     })
                     .size(11.0)
                     .color(TEXT),
                 );
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label("Width");
+                    ui.label("宽度");
                     ui.add(egui::TextEdit::singleline(&mut w).desired_width(62.0));
-                    ui.label("Height");
+                    ui.label("高度");
                     ui.add(egui::TextEdit::singleline(&mut h).desired_width(62.0));
-                    ui.label(egui::RichText::new("px").size(10.0).color(MUTED));
+                    ui.label(egui::RichText::new("像素").size(10.0).color(MUTED));
                 });
                 ui.horizontal(|ui| {
-                    if ui.button(format!("Current {} × {}", self.doc.width, self.doc.height)).clicked() {
+                    if ui.button(format!("当前 {} × {}", self.doc.width, self.doc.height)).clicked() {
                         w = self.doc.width.to_string();
                         h = self.doc.height.to_string();
                     }
-                    if ui.button("Half").clicked() {
+                    if ui.button("减半").clicked() {
                         w = (self.doc.width / 2).max(1).to_string();
                         h = (self.doc.height / 2).max(1).to_string();
                     }
-                    if ui.button("Double").clicked() {
+                    if ui.button("加倍").clicked() {
                         w = (self.doc.width * 2).min(8192).to_string();
                         h = (self.doc.height * 2).min(8192).to_string();
                     }
@@ -917,12 +923,12 @@ impl SketchApp {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new(egui::RichText::new("Apply").color(Color32::WHITE)).fill(ACCENT))
+                        .add(egui::Button::new(egui::RichText::new("应用").color(Color32::WHITE)).fill(ACCENT))
                         .clicked()
                     {
                         apply = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button("取消").clicked() {
                         cancel = true;
                     }
                 });
@@ -938,7 +944,7 @@ impl SketchApp {
                 self.size_dialog = None;
                 return;
             }
-            self.toast(ctx, "Width and height must be whole numbers");
+            self.toast(ctx, "宽度和高度必须是整数");
             if let Some(d) = self.size_dialog.as_mut() {
                 d.w = w;
                 d.h = h;
@@ -967,11 +973,11 @@ impl SketchApp {
         let mut apply = false;
         let mut cancel = false;
         let title = match kind {
-            0 => "Brightness / Contrast",
-            1 => "Hue / Saturation",
-            2 => "Color Balance",
-            3 => "Grayscale",
-            _ => "Invert",
+            0 => "亮度 / 对比度",
+            1 => "色相 / 饱和度",
+            2 => "色彩平衡",
+            3 => "灰度",
+            _ => "反相",
         };
         egui::Window::new(title)
             .open(&mut open)
@@ -980,39 +986,39 @@ impl SketchApp {
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.set_width(310.0);
-                let scope = if self.selection.is_some() { "the current selection" } else { "the active layer" };
-                ui.label(egui::RichText::new(format!("Applied to {scope}.")).size(10.5).color(MUTED));
+                let scope = if self.selection.is_some() { "当前选区" } else { "当前图层" };
+                ui.label(egui::RichText::new(format!("已应用于{scope}。")).size(10.5).color(MUTED));
                 ui.add_space(4.0);
                 match kind {
                     0 => {
-                        ui.add(egui::Slider::new(&mut a, -100.0..=100.0).text("Brightness"));
-                        ui.add(egui::Slider::new(&mut b, -100.0..=100.0).text("Contrast"));
+                        ui.add(egui::Slider::new(&mut a, -100.0..=100.0).text("亮度"));
+                        ui.add(egui::Slider::new(&mut b, -100.0..=100.0).text("对比度"));
                     }
                     1 => {
-                        ui.add(egui::Slider::new(&mut a, -180.0..=180.0).text("Hue shift (°)"));
-                        ui.add(egui::Slider::new(&mut b, -100.0..=100.0).text("Saturation"));
+                        ui.add(egui::Slider::new(&mut a, -180.0..=180.0).text("色相偏移（°）"));
+                        ui.add(egui::Slider::new(&mut b, -100.0..=100.0).text("饱和度"));
                     }
                     2 => {
-                        ui.add(egui::Slider::new(&mut a, -100.0..=100.0).text("Cyan ↔ Red"));
-                        ui.add(egui::Slider::new(&mut b, -100.0..=100.0).text("Magenta ↔ Green"));
-                        ui.add(egui::Slider::new(&mut c, -100.0..=100.0).text("Yellow ↔ Blue"));
+                        ui.add(egui::Slider::new(&mut a, -100.0..=100.0).text("青色 ↔ 红色"));
+                        ui.add(egui::Slider::new(&mut b, -100.0..=100.0).text("品红 ↔ 绿色"));
+                        ui.add(egui::Slider::new(&mut c, -100.0..=100.0).text("黄色 ↔ 蓝色"));
                     }
                     3 => {
-                        ui.label(egui::RichText::new("Converts colours to grayscale with perceptual luma weights.").size(11.0).color(TEXT));
+                        ui.label(egui::RichText::new("按感知亮度权重将颜色转换为灰度。").size(11.0).color(TEXT));
                     }
                     _ => {
-                        ui.label(egui::RichText::new("Inverts every colour channel (alpha is preserved).").size(11.0).color(TEXT));
+                        ui.label(egui::RichText::new("反转所有颜色通道（保留透明度）。").size(11.0).color(TEXT));
                     }
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new(egui::RichText::new("Apply").color(Color32::WHITE)).fill(ACCENT))
+                        .add(egui::Button::new(egui::RichText::new("应用").color(Color32::WHITE)).fill(ACCENT))
                         .clicked()
                     {
                         apply = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button("取消").clicked() {
                         cancel = true;
                     }
                 });
@@ -1039,7 +1045,7 @@ impl SketchApp {
             return;
         }
         let mut open = self.show_stylus;
-        egui::Window::new("Stylus Responsiveness")
+        egui::Window::new("压感响应")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -1047,22 +1053,22 @@ impl SketchApp {
             .show(ctx, |ui| {
                 ui.set_width(310.0);
                 let mut changed = false;
-                changed |= ui.checkbox(&mut self.pressure_enabled, "Enable pen pressure").changed();
+                changed |= ui.checkbox(&mut self.pressure_enabled, "启用压感").changed();
                 ui.add_enabled_ui(self.pressure_enabled, |ui| {
-                    changed |= ui.checkbox(&mut self.pressure_size, "Pressure controls size").changed();
+                    changed |= ui.checkbox(&mut self.pressure_size, "压感控制大小").changed();
                     ui.horizontal(|ui| {
-                        ui.label("Min size");
+                        ui.label("最小大小");
                         changed |= ui.add(egui::Slider::new(&mut self.pressure_min_size, 0.05..=1.0)).changed();
                     });
-                    changed |= ui.checkbox(&mut self.pressure_opacity, "Pressure controls opacity").changed();
+                    changed |= ui.checkbox(&mut self.pressure_opacity, "压感控制不透明度").changed();
                     ui.horizontal(|ui| {
-                        ui.label("Min opacity");
+                        ui.label("最小不透明度");
                         changed |= ui.add(egui::Slider::new(&mut self.pressure_min_opacity, 0.05..=1.0)).changed();
                     });
                 });
                 ui.separator();
                 ui.label(
-                    egui::RichText::new("Lower minimums make the pen more responsive to light strokes; raise them for firmer, more consistent lines. Test with the slider in Preferences.")
+                    egui::RichText::new("降低最小值可让数位笔对轻触更敏感；提高则线条更扎实、更稳定。可在首选项中用滑块测试。")
                         .size(10.0)
                         .color(MUTED),
                 );
@@ -1081,15 +1087,15 @@ impl SketchApp {
         let Some(mut dlg) = self.rename_dialog.take() else { return };
         let mut done = false;
         let mut commit = false;
-        egui::Window::new("Rename")
+        egui::Window::new("重命名")
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.set_width(260.0);
                 let what = match dlg.kind {
-                    crate::app::RenameKind::Layer(_) => "Layer name",
-                    crate::app::RenameKind::Brush(_) => "Brush preset name",
+                    crate::app::RenameKind::Layer(_) => "图层名称",
+                    crate::app::RenameKind::Brush(_) => "画笔预设名称",
                 };
                 ui.label(egui::RichText::new(what).size(11.0).color(MUTED));
                 let resp = ui.add(egui::TextEdit::singleline(&mut dlg.text).desired_width(240.0));
@@ -1113,10 +1119,10 @@ impl SketchApp {
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(egui::RichText::new("Rename").color(Color32::WHITE)).fill(ACCENT)).clicked() {
+                    if ui.add(egui::Button::new(egui::RichText::new("重命名").color(Color32::WHITE)).fill(ACCENT)).clicked() {
                         commit = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button("取消").clicked() {
                         done = true;
                     }
                 });
@@ -1132,23 +1138,23 @@ impl SketchApp {
 
     fn win_about(&mut self, ctx: &egui::Context) {
         let mut open = self.show_about;
-        egui::Window::new("About Sketchcraft").open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
+        egui::Window::new("关于 Sketchcraft").open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new("Sketchcraft").size(30.0).strong().color(Color32::from_rgb(0x22, 0x2A, 0x33)));
-                ui.label(egui::RichText::new("Version 0.1.0 · pure Rust + egui").size(12.0).color(MUTED));
+                ui.label(egui::RichText::new("版本 0.1.0 · 纯 Rust + egui").size(12.0).color(MUTED));
                 ui.add_space(8.0);
                 ui.label(
-                    egui::RichText::new("A clean-room desktop painting application: stamp brush engine, layers and blend modes, selections, shapes, gradients, colour tools and the Lagoon radial menu — rebuilt from scratch as an original work.")
+                    egui::RichText::new("一款独立实现的桌面绘画应用：印章式笔刷引擎、图层与混合模式、选区、形状、渐变、色彩工具及 Lagoon 环形菜单 —— 全部从头编写。")
                         .size(12.0)
                         .color(TEXT),
                 );
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new("Not affiliated with, endorsed by or derived from Sketchbook, Inc. or Autodesk. No code, assets, icons or trademarks of the original are used.").size(10.5).color(MUTED));
+                ui.label(egui::RichText::new("与 Sketchbook, Inc. 或 Autodesk 无关联、未获其认可，亦非衍生作品；未使用原软件的任何代码、资源、图标或商标。").size(10.5).color(MUTED));
                 ui.add_space(8.0);
-                ui.label(egui::RichText::new("Built with: eframe/egui · image · fontdue · serde · DejaVu Sans (Bitstream Vera licence)").size(10.5).color(MUTED));
+                ui.label(egui::RichText::new("构建所用技术：eframe/egui · image · fontdue · serde · DejaVu Sans（Bitstream Vera 许可）· Droid Sans Fallback（Apache 2.0 许可）").size(10.5).color(MUTED));
                 ui.add_space(6.0);
-                if ui.button("Close").clicked() {
+                if ui.button("关闭").clicked() {
                     self.show_about = false;
                 }
             });
@@ -1162,21 +1168,21 @@ impl SketchApp {
 
     fn win_guide(&mut self, ctx: &egui::Context) {
         let mut open = self.show_guide;
-        egui::Window::new("Quick Guide").open(&mut open).default_size([420.0, 420.0]).resizable(true).show(ctx, |ui| {
+        egui::Window::new("快速指南").open(&mut open).default_size([420.0, 420.0]).resizable(true).show(ctx, |ui| {
             let text = [
-                ("Painting", "Choose a brush from the left palette or the Brush Library. Drag on the canvas to paint. Hold Shift while dragging for a straight line. [ and ] change the brush size."),
-                ("Layers", "The right panel lists layers (top first). Add, duplicate, reorder, merge down or delete; set blend mode and opacity per layer, toggle visibility and lock."),
-                ("Selections", "Marquee, Ellipse, Lasso or Magic Wand make a selection. Hold Shift while dragging (or clicking with the wand) to add to the selection, Alt to subtract. Painting and fills are limited to it. Ctrl+A selects everything, Ctrl+Shift+I inverts, Del clears the selection's pixels, Edit > Fill Selection fills with the foreground colour and Ctrl+D deselects."),
-                ("Shapes & Gradient", "Line, Rectangle and Ellipse drag out outlines in the foreground colour; Gradient drags foreground to transparent (hold Alt for foreground to background)."),
-                ("Colours", "Click the round colour puck (top right) or the swatches in the toolbar to open the Color Editor: HSV square, hue bar, RGB/HEX, harmonies, palette and recent colours."),
-                ("Lagoon menu", "Click the dark puck at the bottom-left or right-click the canvas to open the radial Lagoon menu: Undo, Redo, Brushes, Colors, Layers, Fit, Save PNG and Preferences."),
-                ("Files", "File > Save Project writes a .skcraft file with all layers; Export PNG flattens to an image. Import Image opens a picture as a new document."),
-                ("View", "Scroll to zoom around the cursor; Space+drag or middle-drag to pan. Ctrl+0 fits the canvas, Ctrl+Alt+0 is Actual Size (100%), 9 / 0 rotate the view left / right."),
-                ("Expanded Puck ring", "Right-click and hold a Puck (or tap-hold the Lagoon Menu icon) to open its 8-slot ring: Ruler, Ellipse, Layers, Symmetry X / Y, Actual Size, Zoom/Rotate/Move Canvas and Fit to View. Drag to a slot and release to run it."),
-                ("Marking menus", "Tap-hold any Lagoon icon to open its radial marking menu (Fit / Rotate / Fullscreen, brushes, colours, tools, layers). Tap-hold a layer row in the Layer Editor for the layer menu."),
-                ("Navigation puck", "Hold Space (or pick Zoom / Rotate / Move Canvas from the ring) to show the navigation puck: drag the blue centre to zoom, the ring to pan, the bottom knob to rotate, and click × to dismiss a pinned puck."),
-                ("Guides & symmetry", "R toggles the straight-edge Ruler guide, E the Ellipse guide — drag the handles to position them and freehand strokes snap to the guide outline. X mirrors top / bottom, Y mirrors left / right; Image > Symmetry also offers Radial (4-way)."),
-                ("Touch gestures", "Two fingers: drag = pan, pinch = zoom, twist = rotate, double-tap = Fit to View. Three fingers: tap = Undo, double-tap = Fullscreen, swipe left / right = Undo / Redo, up = Color Editor, down = Brush Library. One finger paints unless Pen Mode is on (Preferences > Touch & Gestures)."),
+                ("绘画", "从左侧画笔面板或画笔库中选择画笔，在画布上拖动即可绘画。按住 Shift 拖动可画直线；[ 和 ] 调整画笔大小。"),
+                ("图层", "右侧图层面板按“上层在前”列出图层。可以新建、复制、调整顺序、向下合并或删除；可为每个图层设置混合模式与不透明度，并切换可见性与锁定。"),
+                ("选区", "矩形选框、椭圆选框、套索或魔棒可建立选区。按住 Shift 拖动（或点击魔棒）为加选，按住 Alt 为减选。绘画和填充只作用于选区内。Ctrl+A 全选，Ctrl+Shift+I 反选，Del 清除选区内的像素，“编辑 > 用前景色填充选区”以前景色填充，Ctrl+D 取消选择。"),
+                ("形状与渐变", "直线、矩形和椭圆会以前景色拖出轮廓；渐变从前景色拖向透明（按住 Alt 则从前景色渐变到背景色）。"),
+                ("颜色", "点击圆形颜色圆盘（左上角）或工具栏中的色块可打开颜色编辑器：HSV 色板、色相条、RGB/HEX、配色方案、调色板与最近使用的颜色。"),
+                ("Lagoon 菜单", "点击左下角的深色圆盘或右键点击画布，可打开环形 Lagoon 菜单：撤销、重做、画笔、颜色、图层、适合窗口、保存 PNG 与首选项。"),
+                ("文件", "“文件 > 保存”会把所有图层写入 .skcraft 项目文件；导出 PNG 会将图像拼合输出；导入图像会把图片作为新文档打开。"),
+                ("视图", "滚动滚轮以光标为中心缩放；空格 + 拖动或中键拖动平移。Ctrl+0 适合窗口，Ctrl+Alt+0 为实际大小（100%），9 / 0 使视图左旋 / 右旋。"),
+                ("展开式圆盘环", "右键按住圆盘（或长按 Lagoon 菜单图标）可打开 8 格环形面板：标尺、椭圆、图层、X / Y 对称、实际大小、缩放/旋转/移动画布、适合窗口。拖到某一格松开即可执行。"),
+                ("标记菜单", "长按任意 Lagoon 图标可打开对应的环形标记菜单（适合窗口 / 旋转 / 全屏、画笔、颜色、工具、图层）。长按图层面板中的图层行可打开图层菜单。"),
+                ("导航圆盘", "按住空格（或在圆盘环中选择“缩放 / 旋转 / 移动画布”）可显示导航圆盘：拖动蓝色中心缩放，拖动外环平移，拖动底部旋钮旋转；点击 × 可关闭固定显示的导航圆盘。"),
+                ("参考线与对称", "R 切换直尺参考线，E 切换椭圆参考线 —— 拖动参考线上的手柄调整位置，手绘笔触会吸附到参考线边缘。X 上下镜像，Y 左右镜像；“图像 > 对称”还提供径向对称（四向）。"),
+                ("触控手势", "双指：拖动 = 平移，捏合 = 缩放，旋转 = 旋转画布，双击 = 适合窗口。三指：轻点 = 撤销，双击 = 全屏，左右滑 = 撤销 / 重做，上滑 = 颜色编辑器，下滑 = 画笔库。单指可绘画（在“首选项 > 触控与手势”中开启笔模式后禁用单指绘画）。"),
             ];
             for (title, body) in text {
                 ui.label(egui::RichText::new(title).size(13.0).strong().color(TEXT));
@@ -1197,12 +1203,12 @@ impl SketchApp {
         }
         let kind = self.dialog.as_ref().unwrap().kind;
         let title = match kind {
-            DialogKind::OpenProject => "Open Project (.skcraft)",
-            DialogKind::OpenImage => "Import Image (PNG / JPEG / TIFF)",
-            DialogKind::SaveProject => "Save Project As (.skcraft)",
-            DialogKind::ExportPng => "Export PNG",
-            DialogKind::ExportTiff => "Export TIFF",
-            DialogKind::OpenBrushes => "Import Brush Pack (.skbrushes)",
+            DialogKind::OpenProject => "打开项目 (.skcraft)",
+            DialogKind::OpenImage => "导入图像（PNG / JPEG / TIFF）",
+            DialogKind::SaveProject => "项目另存为 (.skcraft)",
+            DialogKind::ExportPng => "导出 PNG",
+            DialogKind::ExportTiff => "导出 TIFF",
+            DialogKind::OpenBrushes => "导入画笔包 (.skbrushes)",
         };
         let mut open = true;
         let mut cancel = false;
@@ -1217,9 +1223,9 @@ impl SketchApp {
             .show(ctx, |ui| {
                 let dlg = self.dialog.as_mut().unwrap();
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Folder:").size(11.0).color(MUTED));
+                    ui.label(egui::RichText::new("文件夹：").size(11.0).color(MUTED));
                     ui.label(egui::RichText::new(dlg.dir.display().to_string()).size(11.0).monospace());
-                    if dlg.dir.parent().is_some() && ui.small_button("⬆ Up").clicked() {
+                    if dlg.dir.parent().is_some() && ui.small_button("⬆ 上级目录").clicked() {
                         if let Some(p) = dlg.dir.parent() {
                             dlg.dir = p.to_path_buf();
                             dlg.refresh();
@@ -1241,7 +1247,7 @@ impl SketchApp {
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label("Name:");
+                    ui.label("名称：");
                     ui.add(egui::TextEdit::singleline(&mut dlg.name).desired_width(360.0));
                 });
                 if !dlg.error.is_empty() {
@@ -1249,14 +1255,14 @@ impl SketchApp {
                 }
                 ui.horizontal(|ui| {
                     let ok_label = match kind {
-                        DialogKind::OpenProject | DialogKind::OpenImage => "Open",
-                        DialogKind::OpenBrushes => "Import",
-                        DialogKind::SaveProject | DialogKind::ExportPng | DialogKind::ExportTiff => "Save",
+                        DialogKind::OpenProject | DialogKind::OpenImage => "打开",
+                        DialogKind::OpenBrushes => "导入",
+                        DialogKind::SaveProject | DialogKind::ExportPng | DialogKind::ExportTiff => "保存",
                     };
                     if ui.button(ok_label).clicked() {
                         confirm = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button("取消").clicked() {
                         cancel = true;
                     }
                 });
@@ -1283,7 +1289,7 @@ impl SketchApp {
             };
             if name.is_empty() {
                 if let Some(d) = self.dialog.as_mut() {
-                    d.error = "Enter a file name".to_string();
+                    d.error = "请输入文件名".to_string();
                 }
                 return;
             }
@@ -1317,14 +1323,14 @@ impl SketchApp {
                     if self.open_project_path(ctx, &path) {
                         self.dialog = None;
                     } else if let Some(d) = self.dialog.as_mut() {
-                        d.error = "Could not open the project file".to_string();
+                        d.error = "无法打开该项目文件".to_string();
                     }
                 }
                 DialogKind::OpenBrushes => {
                     if self.import_brushes_path(ctx, &path) {
                         self.dialog = None;
                     } else if let Some(d) = self.dialog.as_mut() {
-                        d.error = "Could not import this brush pack".to_string();
+                        d.error = "无法导入该画笔包".to_string();
                     }
                 }
                 DialogKind::OpenImage => match io::import_image(&path) {
@@ -1335,7 +1341,7 @@ impl SketchApp {
                         self.crop_rect = None;
                         self.resize_buffers();
                         self.view_ready = false;
-                        self.toast(ctx, format!("Imported {}", path.display()));
+                        self.toast(ctx, format!("已导入 {}", path.display()));
                         self.dialog = None;
                     }
                     Err(e) => {
@@ -1357,28 +1363,28 @@ impl SketchApp {
         let mut place = false;
         let mut cancel = false;
         let mut focused = false;
-        egui::Window::new("Add Text")
+        egui::Window::new("添加文字")
             .resizable(false)
             .collapsible(false)
             .default_pos([320.0, 200.0])
             .show(ctx, |ui| {
                 let draft: &mut TextDraft = self.text_draft.as_mut().unwrap();
-                ui.label("Text");
-                let resp = ui.add(egui::TextEdit::singleline(&mut draft.text).desired_width(280.0).hint_text("Type here…"));
+                ui.label("文本");
+                let resp = ui.add(egui::TextEdit::singleline(&mut draft.text).desired_width(280.0).hint_text("在此输入…"));
                 if !focused {
                     resp.request_focus();
                     focused = true;
                 }
                 ui.horizontal(|ui| {
-                    ui.label("Size");
+                    ui.label("大小");
                     ui.add(egui::Slider::new(&mut draft.size, 8.0..=240.0).logarithmic(true));
-                    ui.checkbox(&mut draft.bold, "Bold");
+                    ui.checkbox(&mut draft.bold, "粗体");
                 });
                 ui.horizontal(|ui| {
-                    if ui.button("Place").clicked() {
+                    if ui.button("放置").clicked() {
                         place = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button("取消").clicked() {
                         cancel = true;
                     }
                 });

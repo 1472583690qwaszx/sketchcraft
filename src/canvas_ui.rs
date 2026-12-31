@@ -83,7 +83,7 @@ pub fn lagoon_center(canvas: Rect, corner: u8) -> Pos2 {
 /// Six mode buttons sitting on the Lagoon band, from one edge down to the corner.
 pub fn lagoon_band_items(canvas: Rect, corner: u8) -> [(Pos2, &'static str); 6] {
     let angles = [-86.0f32, -73.5, -61.0, -48.5, -36.0, -24.0];
-    let labels = ["Fit to View", "Lagoon Menu", "Brush Library", "Color Editor", "Pointer Tool", "Layer Editor"];
+    let labels = ["适合窗口", "Lagoon 菜单", "画笔库", "颜色编辑器", "指针工具", "图层面板"];
     let mut out = [Pos2::ZERO, Pos2::ZERO, Pos2::ZERO, Pos2::ZERO, Pos2::ZERO, Pos2::ZERO];
     for i in 0..6 {
         let (u, v) = local_arc(LAGOON_R_MID, angles[i]);
@@ -356,7 +356,7 @@ impl SketchApp {
                 Tool::Move => {
                     let dx = cx - sx;
                     let dy = cy - sy;
-                    let label = format!("dx {:+.0}  dy {:+.0}", dx, dy);
+                    let label = format!("Δx {:+.0}    Δy {:+.0}", dx, dy);
                     let tp = Pos2::new(b.x + 14.0, b.y - 10.0);
                     painter.rect_filled(Rect::from_min_size(tp, Vec2::new(86.0, 18.0)), 3, Color32::from_black_alpha(170));
                     painter.text(tp + Vec2::new(6.0, 3.0), Align2::LEFT_TOP, label, FontId::proportional(11.0), Color32::WHITE);
@@ -500,7 +500,7 @@ impl SketchApp {
                 painter.circle_stroke(bp, 17.4, Stroke::new(1.0, if hot { ACCENT_LIGHT } else { Color32::from_rgb(0xB0, 0xB4, 0xBA) }));
                 draw_lagoon_glyph(&painter, bp, 2, ink, 8.5);
                 if hot && self.puck_drag.is_none() {
-                    hover_label = Some(("Brush: drag ↔ size · ↕ opacity · click: library", bp));
+                    hover_label = Some(("画笔：左右拖动调大小 · 上下拖动调不透明度 · 点击打开画笔库", bp));
                 }
             }
             // mini colour puck
@@ -511,15 +511,15 @@ impl SketchApp {
                 painter.circle_filled(cp, 13.0, Color32::from_rgb(self.fg[0], self.fg[1], self.fg[2]));
                 painter.circle_stroke(cp, 13.0, Stroke::new(1.4, if hot { ACCENT_LIGHT } else { Color32::from_rgb(0xB4, 0xB8, 0xBE) }));
                 if hot {
-                    hover_label = Some(("Color Editor", cp));
+                    hover_label = Some(("颜色编辑器", cp));
                 }
             }
             // undo / redo outline arrows
             let can_undo = self.history.can_undo();
             let can_redo = self.history.can_redo();
             for (c, left, enabled, label) in [
-                (lag_inner.undo, true, can_undo, "Undo"),
-                (lag_inner.redo, false, can_redo, "Redo"),
+                (lag_inner.undo, true, can_undo, "撤销"),
+                (lag_inner.redo, false, can_redo, "重做"),
             ] {
                 let hot = hover.map_or(false, |p| p.distance(c) <= 16.0) && enabled;
                 let col = if !enabled {
@@ -537,14 +537,14 @@ impl SketchApp {
             // hollow drag handle: drag the tray into another corner
             if self.lagoon_dragging {
                 let anchor = hover.unwrap_or(Pos2::new(canvas.center().x, canvas.center().y));
-                draw_pill(&painter, Pos2::new(anchor.x.max(canvas.left() + 150.0).min(canvas.right() - 150.0), anchor.y - 28.0), "Release to dock the Lagoon in this corner", Align2::CENTER_BOTTOM, 10.5);
+                draw_pill(&painter, Pos2::new(anchor.x.max(canvas.left() + 150.0).min(canvas.right() - 150.0), anchor.y - 28.0), "松开即可把 Lagoon 停靠到该角落", Align2::CENTER_BOTTOM, 10.5);
             } else if hover_label.is_none() && self.puck_drag.is_none() && self.sv_drag.is_none() {
                 if let Some(hp) = hover {
                     if over_lagoon_hollow(canvas, corner, hp) {
                         let anchor = map(58.0, 58.0);
                         let ax = anchor.x.max(canvas.left() + 165.0).min(canvas.right() - 165.0);
                         let ay = anchor.y.clamp(canvas.top() + 70.0, canvas.bottom() - 30.0);
-                        draw_pill(&painter, Pos2::new(ax, ay), "Drag the hollow to move the Lagoon to another corner", Align2::CENTER_CENTER, 10.5);
+                        draw_pill(&painter, Pos2::new(ax, ay), "拖动空心区域可将 Lagoon 移到其他角落", Align2::CENTER_CENTER, 10.5);
                     }
                 }
             }
@@ -638,20 +638,20 @@ impl SketchApp {
                 let label = if let Some(d) = self.puck_drag {
                     if d.moved {
                         match d.axis {
-                            Some(DragAxis::Horizontal) => format!("{}  ·  Size {:.0} px  (↔ locked)", self.active_brush_name(), params.size),
-                            Some(DragAxis::Vertical) => format!("{}  ·  Opacity {:.0}%  (↕ locked)", self.active_brush_name(), params.opacity * 100.0),
-                            None => format!("{}  ·  drag ↔ size or ↕ opacity", self.active_brush_name()),
+                            Some(DragAxis::Horizontal) => format!("{}    ·    大小 {:.0} px    （已锁定 ↔）", self.active_brush_name(), params.size),
+                            Some(DragAxis::Vertical) => format!("{}    ·    不透明度 {:.0}%    （已锁定 ↕）", self.active_brush_name(), params.opacity * 100.0),
+                            None => format!("{}    ·    左右拖动调大小，上下拖动调不透明度", self.active_brush_name()),
                         }
                     } else {
-                        format!("{}  ·  {:.0} px  ·  {:.0}%", self.active_brush_name(), params.size, params.opacity * 100.0)
+                        format!("{}      ·      {:.0} px      ·      {:.0}%", self.active_brush_name(), params.size, params.opacity * 100.0)
                     }
                 } else if moving {
-                    "Moving Brush Puck — release to place".to_string()
+                    "正在移动画笔圆盘 — 松开以放置".to_string()
                 } else if hover.map_or(false, |p| p.distance(grip) <= PUCK_GRIP_RADIUS) {
-                    format!("Drag to move Brush Puck  ·  {:.0} px  ·  {:.0}%", params.size, params.opacity * 100.0)
+                    format!("拖动以移动画笔圆盘    ·    {:.0} px    ·    {:.0}%", params.size, params.opacity * 100.0)
                 } else {
                     format!(
-                        "{}  ·  {:.0} px  ·  {:.0}%    drag ↔ size / ↕ opacity · grip moves · click: library",
+                        "{}    ·    {:.0} px    ·    {:.0}%      左右拖动调大小 / 上下拖动调不透明度 · 拖动握柄移动 · 点击打开画笔库",
                         self.active_brush_name(),
                         params.size,
                         params.opacity * 100.0
@@ -725,21 +725,21 @@ impl SketchApp {
                 let label: String = if let Some(sv) = self.sv_drag {
                     if sv.moved {
                         match sv.axis {
-                            Some(DragAxis::Horizontal) => format!("Saturation {:.0}%  (↔ locked)", self.sat * 100.0),
-                            Some(DragAxis::Vertical) => format!("Value {:.0}%  (↕ locked)", self.val * 100.0),
-                            None => "drag ↔ saturation or ↕ value".to_string(),
+                            Some(DragAxis::Horizontal) => format!("饱和度 {:.0}%    （已锁定 ↔）", self.sat * 100.0),
+                            Some(DragAxis::Vertical) => format!("明度 {:.0}%    （已锁定 ↕）", self.val * 100.0),
+                            None => "左右拖动调饱和度，上下拖动调明度".to_string(),
                         }
                     } else {
-                        format!("{}  ·  {:.0}% sat  ·  {:.0}% value", crate::ui::hex(self.fg), self.sat * 100.0, self.val * 100.0)
+                        format!("{}    ·    饱和度 {:.0}%    ·    明度 {:.0}%", crate::ui::hex(self.fg), self.sat * 100.0, self.val * 100.0)
                     }
                 } else if self.hue_drag {
-                    format!("Hue {:.0}°  ·  {}", self.hue * 360.0, crate::ui::hex(self.fg))
+                    format!("色相 {:.0}°    ·    {}", self.hue * 360.0, crate::ui::hex(self.fg))
                 } else if moving {
-                    "Moving Color Puck — release to place".to_string()
+                    "正在移动颜色圆盘 — 松开以放置".to_string()
                 } else if hover.map_or(false, |p| p.distance(grip) <= PUCK_GRIP_RADIUS) {
-                    format!("Drag to move Color Puck  ·  {}", crate::ui::hex(self.fg))
+                    format!("拖动以移动颜色圆盘    ·    {}", crate::ui::hex(self.fg))
                 } else {
-                    "ring: hue · disc: drag ↔ sat / ↕ value, click: Color Editor · small disc: swap".to_string()
+                    "色环：色相 · 圆盘：左右拖动调饱和度 / 上下拖动调明度，点击打开颜色编辑器 · 小圆点：交换前景/背景色".to_string()
                 };
                 let px = cp.x.max(canvas.left() + 190.0).min(canvas.right() - 190.0);
                 draw_pill(&painter, Pos2::new(px, cp.y + 52.0), &label, Align2::CENTER_TOP, 10.5);
@@ -790,7 +790,7 @@ impl SketchApp {
             painter.text(
                 c + Vec2::new(0.0, -(ring_r + 34.0)),
                 Align2::CENTER_CENTER,
-                format!("{}  ·  {:.0} px  ·  {:.0}%", self.active_brush_name(), self.active_params().size, self.active_params().opacity * 100.0),
+                format!("{}      ·      {:.0} px      ·      {:.0}%", self.active_brush_name(), self.active_params().size, self.active_params().opacity * 100.0),
                 FontId::proportional(11.5),
                 Color32::from_rgb(0x2C, 0x30, 0x36),
             );
@@ -869,7 +869,7 @@ impl SketchApp {
             if dragging || self.guide_hover_hint(canvas, c) {
                 let lx = c.x.clamp(canvas.left() + 170.0, canvas.right() - 170.0);
                 let ly = (c.y + 16.0).clamp(canvas.top() + 20.0, canvas.bottom() - 24.0);
-                draw_pill(painter, Pos2::new(lx, ly), "Ruler guide — drag body to move, handles to rotate/resize (R to hide)", Align2::CENTER_TOP, 10.0);
+                draw_pill(painter, Pos2::new(lx, ly), "标尺参考线 — 拖动本体移动，拖动端点旋转/缩放（按 R 隐藏）", Align2::CENTER_TOP, 10.0);
             }
         }
         if let Some(e) = self.ellipse_guide {
@@ -904,7 +904,7 @@ impl SketchApp {
             if dragging || self.guide_hover_hint(canvas, c) {
                 let lx = c.x.clamp(canvas.left() + 170.0, canvas.right() - 170.0);
                 let ly = (c.y + 16.0).clamp(canvas.top() + 20.0, canvas.bottom() - 24.0);
-                draw_pill(painter, Pos2::new(lx, ly), "Ellipse guide — drag centre to move, handles to set width / height (E to hide)", Align2::CENTER_TOP, 10.0);
+                draw_pill(painter, Pos2::new(lx, ly), "椭圆参考线 — 拖动中心移动，拖动手柄设置宽/高（按 E 隐藏）", Align2::CENTER_TOP, 10.0);
             }
         }
     }
@@ -997,9 +997,9 @@ impl SketchApp {
         }
         // status pill while dragging (or hover hint)
         let label = match mode {
-            Some(NavMode::Zoom) => format!("Zoom {:.0}%", self.zoom * 100.0),
-            Some(NavMode::Pan) => "Move Canvas".to_string(),
-            Some(NavMode::Rotate) => format!("Rotate {:.0}°", self.view_rot.to_degrees()),
+            Some(NavMode::Zoom) => format!("缩放 {:.0}%", self.zoom * 100.0),
+            Some(NavMode::Pan) => "移动画布".to_string(),
+            Some(NavMode::Rotate) => format!("旋转 {:.0}°", self.view_rot.to_degrees()),
             None => String::new(),
         };
         if !label.is_empty() {
@@ -1034,7 +1034,7 @@ impl SketchApp {
         }
         if let Some(i) = ring.hover {
             if let Some((name, key)) = RING_SLOTS.get(i) {
-                let label = if key.is_empty() { (*name).to_string() } else { format!("{name} ({key})") };
+                let label = if key.is_empty() { (*name).to_string() } else { format!("{name}（{key}）") };
                 let sp = ring_slot_pos(c, i);
                 let (anchor, align) = if sp.y >= c.y {
                     (Pos2::new(sp.x, sp.y + RING_BUTTON * 0.5 + 8.0), Align2::CENTER_TOP)
@@ -1113,14 +1113,27 @@ impl SketchApp {
                     painter.text(sp, Align2::CENTER_CENTER, ch, FontId::proportional(13.5), ink);
                 }
             }
-            // small text label below the button
+            // small text label on the outer side of the button (above top slots, below bottom slots),
+            // kept inside the canvas so long labels never overlap the hub or each other
             let galley = painter.layout_no_wrap(item.label.clone(), FontId::proportional(8.5), Color32::from_rgb(0x2C, 0x30, 0x36));
             let gsz = galley.size();
-            let mut gr = Rect::from_min_size(Pos2::new(sp.x - gsz.x * 0.5, sp.y + r + 2.0), gsz);
-            gr = gr.translate(Vec2::new(0.0, 0.0));
+            let above = sp.y < c.y - 1.0;
+            let mut gr = if above {
+                Rect::from_min_size(Pos2::new(sp.x - gsz.x * 0.5, sp.y - r - 2.0 - gsz.y), gsz)
+            } else {
+                Rect::from_min_size(Pos2::new(sp.x - gsz.x * 0.5, sp.y + r + 2.0), gsz)
+            };
+            if gr.left() < canvas.left() + 2.0 {
+                gr = gr.translate(Vec2::new(canvas.left() + 2.0 - gr.left(), 0.0));
+            }
+            if gr.right() > canvas.right() - 2.0 {
+                gr = gr.translate(Vec2::new(canvas.right() - 2.0 - gr.right(), 0.0));
+            }
+            if gr.top() < canvas.top() + 2.0 {
+                gr = gr.translate(Vec2::new(0.0, canvas.top() + 2.0 - gr.top()));
+            }
             if gr.bottom() > canvas.bottom() - 2.0 {
-                gr = gr.translate(Vec2::new(0.0, -(sp.y + r + 2.0 - gr.top()) + (sp.y - r - 2.0 - gr.height()) + 0.0));
-                gr = Rect::from_min_size(Pos2::new(sp.x - gsz.x * 0.5, sp.y - r - 2.0 - gsz.y), gsz);
+                gr = gr.translate(Vec2::new(0.0, canvas.bottom() - 2.0 - gr.bottom()));
             }
             painter.rect_filled(gr.expand2(Vec2::new(3.0, 1.0)), 3.0, Color32::from_rgba_unmultiplied(255, 255, 255, 205));
             painter.galley(gr.min, galley, Color32::from_rgb(0x2C, 0x30, 0x36));

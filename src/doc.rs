@@ -38,20 +38,20 @@ impl BlendMode {
     ];
     pub fn label(self) -> &'static str {
         match self {
-            BlendMode::Normal => "Normal",
-            BlendMode::Multiply => "Multiply",
-            BlendMode::Screen => "Screen",
-            BlendMode::Overlay => "Overlay",
-            BlendMode::Darken => "Darken",
-            BlendMode::Lighten => "Lighten",
-            BlendMode::ColorDodge => "Color Dodge",
-            BlendMode::ColorBurn => "Color Burn",
-            BlendMode::HardLight => "Hard Light",
-            BlendMode::SoftLight => "Soft Light",
-            BlendMode::Difference => "Difference",
-            BlendMode::Exclusion => "Exclusion",
-            BlendMode::Add => "Add (Linear Dodge)",
-            BlendMode::LinearBurn => "Linear Burn",
+            BlendMode::Normal => "正常",
+            BlendMode::Multiply => "正片叠底",
+            BlendMode::Screen => "滤色",
+            BlendMode::Overlay => "叠加",
+            BlendMode::Darken => "变暗",
+            BlendMode::Lighten => "变亮",
+            BlendMode::ColorDodge => "颜色减淡",
+            BlendMode::ColorBurn => "颜色加深",
+            BlendMode::HardLight => "强光",
+            BlendMode::SoftLight => "柔光",
+            BlendMode::Difference => "差值",
+            BlendMode::Exclusion => "排除",
+            BlendMode::Add => "相加（线性减淡）",
+            BlendMode::LinearBurn => "线性加深",
         }
     }
     #[inline]
@@ -181,8 +181,8 @@ pub struct Document {
 
 impl Document {
     pub fn new(name: &str, width: usize, height: usize) -> Self {
-        let bg = Layer::filled("Background", width, height, [255, 255, 255, 255]);
-        let layer = Layer::new("Layer 1", width, height);
+        let bg = Layer::filled("背景", width, height, [255, 255, 255, 255]);
+        let layer = Layer::new("图层 1", width, height);
         Self {
             width,
             height,
@@ -365,7 +365,7 @@ impl Document {
     pub fn flatten(&mut self) {
         let mut out = Vec::new();
         self.composite_all(&mut out);
-        let mut l = Layer::new("Flattened", self.width, self.height);
+        let mut l = Layer::new("已拼合", self.width, self.height);
         l.px = out;
         self.layers = vec![l];
         self.active = 0;
