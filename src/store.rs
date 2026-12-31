@@ -22,7 +22,14 @@ pub fn data_dir() -> Option<PathBuf> {
             return Some(PathBuf::from(x).join("sketchcraft"));
         }
     }
-    let home = std::env::var_os("HOME")?;
+    // Native Windows: HOME is normally unset, but APPDATA always exists.
+    #[cfg(target_os = "windows")]
+    if let Some(a) = std::env::var_os("APPDATA") {
+        if !a.is_empty() {
+            return Some(PathBuf::from(a).join("Sketchcraft"));
+        }
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
     if home.is_empty() {
         return None;
     }
