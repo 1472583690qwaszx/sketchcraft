@@ -196,6 +196,50 @@ pub fn draw_tool_icon(painter: &egui::Painter, rect: Rect, tool: Tool, color: Co
     }
 }
 
+fn draw_symmetry_icon(p: &egui::Painter, rect: Rect, color: Color32) {
+    let pnt = |x: f32, y: f32| Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
+    let s = (rect.width() * 0.075).max(1.3);
+    let st = Stroke::new(s, color);
+    p.line_segment([pnt(0.5, 0.06), pnt(0.5, 0.94)], Stroke::new(s * 0.75, color));
+    let left = vec![pnt(0.42, 0.20), pnt(0.30, 0.42), pnt(0.40, 0.58), pnt(0.26, 0.84)];
+    let right: Vec<Pos2> = left.iter().map(|q| Pos2::new(rect.right() - (q.x - rect.left()), q.y)).collect();
+    p.add(egui::Shape::line(left, st));
+    p.add(egui::Shape::line(right, st));
+}
+
+fn draw_layers_icon(p: &egui::Painter, rect: Rect, color: Color32) {
+    let pnt = |x: f32, y: f32| Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
+    let s = (rect.width() * 0.075).max(1.3);
+    let st = Stroke::new(s, color);
+    let diamond = |cy: f32| vec![pnt(0.5, cy - 0.17), pnt(0.86, cy), pnt(0.5, cy + 0.17), pnt(0.14, cy), pnt(0.5, cy - 0.17)];
+    p.line(diamond(0.32), st);
+    p.line(vec![pnt(0.14, 0.56), pnt(0.5, 0.73), pnt(0.86, 0.56)], st);
+    p.line(vec![pnt(0.14, 0.74), pnt(0.5, 0.91), pnt(0.86, 0.74)], st);
+}
+
+fn draw_color_wheel_icon(p: &egui::Painter, rect: Rect, color: Color32) {
+    let pnt = |x: f32, y: f32| Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
+    let s = (rect.width() * 0.075).max(1.3);
+    p.circle_stroke(pnt(0.5, 0.5), rect.width() * 0.36, Stroke::new(s, color));
+    let r = rect.width() * 0.11;
+    p.circle_filled(pnt(0.5, 0.50), r, Color32::from_rgb(0xE0, 0x4A, 0x4A));
+    p.circle_filled(pnt(0.38, 0.40), r, Color32::from_rgb(0xF0, 0xC0, 0x30));
+    p.circle_filled(pnt(0.62, 0.40), r, Color32::from_rgb(0x4C, 0xB8, 0x5A));
+    p.circle_filled(pnt(0.38, 0.62), r, Color32::from_rgb(0x3F, 0x8F, 0xD8));
+    p.circle_filled(pnt(0.62, 0.62), r, Color32::from_rgb(0x9A, 0x5C, 0xD0));
+}
+
+fn draw_lagoon_icon(p: &egui::Painter, rect: Rect, color: Color32) {
+    let pnt = |x: f32, y: f32| Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
+    let s = (rect.width() * 0.075).max(1.3);
+    p.circle_stroke(pnt(0.5, 0.5), rect.width() * 0.15, Stroke::new(s, color));
+    for i in 0..6 {
+        let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / 6.0;
+        let c = pnt(0.5 + a.cos() * 0.33, 0.5 + a.sin() * 0.33);
+        p.circle_filled(c, rect.width() * 0.055, color);
+    }
+}
+
 impl SketchApp {
     // ---------------- menu bar ----------------
 
@@ -254,6 +298,10 @@ impl SketchApp {
                     self.dialog = Some(self.make_dialog_now(DialogKind::ExportPng));
                     ui.close();
                 }
+                if ui.button("Export TIFF…").clicked() {
+                    self.dialog = Some(self.make_dialog_now(DialogKind::ExportTiff));
+                    ui.close();
+                }
                 ui.separator();
                 if ui.button("Quit").clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -268,6 +316,19 @@ impl SketchApp {
                 }
                 if ui.add_enabled(can_redo, egui::Button::new("Redo            Ctrl+Shift+Z")).clicked() {
                     self.redo();
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Copy            Ctrl+C").clicked() {
+                    self.copy_selection(ctx);
+                    ui.close();
+                }
+                if ui.button("Cut             Ctrl+X").clicked() {
+                    self.cut_selection(ctx);
+                    ui.close();
+                }
+                if ui.add_enabled(self.clipboard.is_some(), egui::Button::new("Paste           Ctrl+V")).clicked() {
+                    self.paste_clipboard(ctx);
                     ui.close();
                 }
                 ui.separator();
@@ -335,6 +396,24 @@ impl SketchApp {
                     ui.close();
                 }
                 ui.separator();
+                if ui.button("Flip Horizontal").clicked() {
+                    self.transform_selection(ctx, crate::app::TransformKind::FlipH);
+                    ui.close();
+                }
+                if ui.button("Flip Vertical").clicked() {
+                    self.transform_selection(ctx, crate::app::TransformKind::FlipV);
+                    ui.close();
+                }
+                if ui.button("Rotate 90° Clockwise").clicked() {
+                    self.transform_selection(ctx, crate::app::TransformKind::Rotate90Cw);
+                    ui.close();
+                }
+                if ui.button("Rotate 90° Counter-clockwise").clicked() {
+                    self.transform_selection(ctx, crate::app::TransformKind::Rotate90Ccw);
+                    ui.close();
+                }
+                ui.label(egui::RichText::new("Transforms apply to the selection when one exists,\notherwise to the whole active layer.").size(10.0).color(MUTED));
+                ui.separator();
                 if ui.button("New Canvas 1280 × 800").clicked() {
                     self.new_document(1280, 800);
                     ui.close();
@@ -363,18 +442,29 @@ impl SketchApp {
                 ui.checkbox(&mut self.show_brush_cursor, "Show Brush Outline");
             });
             ui.menu_button("Window", |ui| {
-                ui.checkbox(&mut self.show_layers, "Layer Editor");
+                ui.checkbox(&mut self.show_toolbar, "Toolbar");
+                ui.checkbox(&mut self.show_lagoon, "Lagoon");
+                ui.checkbox(&mut self.show_color_puck, "Color Puck");
+                ui.checkbox(&mut self.show_brush_puck, "Brush Puck");
+                ui.checkbox(&mut self.show_brush_palette, "Brush Palette");
                 ui.checkbox(&mut self.show_brush_library, "Brush Library");
+                ui.checkbox(&mut self.show_layers, "Layer Editor");
                 ui.checkbox(&mut self.show_color_editor, "Color Editor");
                 ui.checkbox(&mut self.show_custom_colors, "Custom Colors");
                 ui.checkbox(&mut self.show_prefs, "Preferences");
                 ui.separator();
                 if ui.button("Default Layout").clicked() {
-                    self.show_layers = true;
+                    self.show_toolbar = true;
+                    self.show_lagoon = true;
+                    self.show_color_puck = true;
+                    self.show_brush_puck = true;
+                    self.show_brush_palette = true;
+                    self.show_layers = false;
                     self.show_brush_library = false;
                     self.show_color_editor = false;
                     self.show_custom_colors = false;
                     self.show_prefs = false;
+                    self.lagoon = None;
                     let r = self.last_canvas;
                     self.fit_view(r);
                     ui.close();
@@ -390,61 +480,109 @@ impl SketchApp {
                     ui.close();
                 }
             });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let name = format!("Sketchcraft — {}", self.doc.name);
-                ui.label(egui::RichText::new(name).color(MUTED).size(12.0));
-            });
         });
     }
 
     // ---------------- toolbar ----------------
 
     pub fn ui_toolbar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        // Floating icon bar in the same order as the original toolbar.
+        let icon_w = 31.0;
+        let sep_w = 9.0;
+        let bar_w = 20.0 * (icon_w + 2.0) + 6.0 * sep_w + 16.0;
+        let avail = ui.available_width();
+        let left = ((avail - bar_w) * 0.5).max(8.0);
         ui.horizontal(|ui| {
-            for t in Tool::ALL {
-                let selected = self.tool == t && !(t == Tool::Brush && false);
-                let resp = icon_button(ui, 32.0, selected, &format!("{} ({})", t.label(), t.shortcut()), |p, r, c| {
-                    draw_tool_icon(p, r, t, c);
+            ui.add_space(left);
+            egui::Frame::new()
+                .fill(Color32::from_rgb(0xF1, 0xF2, 0xF4))
+                .corner_radius(5.0)
+                .stroke(Stroke::new(1.0, Color32::from_rgb(0xC4, 0xC7, 0xCC)))
+                .inner_margin(egui::Margin::symmetric(5, 3))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
+                    ui.horizontal(|ui| {
+                        let sep = |ui: &mut Ui| {
+                            ui.add_space(2.0);
+                            let (r, _) = ui.allocate_exact_size(Vec2::new(1.0, 24.0), Sense::hover());
+                            ui.painter().line_segment(
+                                [Pos2::new(r.center().x, r.top() + 1.0), Pos2::new(r.center().x, r.bottom() - 1.0)],
+                                Stroke::new(1.0, Color32::from_rgb(0xC9, 0xCC, 0xD1)),
+                            );
+                            ui.add_space(2.0);
+                        };
+
+                        let mut tool_btn = |ui: &mut Ui, app: &mut SketchApp, t: Tool| {
+                            let selected = app.tool == t;
+                            let resp = icon_button(ui, icon_w, selected, &format!("{} ({})", t.label(), t.shortcut()), |p, r, c| {
+                                draw_tool_icon(p, r, t, c);
+                            });
+                            if resp.clicked() {
+                                app.set_tool(t);
+                            }
+                        };
+
+                        tool_btn(ui, self, Tool::Crop);
+                        sep(ui);
+                        tool_btn(ui, self, Tool::SelectRect);
+                        tool_btn(ui, self, Tool::SelectEllipse);
+                        tool_btn(ui, self, Tool::Lasso);
+                        sep(ui);
+                        tool_btn(ui, self, Tool::Move);
+                        tool_btn(ui, self, Tool::MagicWand);
+                        tool_btn(ui, self, Tool::Text);
+                        sep(ui);
+                        tool_btn(ui, self, Tool::Brush);
+                        tool_btn(ui, self, Tool::Eraser);
+                        tool_btn(ui, self, Tool::Bucket);
+                        tool_btn(ui, self, Tool::Gradient);
+                        tool_btn(ui, self, Tool::Pick);
+                        sep(ui);
+                        // Symmetry toggle
+                        let sym = self.sym;
+                        let resp = icon_button(ui, icon_w, sym, "Vertical Symmetry", |p, r, c| {
+                            draw_symmetry_icon(p, r, c);
+                        });
+                        if resp.clicked() {
+                            self.sym = !sym;
+                        }
+                        tool_btn(ui, self, Tool::Smudge);
+                        sep(ui);
+                        tool_btn(ui, self, Tool::Line);
+                        tool_btn(ui, self, Tool::Rect);
+                        tool_btn(ui, self, Tool::Ellipse);
+                        sep(ui);
+                        // Layers toggle
+                        let show_layers = self.show_layers;
+                        let resp = icon_button(ui, icon_w, show_layers, "Layer Editor", |p, r, c| {
+                            draw_layers_icon(p, r, c);
+                        });
+                        if resp.clicked() {
+                            self.show_layers = !show_layers;
+                        }
+                        // Color Editor toggle
+                        let show_ce = self.show_color_editor;
+                        let resp = icon_button(ui, icon_w, show_ce, "Color Editor", |p, r, c| {
+                            draw_color_wheel_icon(p, r, c);
+                        });
+                        if resp.clicked() {
+                            self.show_color_editor = !show_ce;
+                        }
+                        // Lagoon radial menu
+                        let resp = icon_button(ui, icon_w, self.lagoon.is_some(), "Lagoon", |p, r, c| {
+                            draw_lagoon_icon(p, r, c);
+                        });
+                        if resp.clicked() {
+                            if self.lagoon.is_some() {
+                                self.lagoon = None;
+                            } else {
+                                let r = self.last_canvas;
+                                let c = Pos2::new((r.left() + 250.0).min(r.right() - 150.0), (r.bottom() - 250.0).max(r.top() + 150.0));
+                                self.lagoon = Some(crate::app::LagoonState { center: c });
+                            }
+                        }
+                    });
                 });
-                if resp.clicked() {
-                    self.set_tool(t);
-                }
-                if t == Tool::Ellipse || t == Tool::Move || t == Tool::Pick {
-                    ui.separator();
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Lagoon open button
-                if ui.button("◉ Menu").on_hover_text("Open Lagoon (or right-click the canvas)").clicked() {
-                    let c = Pos2::new(self.last_canvas.left() + 150.0, self.last_canvas.top() + 150.0);
-                    self.lagoon = Some(crate::app::LagoonState { center: c });
-                }
-                // colour swatches
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(46.0, 26.0), Sense::click());
-                let painter = ui.painter().clone();
-                let bg_c = Color32::from_rgb(self.bg[0], self.bg[1], self.bg[2]);
-                let fg_c = Color32::from_rgb(self.fg[0], self.fg[1], self.fg[2]);
-                painter.circle_filled(Pos2::new(rect.right() - 10.0, rect.center().y + 2.0), 9.0, bg_c);
-                painter.circle_stroke(Pos2::new(rect.right() - 10.0, rect.center().y + 2.0), 9.0, Stroke::new(1.0, Color32::from_gray(90)));
-                painter.circle_filled(Pos2::new(rect.left() + 11.0, rect.center().y - 2.0), 10.0, fg_c);
-                painter.circle_stroke(Pos2::new(rect.left() + 11.0, rect.center().y - 2.0), 10.0, Stroke::new(1.0, Color32::from_gray(90)));
-                if resp.on_hover_text("Foreground / background colours — click to open Color Editor").clicked() {
-                    self.show_color_editor = true;
-                }
-                // quick size / opacity for the active brush
-                let params = self.active_params_mut();
-                ui.spacing_mut().slider_width = 80.0;
-                ui.add(egui::Slider::new(&mut params.opacity, 0.01..=1.0).show_value(false).text("Opacity"));
-                ui.add(egui::Slider::new(&mut params.size, 1.0..=300.0).logarithmic(true).show_value(true).text("Size"));
-                ui.label(egui::RichText::new(self.active_brush_name()).color(MUTED).size(12.0));
-                ui.separator();
-                if ui.selectable_label(self.sym, "Symmetry").on_hover_text("Mirror brush strokes vertically").clicked() {
-                    self.sym = !self.sym;
-                }
-                if ui.selectable_label(self.show_layers, "Layers").clicked() {
-                    self.show_layers = !self.show_layers;
-                }
-            });
         });
         let _ = ctx;
     }
@@ -453,11 +591,13 @@ impl SketchApp {
 
     pub fn ui_brush_palette(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         self.ensure_previews(ctx);
+        ui.set_width(82.0);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("BRUSHES").size(10.0).color(MUTED).strong());
+            ui.add_space(1.0);
+            ui.label(egui::RichText::new("BRUSHES").size(8.0).color(MUTED).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add(egui::Button::new(egui::RichText::new("⋯").size(13.0)).frame(false))
+                    .add(egui::Button::new(egui::RichText::new("⚙").size(12.0)).frame(false))
                     .on_hover_text("Open the Brush Library")
                     .clicked()
                 {
@@ -465,33 +605,26 @@ impl SketchApp {
                 }
             });
         });
-        ui.add_space(2.0);
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::Grid::new("palette_grid").num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
+        ui.add_space(1.0);
+        ui.separator();
+        ui.add_space(1.0);
+        egui::ScrollArea::vertical().id_salt("palette_scroll").max_height(430.0).show(ui, |ui| {
+            egui::Grid::new("palette_grid").num_columns(2).spacing([2.0, 2.0]).show(ui, |ui| {
                 for i in 0..self.presets.len() {
                     let selected = self.tool == Tool::Brush && self.brush_idx == i;
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(40.0, 36.0), Sense::click());
                     let painter = ui.painter().clone();
-                    let bg = if selected {
-                        Color32::from_rgb(0xD3, 0xE6, 0xF8)
+                    if selected {
+                        painter.rect_filled(rect, 3, Color32::from_rgb(0xD8, 0xE7, 0xF6));
+                        painter.rect_stroke(rect, 3, Stroke::new(1.2, ACCENT), StrokeKind::Inside);
                     } else if resp.hovered() {
-                        Color32::from_rgb(0xE7, 0xEB, 0xEF)
-                    } else {
-                        Color32::WHITE
-                    };
-                    painter.rect_filled(rect, 4, bg);
-                    painter.rect_stroke(
-                        rect,
-                        4,
-                        Stroke::new(if selected { 1.6 } else { 1.0 }, if selected { ACCENT } else { BORDER }),
-                        StrokeKind::Inside,
-                    );
-                    if let Some(tex) = self.preview_tex.get(&i) {
-                        let img = egui::Image::new((tex.id(), Vec2::new(28.0, 24.0)));
-                        img.paint_at(ui, Rect::from_center_size(rect.center(), Vec2::new(28.0, 24.0)));
+                        painter.rect_filled(rect, 3, Color32::from_rgb(0xE7, 0xEA, 0xEE));
                     }
-                    let resp = resp.on_hover_text(self.presets[i].name.clone());
-                    if resp.clicked() {
+                    if let Some(tex) = self.preview_tex.get(&i) {
+                        let img = egui::Image::new((tex.id(), Vec2::new(36.0, 26.0)));
+                        img.paint_at(ui, Rect::from_center_size(rect.center(), Vec2::new(36.0, 26.0)));
+                    }
+                    if resp.on_hover_text(self.presets[i].name.clone()).clicked() {
                         self.brush_idx = i;
                         self.tool = Tool::Brush;
                         self.crop_rect = None;
@@ -501,6 +634,16 @@ impl SketchApp {
                     }
                 }
             });
+        });
+        ui.add_space(2.0);
+        ui.separator();
+        ui.horizontal(|ui| {
+            let resp = ui
+                .add(egui::Button::new(egui::RichText::new("⌄").size(13.0)).frame(false))
+                .on_hover_text("More brushes — open the Brush Library");
+            if resp.clicked() {
+                self.show_brush_library = true;
+            }
         });
     }
 
@@ -574,17 +717,6 @@ impl SketchApp {
     }
 
     pub fn ui_layers_panel(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        ui.horizontal(|ui| {
-            ui.add_space(1.0);
-            ui.label(egui::RichText::new("LAYERS").size(10.5).color(MUTED).strong());
-            let gap = (ui.available_width() - 24.0).max(0.0);
-            ui.add_space(gap);
-            if ui.add(egui::Button::new(egui::RichText::new("✕").size(11.0)).frame(false)).on_hover_text("Close panel").clicked() {
-                self.show_layers = false;
-            }
-        });
-        ui.add_space(2.0);
-
         // action buttons
         ui.horizontal(|ui| {
             if ui.small_button("+").on_hover_text("Add layer").clicked() {
@@ -762,33 +894,6 @@ impl SketchApp {
         }
     }
 
-    // ---------------- status bar ----------------
-
-    pub fn ui_status(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let now = ctx.input(|i| i.time);
-        let msg = if !self.status.is_empty() && (self.status_time == f64::MAX || now < self.status_time) {
-            self.status.clone()
-        } else {
-            self.tool.hint().to_string()
-        };
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(msg).size(11.5).color(MUTED));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(format!("Zoom {:.0}%", self.zoom * 100.0)).size(11.5).color(MUTED));
-                ui.separator();
-                ui.label(egui::RichText::new(format!("{} × {}", self.doc.width, self.doc.height)).size(11.5).color(MUTED));
-                ui.separator();
-                if let Some((x, y)) = self.cursor_doc {
-                    ui.label(egui::RichText::new(format!("x:{:.0}  y:{:.0}", x, y)).size(11.5).color(MUTED));
-                    ui.separator();
-                }
-                let layer_name = self.doc.layers.get(self.doc.active).map(|l| l.name.clone()).unwrap_or_default();
-                ui.label(egui::RichText::new(format!("Layer: {}", layer_name)).size(11.5).color(MUTED));
-                ui.separator();
-                ui.label(egui::RichText::new(format!("Brush: {}", self.active_brush_name())).size(11.5).color(MUTED));
-            });
-        });
-    }
 }
 
 /// Convert a current foreground colour to HSV and back (used when editing palette entries).

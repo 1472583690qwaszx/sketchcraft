@@ -872,3 +872,164 @@ pub fn fill_selection(layer: &mut Layer, w: usize, h: usize, mask: &[u8], color:
     }
     b
 }
+
+/// A rectangular piece of pixels lifted from a layer (copy / cut / paste / transforms).
+/// `mask` holds 0/255 coverage for every pixel of the clip; `ox`/`oy` remember where the
+/// clip was taken from so pasting drops it back in place.
+#[derive(Clone)]
+pub struct Clip {
+    pub w: usize,
+    pub h: usize,
+    pub rgba: Vec<u8>,
+    pub mask: Vec<u8>,
+    pub ox: i64,
+    pub oy: i64,
+}
+
+/// Lift the masked pixels inside `bounds` off `layer`.
+pub fn extract_clip(layer: &Layer, w: usize, h: usize, bounds: BBox, mask: Option<&[u8]>) -> Clip {
+    let (x0, y0) = (bounds.0.min(w), bounds.1.min(h));
+    let (x1, y1) = (bounds.2.min(w).max(x0), bounds.3.min(h).max(y0));
+    let cw = x1 - x0;
+    let ch = y1 - y0;
+    let mut rgba = vec![0u8; cw * ch * 4];
+    let mut m = vec![0u8; cw * ch];
+    for y in 0..ch {
+        for x in 0..cw {
+            let sx = x0 + x;
+            let sy = y0 + y;
+            let inside = match mask {
+                Some(ms) if ms.len() == w * h => ms[sy * w + sx] > 127,
+                _ => true,
+            };
+            if !inside {
+                continue;
+            }
+            let si = (sy * w + sx) * 4;
+            let di = (y * cw + x) * 4;
+            rgba[di..di + 4].copy_from_slice(&layer.px[si..si + 4]);
+            m[y * cw + x] = 255;
+        }
+    }
+    Clip { w: cw, h: ch, rgba, mask: m, ox: x0 as i64, oy: y0 as i64 }
+}
+
+/// Composite a clip onto `layer` with its top-left at `(ox, oy)`.
+/// Returns the changed bounding box and the selection that matches the pasted pixels.
+pub fn paste_clip(layer: &mut Layer, w: usize, h: usize, clip: &Clip, ox: i64, oy: i64) -> (Option<BBox>, Option<Selection>) {
+    let mut b: Option<BBox> = None;
+    let mut full = vec![0u8; w * h];
+    for cy in 0..clip.h {
+        for cx in 0..clip.w {
+            if clip.mask[cy * clip.w + cx] <= 127 {
+                continue;
+            }
+            let dx = ox + cx as i64;
+            let dy = oy + cy as i64;
+            if dx < 0 || dy < 0 || dx >= w as i64 || dy >= h as i64 {
+                continue;
+            }
+            let (ux, uy) = (dx as usize, dy as usize);
+            let si = (cy * clip.w + cx) * 4;
+            let a = clip.rgba[si + 3] as f32 / 255.0;
+            if a > 0.0 {
+                let di = (uy * w + ux) * 4;
+                blend_over(
+                    &mut layer.px,
+                    di,
+                    [
+                        clip.rgba[si] as f32 / 255.0,
+                        clip.rgba[si + 1] as f32 / 255.0,
+                        clip.rgba[si + 2] as f32 / 255.0,
+                    ],
+                    a,
+                );
+            }
+            full[uy * w + ux] = 255;
+            union_bbox(&mut b, (ux, uy, ux + 1, uy + 1));
+        }
+    }
+    (b, Selection::from_mask(full, w, h))
+}
+
+fn union_bbox(b: &mut Option<BBox>, n: BBox) {
+    match b {
+        None => *b = Some(n),
+        Some(o) => {
+            o.0 = o.0.min(n.0);
+            o.1 = o.1.min(n.1);
+            o.2 = o.2.max(n.2);
+            o.3 = o.3.max(n.3);
+        }
+    }
+}
+
+/// Mirror a clip left/right.
+pub fn flip_clip_h(c: &Clip) -> Clip {
+    let mut rgba = vec![0u8; c.w * c.h * 4];
+    let mut mask = vec![0u8; c.w * c.h];
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let sx = c.w - 1 - x;
+            let di = (y * c.w + x) * 4;
+            let si = (y * c.w + sx) * 4;
+            rgba[di..di + 4].copy_from_slice(&c.rgba[si..si + 4]);
+            mask[y * c.w + x] = c.mask[y * c.w + sx];
+        }
+    }
+    Clip { w: c.w, h: c.h, rgba, mask, ox: c.ox, oy: c.oy }
+}
+
+/// Mirror a clip top/bottom.
+pub fn flip_clip_v(c: &Clip) -> Clip {
+    let mut rgba = vec![0u8; c.w * c.h * 4];
+    let mut mask = vec![0u8; c.w * c.h];
+    for y in 0..c.h {
+        let sy = c.h - 1 - y;
+        for x in 0..c.w {
+            let di = (y * c.w + x) * 4;
+            let si = (sy * c.w + x) * 4;
+            rgba[di..di + 4].copy_from_slice(&c.rgba[si..si + 4]);
+            mask[y * c.w + x] = c.mask[sy * c.w + x];
+        }
+    }
+    Clip { w: c.w, h: c.h, rgba, mask, ox: c.ox, oy: c.oy }
+}
+
+/// Rotate a clip by 90° clockwise (width and height swap).
+pub fn rotate_clip_cw(c: &Clip) -> Clip {
+    let nw = c.h;
+    let nh = c.w;
+    let mut rgba = vec![0u8; nw * nh * 4];
+    let mut mask = vec![0u8; nw * nh];
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let nx = c.h - 1 - y;
+            let ny = x;
+            let si = (y * c.w + x) * 4;
+            let di = (ny * nw + nx) * 4;
+            rgba[di..di + 4].copy_from_slice(&c.rgba[si..si + 4]);
+            mask[ny * nw + nx] = c.mask[y * c.w + x];
+        }
+    }
+    Clip { w: nw, h: nh, rgba, mask, ox: c.ox, oy: c.oy }
+}
+
+/// Rotate a clip by 90° counter-clockwise (width and height swap).
+pub fn rotate_clip_ccw(c: &Clip) -> Clip {
+    let nw = c.h;
+    let nh = c.w;
+    let mut rgba = vec![0u8; nw * nh * 4];
+    let mut mask = vec![0u8; nw * nh];
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let nx = y;
+            let ny = c.w - 1 - x;
+            let si = (y * c.w + x) * 4;
+            let di = (ny * nw + nx) * 4;
+            rgba[di..di + 4].copy_from_slice(&c.rgba[si..si + 4]);
+            mask[ny * nw + nx] = c.mask[y * c.w + x];
+        }
+    }
+    Clip { w: nw, h: nh, rgba, mask, ox: c.ox, oy: c.oy }
+}

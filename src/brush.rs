@@ -443,7 +443,11 @@ fn single_dab(
     touched
 }
 
-/// One smudge dab: pulls a carried colour across the layer and refreshes it from what is under the dab.
+/// One smudge dab: drags the pigment that was under the previous dab position onto the
+/// current dab position (displacement model). `shift` is the vector from the previous dab
+/// centre to this one; the source pixels are shifted by `-shift` before being blended in
+/// with the dab's soft coverage. A snapshot of the source region is taken first so a dab
+/// never feeds on its own output.
 fn smudge_single(
     layer: &mut Layer,
     ctx: &DabCtx,
@@ -451,9 +455,13 @@ fn smudge_single(
     cy: f32,
     radius: f32,
     params: &BrushParams,
-    carry: &mut [f32; 4],
+    shift: (f32, f32),
     angle_rad: f32,
 ) -> Option<BBox> {
+    let (sx, sy) = shift;
+    if sx.abs() < 0.05 && sy.abs() < 0.05 {
+        return None;
+    }
     let w = ctx.w;
     let h = ctx.h;
     let aspect = params.roundness.max(0.05);
@@ -466,15 +474,75 @@ fn smudge_single(
     if x0 >= x1 || y0 >= y1 {
         return None;
     }
+    // Snapshot the source window (dest bbox shifted by -shift, one extra pixel for bilinear).
+    let src_x0 = ((x0 as f32 - sx) - 1.0).floor() as i64;
+    let src_y0 = ((y0 as f32 - sy) - 1.0).floor() as i64;
+    let src_x1 = (((x1 - 1) as f32 - sx) + 2.0).ceil() as i64;
+    let src_y1 = (((y1 - 1) as f32 - sy) + 2.0).ceil() as i64;
+    let sw = (src_x1 - src_x0).max(1) as usize;
+    let sh = (src_y1 - src_y0).max(1) as usize;
+    let mut snap = vec![0u8; sw * sh * 4];
+    for yy in 0..sh {
+        let ly = src_y0 + yy as i64;
+        if ly < 0 || ly >= h as i64 {
+            continue;
+        }
+        let row = ly as usize * w;
+        for xx in 0..sw {
+            let lx = src_x0 + xx as i64;
+            if lx < 0 || lx >= w as i64 {
+                continue;
+            }
+            let si = (row + lx as usize) * 4;
+            let di = (yy * sw + xx) * 4;
+            snap[di..di + 4].copy_from_slice(&layer.px[si..si + 4]);
+        }
+    }
+    // Premultiplied bilinear fetch from the snapshot, in layer pixel coordinates
+    // (pixel centres sit at integer + 0.5).
+    let fetch = |fx: f32, fy: f32| -> [f32; 4] {
+        let u = fx - 0.5;
+        let v = fy - 0.5;
+        let ix = u.floor();
+        let iy = v.floor();
+        let tx = u - ix;
+        let ty = v - iy;
+        let at = |gx: i64, gy: i64| -> [f32; 4] {
+            let xx = gx - src_x0;
+            let yy = gy - src_y0;
+            if xx < 0 || yy < 0 || xx >= sw as i64 || yy >= sh as i64 {
+                return [0.0; 4];
+            }
+            let i = (yy as usize * sw + xx as usize) * 4;
+            let a = snap[i + 3] as f32 / 255.0;
+            [
+                snap[i] as f32 / 255.0 * a,
+                snap[i + 1] as f32 / 255.0 * a,
+                snap[i + 2] as f32 / 255.0 * a,
+                a,
+            ]
+        };
+        let c00 = at(ix as i64, iy as i64);
+        let c10 = at(ix as i64 + 1, iy as i64);
+        let c01 = at(ix as i64, iy as i64 + 1);
+        let c11 = at(ix as i64 + 1, iy as i64 + 1);
+        let mut out = [0.0f32; 4];
+        for c in 0..4 {
+            let top = c00[c] * (1.0 - tx) + c10[c] * tx;
+            let bot = c01[c] * (1.0 - tx) + c11[c] * tx;
+            out[c] = top * (1.0 - ty) + bot * ty;
+        }
+        out
+    };
+
     let (sin_a, cos_a) = angle_rad.sin_cos();
     let hd = params.hardness.clamp(0.0, 0.98);
-    let strength = (params.smear.max(0.05) * params.flow).clamp(0.02, 1.0);
-    let mut sum = [0.0f32; 4];
-    let mut wsum = 0.0f32;
+    let strength = (params.smear.max(0.05) * params.flow).clamp(0.03, 1.0);
+    let grain = params.grain;
+    let gscale = params.grain_scale;
     let mut touched: Option<BBox> = None;
     let px = &mut layer.px;
 
-    // Pass 1: mix carried colour in and sample the layer.
     for y in y0..y1 {
         for x in x0..x1 {
             if !ctx.allowed(x, y) {
@@ -489,35 +557,31 @@ fn smudge_single(
                 continue;
             }
             let t = ((1.0 - d) / (1.0 - hd)).clamp(0.0, 1.0);
-            let cov = t * t * (3.0 - 2.0 * t);
+            let mut cov = t * t * (3.0 - 2.0 * t);
+            if grain > 0.0 {
+                cov *= 1.0 - grain * grain_at(x as i32, y as i32, gscale);
+            }
+            let a = (cov * strength).clamp(0.0, 1.0);
+            if a <= 0.0008 {
+                continue;
+            }
+            let s = fetch(x as f32 + 0.5 - sx, y as f32 + 0.5 - sy);
             let i = (y * w + x) * 4;
-            let dr = px[i] as f32 / 255.0;
-            let dg = px[i + 1] as f32 / 255.0;
-            let db = px[i + 2] as f32 / 255.0;
             let da = px[i + 3] as f32 / 255.0;
-            sum[0] += dr * da * cov;
-            sum[1] += dg * da * cov;
-            sum[2] += db * da * cov;
-            sum[3] += da * cov;
-            wsum += cov;
-
-            let a = cov * strength * 0.55;
-            if a <= 0.001 {
+            let dpr = px[i] as f32 / 255.0 * da;
+            let dpg = px[i + 1] as f32 / 255.0 * da;
+            let dpb = px[i + 2] as f32 / 255.0 * da;
+            let oa = s[3] * a + da * (1.0 - a);
+            if oa <= 0.001 {
                 continue;
             }
-            // Mix straight RGBA towards carry colour.
-            let ca = carry[3];
-            let out_a = a * ca + da * (1.0 - a * ca);
-            if out_a <= 0.001 {
-                continue;
-            }
-            let rr = ((carry[0] * a * ca + dr * da * (1.0 - a * ca)) / out_a).clamp(0.0, 1.0);
-            let gg = ((carry[1] * a * ca + dg * da * (1.0 - a * ca)) / out_a).clamp(0.0, 1.0);
-            let bb = ((carry[2] * a * ca + db * da * (1.0 - a * ca)) / out_a).clamp(0.0, 1.0);
-            let nr = (rr * 255.0 + 0.5) as u8;
-            let ng = (gg * 255.0 + 0.5) as u8;
-            let nb = (bb * 255.0 + 0.5) as u8;
-            let na = (out_a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let or = (s[0] * a + dpr * (1.0 - a)) / oa;
+            let og = (s[1] * a + dpg * (1.0 - a)) / oa;
+            let ob = (s[2] * a + dpb * (1.0 - a)) / oa;
+            let nr = (or.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let ng = (og.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let nb = (ob.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let na = (oa.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
             if px[i] != nr || px[i + 1] != ng || px[i + 2] != nb || px[i + 3] != na {
                 px[i] = nr;
                 px[i + 1] = ng;
@@ -525,17 +589,6 @@ fn smudge_single(
                 px[i + 3] = na;
                 union(&mut touched, (x, y, x + 1, y + 1));
             }
-        }
-    }
-    // Pass 2: refresh the carried colour towards the sampled average.
-    if sum[3] > 0.0001 && wsum > 0.0 {
-        let avg = [sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3], (sum[3] / wsum).min(1.0)];
-        let k = strength.clamp(0.0, 1.0);
-        for c in 0..4 {
-            carry[c] = carry[c] * (1.0 - k) + avg[c] * k;
-        }
-        if carry[3] < 0.01 {
-            carry[3] = 0.0;
         }
     }
     touched
@@ -548,10 +601,15 @@ pub struct Stroke {
     pub opacity: f32,
     pub active: bool,
     pub start: (f32, f32),
+    /// Last point dabs were spaced from (used for the spacing residual).
     pub last: (f32, f32),
+    /// Last raw input point (control point of the pending quadratic segment).
+    pub prev_in: (f32, f32),
+    /// Current end of the smoothed path (a midpoint between consecutive raw inputs).
+    pub cur: (f32, f32),
     pub residual: f32,
-    pub carry: [f32; 4],
-    pub carry_init: bool,
+    /// Previous dab centre used by the smudge displacement vector.
+    pub smudge_last: Option<(f32, f32)>,
     pub rng: Rng,
     pub angle_rad: f32,
     pub bbox: Option<BBox>,
@@ -570,9 +628,10 @@ impl Stroke {
             active: false,
             start: (0.0, 0.0),
             last: (0.0, 0.0),
+            prev_in: (0.0, 0.0),
+            cur: (0.0, 0.0),
             residual: 0.0,
-            carry: [0.0, 0.0, 0.0, 0.0],
-            carry_init: false,
+            smudge_last: None,
             rng: Rng::new(seed),
             angle_rad,
             bbox: None,
@@ -590,18 +649,71 @@ impl Stroke {
         self.active = true;
         self.start = (x, y);
         self.last = (x, y);
+        self.prev_in = (x, y);
+        self.cur = (x, y);
         self.residual = 0.0;
-        self.carry_init = false;
+        self.smudge_last = Some((x, y));
         self.bbox = None;
-        let mut b = None;
-        self.one_dab(layer, ctx, x, y, &mut b);
-        if let Some(b) = b {
+        if let Some(b) = self.one_dab(layer, ctx, x, y) {
             union(&mut self.bbox, b);
         }
     }
 
-    /// Continue the stroke to (x, y), leaving evenly spaced dabs along the way.
+    /// Continue the stroke to the next input point `(x, y)`.
+    ///
+    /// Consecutive inputs are joined with a midpoint quadratic spline: the path runs from the
+    /// previous midpoint through the previous input (used as control point) to the midpoint
+    /// between the previous input and the new one. This cuts every corner smoothly and keeps
+    /// the direction continuous, so thin brushes no longer show straight polyline segments
+    /// between sparse pointer samples. The last half segment is completed by [`Stroke::finish`].
     pub fn to(&mut self, layer: &mut Layer, ctx: &DabCtx, x: f32, y: f32) {
+        if !self.active {
+            self.begin(layer, ctx, x, y);
+            return;
+        }
+        let c = self.prev_in;
+        if (c.0 - x).abs() < 0.05 && (c.1 - y).abs() < 0.05 {
+            return;
+        }
+        let p0 = self.cur;
+        let mid = ((c.0 + x) * 0.5, (c.1 + y) * 0.5);
+        self.emit_quad(layer, ctx, p0, c, mid);
+        self.cur = mid;
+        self.prev_in = (x, y);
+    }
+
+    /// Complete the pending half segment up to the final input point (call on pointer up).
+    pub fn finish(&mut self, layer: &mut Layer, ctx: &DabCtx) {
+        if !self.active {
+            return;
+        }
+        let c = self.prev_in;
+        let p0 = self.cur;
+        if (p0.0 - c.0).abs() > 0.01 || (p0.1 - c.1).abs() > 0.01 {
+            self.emit_quad(layer, ctx, p0, c, c);
+            self.cur = c;
+            self.last = c;
+        }
+    }
+
+    /// Lay dabs along one quadratic Bezier `p0 -> (control) c -> p2`.
+    fn emit_quad(&mut self, layer: &mut Layer, ctx: &DabCtx, p0: (f32, f32), c: (f32, f32), p2: (f32, f32)) {
+        let len = (c.0 - p0.0).hypot(c.1 - p0.1) + (p2.0 - c.0).hypot(p2.1 - c.1);
+        if len < 0.05 {
+            return;
+        }
+        let steps = ((len / 2.5).ceil() as usize).clamp(2, 128);
+        for i in 1..=steps {
+            let t = i as f32 / steps as f32;
+            let mt = 1.0 - t;
+            let x = mt * mt * p0.0 + 2.0 * mt * t * c.0 + t * t * p2.0;
+            let y = mt * mt * p0.1 + 2.0 * mt * t * c.1 + t * t * p2.1;
+            self.emit_to(layer, ctx, x, y);
+        }
+    }
+
+    /// Leave evenly spaced dabs along the straight segment from `last` to `(x, y)`.
+    fn emit_to(&mut self, layer: &mut Layer, ctx: &DabCtx, x: f32, y: f32) {
         if !self.active {
             self.begin(layer, ctx, x, y);
             return;
@@ -621,21 +733,19 @@ impl Stroke {
         let nx = dx / dist;
         let ny = dy / dist;
         let mut traveled = step - self.residual.min(step);
-        let mut b = None;
         while traveled <= dist {
             let px = lx + nx * traveled;
             let py = ly + ny * traveled;
-            self.one_dab(layer, ctx, px, py, &mut b);
+            if let Some(b) = self.one_dab(layer, ctx, px, py) {
+                union(&mut self.bbox, b);
+            }
             traveled += step;
         }
         self.residual = dist - (traveled - step);
         self.last = (x, y);
-        if let Some(b) = b {
-            union(&mut self.bbox, b);
-        }
     }
 
-    fn one_dab(&mut self, layer: &mut Layer, ctx: &DabCtx, x: f32, y: f32, acc: &mut Option<BBox>) {
+    fn one_dab(&mut self, layer: &mut Layer, ctx: &DabCtx, x: f32, y: f32) -> Option<BBox> {
         let mut r = self.params.size * 0.5;
         if self.params.size_jitter > 0.0 {
             let j = self.params.size_jitter;
@@ -658,43 +768,44 @@ impl Stroke {
             py += (self.rng.f32() - 0.5) * 2.0 * s;
         }
         let alpha = (flow * self.opacity).clamp(0.0, 1.0);
-        let mut paint = |cx: f32, cy: f32| -> Option<BBox> {
-            match self.blend {
-                DabBlend::Paint | DabBlend::Erase => {
-                    single_dab(layer, ctx, cx, cy, r, self.rgb, &self.params, alpha, angle, self.stamp.as_deref(), 0)
-                }
-                DabBlend::Smudge => {
-                    if !self.carry_init {
-                        // Seed the carried colour from the pixel under the cursor.
-                        let ix = cx.floor() as i64;
-                        let iy = cy.floor() as i64;
-                        if ix >= 0 && iy >= 0 && (ix as usize) < ctx.w && (iy as usize) < ctx.h {
-                            let i = (iy as usize * ctx.w + ix as usize) * 4;
-                            self.carry = [
-                                layer.px[i] as f32 / 255.0,
-                                layer.px[i + 1] as f32 / 255.0,
-                                layer.px[i + 2] as f32 / 255.0,
-                                layer.px[i + 3] as f32 / 255.0,
-                            ];
-                        }
-                        self.carry_init = true;
-                    }
-                    let mut c = self.carry;
-                    let res = smudge_single(layer, ctx, cx, cy, r, &self.params, &mut c, angle);
-                    self.carry = c;
-                    res
-                }
-            }
+        let shift = if self.blend == DabBlend::Smudge {
+            self.smudge_last.map(|(lx, ly)| (px - lx, py - ly))
+        } else {
+            None
         };
-        if let Some(b) = paint(px, py) {
-            union(acc, b);
-        }
-        if self.sym && ctx.w > 1 {
-            let mx = (ctx.w as f32) - px;
-            if let Some(b) = paint(mx, py) {
-                union(acc, b);
+        let sym = self.sym;
+        let mut acc: Option<BBox> = None;
+        {
+            let blend = self.blend;
+            let rgb = self.rgb;
+            let params = &self.params;
+            let stamp = self.stamp.as_deref();
+            let mut paint = |cx: f32, cy: f32, sh: Option<(f32, f32)>| -> Option<BBox> {
+                match blend {
+                    DabBlend::Paint | DabBlend::Erase => {
+                        single_dab(layer, ctx, cx, cy, r, rgb, params, alpha, angle, stamp, 0)
+                    }
+                    DabBlend::Smudge => match sh {
+                        Some(s) => smudge_single(layer, ctx, cx, cy, r, params, s, angle),
+                        None => None,
+                    },
+                }
+            };
+            if let Some(b) = paint(px, py, shift) {
+                union(&mut acc, b);
+            }
+            if sym && ctx.w > 1 {
+                let mx = (ctx.w as f32) - px;
+                let msh = shift.map(|(sx, sy)| (-sx, sy));
+                if let Some(b) = paint(mx, py, msh) {
+                    union(&mut acc, b);
+                }
             }
         }
+        if self.blend == DabBlend::Smudge {
+            self.smudge_last = Some((px, py));
+        }
+        acc
     }
 }
 
@@ -735,6 +846,7 @@ pub fn preview_brush(w: usize, h: usize, params: &BrushParams, rgb: [u8; 3], sta
             s.to(&mut layer, &ctx, x, yy);
             i += 1;
         }
+        s.finish(&mut layer, &ctx);
         return layer.px;
     }
     if blend == DabBlend::Smudge {
@@ -764,6 +876,7 @@ pub fn preview_brush(w: usize, h: usize, params: &BrushParams, rgb: [u8; 3], sta
             s.to(&mut layer, &ctx, x, yy);
             i += 1;
         }
+        s.finish(&mut layer, &ctx);
         return layer.px;
     }
 
@@ -780,5 +893,6 @@ pub fn preview_brush(w: usize, h: usize, params: &BrushParams, rgb: [u8; 3], sta
         s.to(&mut layer, &ctx, x, yy);
         i += 1;
     }
+    s.finish(&mut layer, &ctx);
     layer.px
 }

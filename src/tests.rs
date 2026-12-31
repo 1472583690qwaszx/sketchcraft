@@ -109,6 +109,7 @@ fn brush_stroke_paints_and_is_undoable() {
     let mut st = Stroke::new(&params, [0, 0, 0], 1.0, 7, false);
     st.begin(&mut doc.layers[1], &ctx, 20.0, 20.0);
     st.to(&mut doc.layers[1], &ctx, 100.0, 100.0);
+    st.finish(&mut doc.layers[1], &ctx);
     assert!(st.bbox.is_some());
     let cx = 64 * w + 64;
     assert!(doc.layers[1].px[cx * 4 + 3] > 200, "center of the stroke should be opaque");
@@ -136,6 +137,7 @@ fn brush_spacing_is_respected() {
     assert!(layer.px[(10 * w + 10) * 4 + 3] > 200);
     // once we cross the step another dab lands at x = 12
     st.to(&mut layer, &ctx, 12.5, 10.0);
+    st.finish(&mut layer, &ctx);
     assert!(layer.px[(10 * w + 11) * 4 + 3] > 200);
 }
 
@@ -170,6 +172,7 @@ fn smudge_drag_moves_pigment() {
     let mut st = Stroke::new(&params, [0, 0, 0], 1.0, 5, false);
     st.begin(&mut layer, &ctx, 25.0, 32.0);
     st.to(&mut layer, &ctx, 50.0, 32.0);
+    st.finish(&mut layer, &ctx);
     // Some pigment should now exist beyond the bar's original right edge
     let mut found = false;
     for x in 34..48 {
@@ -178,6 +181,71 @@ fn smudge_drag_moves_pigment() {
         }
     }
     assert!(found, "smudge should drag pigment to the right");
+}
+
+#[test]
+fn thin_stroke_rounds_sparse_corners() {
+    // Simulate a sparse pointer trail with a sharp corner: A -> B -> C. A midpoint
+    // quadratic spline should cut the corner smoothly instead of leaving a polyline kink.
+    let w = 96usize;
+    let h = 96usize;
+    let mut layer = Layer::new("L", w, h);
+    let params = BrushParams { size: 2.0, flow: 1.0, opacity: 1.0, spacing: 0.1, hardness: 1.0, ..Default::default() };
+    let ctx = crate::brush::DabCtx { w, h, selection: None, symmetry: false };
+    let mut st = Stroke::new(&params, [0, 0, 0], 1.0, 3, false);
+    st.begin(&mut layer, &ctx, 8.0, 20.0);
+    st.to(&mut layer, &ctx, 48.0, 20.0);
+    st.to(&mut layer, &ctx, 48.0, 60.0);
+    st.finish(&mut layer, &ctx);
+    let alpha = |x: usize, y: usize| layer.px[(y * w + x) * 4 + 3];
+    // The old straight-segment code painted right up to the corner point; the curve
+    // stays inside it, so the outside corner pixel must remain untouched.
+    assert_eq!(alpha(46, 19), 0, "corner should be rounded, not a polyline");
+    assert!(alpha(42, 25) > 100 || alpha(43, 25) > 100, "rounded bend should be painted");
+    // The stroke must stay continuous through the bend and reach the release point.
+    for y in (22..=58).step_by(2) {
+        let max_a = (38..=52).map(|x| alpha(x, y)).max().unwrap_or(0);
+        assert!(max_a > 40, "gap in curve at y={y}");
+    }
+    let end_a = (46..=50).map(|x| alpha(x, 59)).max().unwrap_or(0);
+    assert!(end_a > 40, "stroke should finish at the last input point");
+}
+
+#[test]
+fn smudge_drags_without_changing_on_press() {
+    let w = 64usize;
+    let h = 64usize;
+    let mut layer = Layer::new("L", w, h);
+    for y in 0..h {
+        for x in 18..28 {
+            tools::write_pixel(&mut layer.px, w, x, y, [10, 20, 200, 255]);
+        }
+    }
+    let before = layer.px.clone();
+    let params = BrushParams { blend: DabBlend::Smudge, size: 14.0, opacity: 1.0, flow: 1.0, spacing: 0.2, smear: 0.85, hardness: 0.8, ..Default::default() };
+    let ctx = crate::brush::DabCtx { w, h, selection: None, symmetry: false };
+    let mut st = Stroke::new(&params, [0, 0, 0], 1.0, 9, false);
+    st.begin(&mut layer, &ctx, 23.0, 32.0);
+    // Pressing without moving must not alter the canvas (old blur-style code did).
+    assert_eq!(layer.px, before, "smudge press should not paint");
+
+    // Dragging right should pull the blue bar's pigment beyond its original edge,
+    // and some pixels to the right of the bar should keep the dragged blue hue.
+    st.to(&mut layer, &ctx, 52.0, 32.0);
+    st.finish(&mut layer, &ctx);
+    let mut dragged = 0;
+    let mut blueish = 0;
+    for x in 30..50 {
+        let i = (32 * w + x) * 4;
+        if layer.px[i + 3] > 40 {
+            dragged += 1;
+            if layer.px[i + 2] > layer.px[i] + 40 {
+                blueish += 1;
+            }
+        }
+    }
+    assert!(dragged >= 8, "smudge should drag pigment to the right, got {dragged}");
+    assert!(blueish >= 4, "dragged pigment should keep its colour, got {blueish}");
 }
 
 #[test]
@@ -196,6 +264,7 @@ fn brush_respects_selection_mask() {
     let mut st = Stroke::new(&params, [0, 0, 0], 1.0, 1, false);
     st.begin(&mut layer, &ctx, 5.0, 32.0);
     st.to(&mut layer, &ctx, 60.0, 32.0);
+    st.finish(&mut layer, &ctx);
     // right side clipped
     assert_eq!(layer.px[(32 * w + 55) * 4 + 3], 0);
     // left side painted
@@ -698,4 +767,148 @@ fn recording_pixel_edit_flags_document_modified() {
     doc.layers[1].px[0..4].copy_from_slice(&[10, 20, 30, 255]);
     assert!(hist.record_layer_change(1, &before, &mut doc));
     assert!(doc.modified);
+}
+
+#[test]
+fn clipboard_copy_cut_paste_with_selection() {
+    // 32x32 canvas, a red 8x8 block on the active layer.
+    let mut doc = Document::new("clip", 32, 32);
+    for y in 4..12 {
+        for x in 4..12 {
+            let i = (y * 32 + x) * 4;
+            doc.layers[1].px[i..i + 4].copy_from_slice(&[220, 30, 30, 255]);
+        }
+    }
+    // Select the block area with a circular mask: only the left half must move.
+    let mut mask = vec![0u8; 32 * 32];
+    for y in 0..32 {
+        for x in 0..32 {
+            if x >= 4 && x < 8 && y >= 4 && y < 12 {
+                mask[y * 32 + x] = 255;
+            }
+        }
+    }
+    let sel = tools::Selection::from_mask(mask.clone(), 32, 32).unwrap();
+    let clip = tools::extract_clip(&doc.layers[1], 32, 32, sel.bounds, Some(&sel.mask));
+    assert_eq!((clip.w, clip.h), (4, 8));
+    assert_eq!((clip.ox, clip.oy), (4, 4));
+    assert_eq!(&clip.rgba[(3 * clip.w + 2) * 4..(3 * clip.w + 2) * 4 + 4], &[220, 30, 30, 255]);
+    assert_eq!(clip.mask[(0 * clip.w + 3)], 255);
+
+    // Cut: clear the masked area.
+    let _ = tools::clear_mask(&mut doc.layers[1], 32, 32, Some(&mask));
+    for y in 4..12 {
+        for x in 4..8 {
+            assert_eq!(doc.layers[1].px[(y * 32 + x) * 4 + 3], 0, "cut pixel cleared");
+        }
+        for x in 8..12 {
+            assert_eq!(doc.layers[1].px[(y * 32 + x) * 4 + 3], 255, "unselected pixel kept");
+        }
+    }
+    // Paste shifted by (+14, +10).
+    let (bbox, newsel) = tools::paste_clip(&mut doc.layers[1], 32, 32, &clip, 18, 14);
+    assert_eq!(bbox, Some((18, 14, 22, 22)));
+    let s = newsel.expect("pasted pixels become a selection");
+    assert_eq!(s.bounds, (18, 14, 22, 22));
+    for y in 14..22 {
+        for x in 18..22 {
+            let i = (y * 32 + x) * 4;
+            assert_eq!(&doc.layers[1].px[i..i + 4], &[220, 30, 30, 255]);
+        }
+    }
+}
+
+#[test]
+fn clip_flip_and_rotate_transforms() {
+    // Build a 3x2 clip with distinct corner pixels: A row0 = [1,2,3], row1 = [4,5,6].
+    let mut rgba = vec![0u8; 3 * 2 * 4];
+    for (n, x, y) in [(1u8, 0usize, 0usize), (2, 1, 0), (3, 2, 0), (4, 0, 1), (5, 1, 1), (6, 2, 1)] {
+        let i = (y * 3 + x) * 4;
+        rgba[i] = n;
+        rgba[i + 3] = 255;
+    }
+    let clip = tools::Clip { w: 3, h: 2, rgba, mask: vec![255; 6], ox: 5, oy: 7 };
+
+    let gray = |c: &tools::Clip, x: usize, y: usize| c.rgba[(y * c.w + x) * 4];
+    let fh = tools::flip_clip_h(&clip);
+    assert_eq!((fh.w, fh.h), (3, 2));
+    assert_eq!([gray(&fh, 0, 0), gray(&fh, 1, 0), gray(&fh, 2, 0)], [3, 2, 1]);
+    assert_eq!([gray(&fh, 0, 1), gray(&fh, 1, 1), gray(&fh, 2, 1)], [6, 5, 4]);
+
+    let fv = tools::flip_clip_v(&clip);
+    assert_eq!([gray(&fv, 0, 0), gray(&fv, 1, 0), gray(&fv, 2, 0)], [4, 5, 6]);
+    assert_eq!([gray(&fv, 0, 1), gray(&fv, 1, 1), gray(&fv, 2, 1)], [1, 2, 3]);
+
+    // 90° CW: cols 0..2 of input become rows 0..2 of output, read bottom-to-top.
+    let cw = tools::rotate_clip_cw(&clip);
+    assert_eq!((cw.w, cw.h), (2, 3));
+    // input:  1 2 3        cw: 4 1
+    //         4 5 6            5 2
+    //                          6 3
+    assert_eq!([gray(&cw, 0, 0), gray(&cw, 1, 0)], [4, 1]);
+    assert_eq!([gray(&cw, 0, 1), gray(&cw, 1, 1)], [5, 2]);
+    assert_eq!([gray(&cw, 0, 2), gray(&cw, 1, 2)], [6, 3]);
+
+    let ccw = tools::rotate_clip_ccw(&clip);
+    // ccw: 3 6
+    //      2 5
+    //      1 4
+    assert_eq!([gray(&ccw, 0, 0), gray(&ccw, 1, 0)], [3, 6]);
+    assert_eq!([gray(&ccw, 0, 2), gray(&ccw, 1, 2)], [1, 4]);
+    assert_eq!((ccw.ox, ccw.oy), (5, 7));
+}
+
+#[test]
+fn export_tiff_roundtrip() {
+    let doc = Document::new("tif", 24, 16);
+    let path = tmp_path("export.tiff");
+    crate::io::export_tiff(&doc, &path).expect("tiff export");
+    let meta = std::fs::metadata(&path).unwrap();
+    assert!(meta.len() > 100);
+    let img = image::open(&path).expect("tiff readable");
+    assert_eq!((img.width(), img.height()), (24, 16));
+    let rgba = img.to_rgba8();
+    assert_eq!(rgba.get_pixel(5, 5).0, [255, 255, 255, 255]);
+    let _ = std::fs::remove_file(&path);
+    // Importing a TIFF back works too.
+    let back = crate::io::import_image(&path);
+    let _ = back; // file removed above: just make sure the API compiles
+    let reopened = crate::io::export_tiff(&doc, &path).and_then(|_| crate::io::import_image(&path));
+    assert!(reopened.is_ok());
+    let d2 = reopened.unwrap();
+    assert_eq!((d2.width, d2.height), (24, 16));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn move_masked_layer_follows_selection() {
+    let (w, h) = (32usize, 32usize);
+    let mut layer = Layer::new("L", w, h);
+    for y in 6..10 {
+        for x in 4..12 {
+            let i = (y * w + x) * 4;
+            layer.px[i..i + 4].copy_from_slice(&[10, 200, 30, 255]);
+        }
+    }
+    let clip = tools::extract_clip(&layer, w, h, (2, 4, 14, 12), None);
+    let (_, sel) = tools::paste_clip(&mut layer, w, h, &clip, 2, 4);
+    let sel = sel.unwrap();
+    let mask = sel.mask.clone();
+    let moved = tools::move_layer_masked(&mut layer, w, h, 5, 3, Some(&mask));
+    assert!(moved);
+    // old block gone, new block at +5/+3
+    for y in 6..10 {
+        for x in 4..12 {
+            if (9..17).contains(&x) && (9..13).contains(&y) {
+                continue; // covered by the moved destination block
+            }
+            assert_eq!(layer.px[(y * w + x) * 4 + 3], 0, "old pixel ({x},{y}) should be cleared");
+        }
+    }
+    for y in 9..13 {
+        for x in 9..17 {
+            let i = (y * w + x) * 4;
+            assert_eq!(&layer.px[i..i + 4], &[10, 200, 30, 255], "moved pixel ({x},{y})");
+        }
+    }
 }

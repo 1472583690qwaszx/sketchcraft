@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static SHOT_DONE: AtomicBool = AtomicBool::new(false);
 
-pub const WORKSPACE_BG: Color32 = Color32::from_rgb(0xD5, 0xD8, 0xDD);
+pub const WORKSPACE_BG: Color32 = Color32::from_rgb(0xF6, 0xF6, 0xF6);
 pub const CHECKER_A: Color32 = Color32::from_rgb(255, 255, 255);
 pub const CHECKER_B: Color32 = Color32::from_rgb(228, 230, 233);
 
@@ -25,7 +25,17 @@ pub enum DialogKind {
     OpenImage,
     SaveProject,
     ExportPng,
+    ExportTiff,
     OpenBrushes,
+}
+
+/// In-place transforms available from the Image menu.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TransformKind {
+    FlipH,
+    FlipV,
+    Rotate90Cw,
+    Rotate90Ccw,
 }
 
 pub struct DialogState {
@@ -48,6 +58,14 @@ pub struct TextDraft {
 #[derive(Clone)]
 pub struct LagoonState {
     pub center: Pos2,
+}
+
+/// Active drag on the on-canvas Brush Puck (horizontal = size, vertical = opacity).
+#[derive(Clone, Copy)]
+pub struct PuckDrag {
+    pub start: Pos2,
+    pub base_size: f32,
+    pub base_opacity: f32,
 }
 
 pub struct SketchApp {
@@ -106,6 +124,21 @@ pub struct SketchApp {
     pub show_prefs: bool,
     pub show_about: bool,
     pub show_guide: bool,
+    pub show_toolbar: bool,
+    pub show_lagoon: bool,
+    pub show_color_puck: bool,
+    pub show_brush_puck: bool,
+    pub show_brush_palette: bool,
+    pub puck_drag: Option<PuckDrag>,
+    /// Dragging the hue ring around the Color Puck.
+    pub hue_drag: bool,
+    /// Internal clipboard (copy / cut / paste of selection pixels).
+    pub clipboard: Option<crate::tools::Clip>,
+    /// Screen rect of the floating brush palette (excluded from canvas input while drawn).
+    pub palette_rect: Rect,
+    /// Screen rect of the floating Layer Editor window.
+    pub layers_rect: Rect,
+    pub last_title: String,
     pub dialog: Option<DialogState>,
     pub lagoon: Option<LagoonState>,
     pub text_draft: Option<TextDraft>,
@@ -183,11 +216,22 @@ impl SketchApp {
             space_down: false,
             show_brush_library: false,
             show_color_editor: false,
-            show_layers: true,
+            show_layers: false,
             show_custom_colors: false,
             show_prefs: false,
             show_about: false,
             show_guide: false,
+            show_toolbar: true,
+            show_lagoon: true,
+            show_color_puck: true,
+            show_brush_puck: true,
+            show_brush_palette: true,
+            puck_drag: None,
+            hue_drag: false,
+            clipboard: None,
+            palette_rect: Rect::NOTHING,
+            layers_rect: Rect::NOTHING,
+            last_title: String::new(),
             dialog: None,
             lagoon: None,
             text_draft: None,
@@ -441,6 +485,140 @@ impl SketchApp {
         }
     }
 
+    pub fn export_tiff_path(&mut self, ctx: &egui::Context, path: &std::path::Path) -> bool {
+        match io::export_tiff(&self.doc, path) {
+            Ok(()) => {
+                self.toast(ctx, format!("Exported {}", path.display()));
+                true
+            }
+            Err(e) => {
+                self.toast(ctx, e);
+                false
+            }
+        }
+    }
+
+    // ---------- clipboard & transforms ----------
+
+    /// Copy the selection (or the whole active layer when nothing is selected) to the internal clipboard.
+    pub fn copy_selection(&mut self, ctx: &egui::Context) {
+        let w = self.doc.width;
+        let h = self.doc.height;
+        let a = self.doc.active;
+        let bounds = self.selection.as_ref().map(|s| s.bounds).unwrap_or((0, 0, w, h));
+        let mask = self.selection.as_ref().map(|s| s.mask.clone());
+        let clip = tools::extract_clip(&self.doc.layers[a], w, h, bounds, mask.as_deref());
+        let (cw, ch) = (clip.w, clip.h);
+        self.clipboard = Some(clip);
+        // Put a short marker into the system clipboard: egui only delivers Ctrl+V as a
+        // Paste event when the system clipboard holds text, so this keeps the shortcut alive.
+        ctx.copy_text(format!("sketchcraft-clip {cw}x{ch}"));
+        self.toast(ctx, format!("Copied {cw} × {ch} px"));
+    }
+
+    /// Copy, then clear the selected pixels (or the whole active layer when nothing is selected).
+    pub fn cut_selection(&mut self, ctx: &egui::Context) {
+        self.copy_selection(ctx);
+        self.delete_selection(ctx);
+        let dims = self.clipboard.as_ref().map(|c| (c.w, c.h)).unwrap_or((0, 0));
+        self.toast(ctx, format!("Cut {} × {} px", dims.0, dims.1));
+    }
+
+    /// Paste the clipboard into the active layer at its original position and select it.
+    pub fn paste_clipboard(&mut self, ctx: &egui::Context) {
+        let Some(clip) = self.clipboard.clone() else {
+            self.toast(ctx, "Clipboard is empty");
+            return;
+        };
+        let w = self.doc.width;
+        let h = self.doc.height;
+        let a = self.doc.active;
+        let before = match self.begin_layer_edit() {
+            Some(b) => b,
+            None => return,
+        };
+        let (bbox, sel) = {
+            let layer = &mut self.doc.layers[a];
+            tools::paste_clip(layer, w, h, &clip, clip.ox, clip.oy)
+        };
+        self.history.record_layer_change(a, &before, &mut self.doc);
+        if let Some(b) = bbox {
+            self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
+        }
+        self.selection = sel;
+        if let Some(s) = &mut self.selection {
+            s.label = "Pasted";
+            self.tool = Tool::Move;
+        }
+        self.toast(ctx, format!("Pasted {} × {} px", clip.w, clip.h));
+    }
+
+    /// Flip or rotate the selected pixels (or the whole active layer) in place.
+    pub fn transform_selection(&mut self, ctx: &egui::Context, kind: TransformKind) {
+        let w = self.doc.width;
+        let h = self.doc.height;
+        let a = self.doc.active;
+        let had_selection = self.selection.is_some();
+        let bounds = self.selection.as_ref().map(|s| s.bounds).unwrap_or((0, 0, w, h));
+        let mask = self.selection.as_ref().map(|s| s.mask.clone());
+        let clip = tools::extract_clip(&self.doc.layers[a], w, h, bounds, mask.as_deref());
+        if clip.w == 0 || clip.h == 0 {
+            return;
+        }
+        let before = match self.begin_layer_edit() {
+            Some(b) => b,
+            None => return,
+        };
+        let (out, ox, oy) = match kind {
+            TransformKind::FlipH => {
+                let out = tools::flip_clip_h(&clip);
+                (out, clip.ox, clip.oy)
+            }
+            TransformKind::FlipV => {
+                let out = tools::flip_clip_v(&clip);
+                (out, clip.ox, clip.oy)
+            }
+            TransformKind::Rotate90Cw | TransformKind::Rotate90Ccw => {
+                let out = if matches!(kind, TransformKind::Rotate90Cw) {
+                    tools::rotate_clip_cw(&clip)
+                } else {
+                    tools::rotate_clip_ccw(&clip)
+                };
+                // keep the centre of the piece where it was
+                let cx = clip.ox as f32 + clip.w as f32 * 0.5;
+                let cy = clip.oy as f32 + clip.h as f32 * 0.5;
+                let ox = (cx - out.w as f32 * 0.5).round() as i64;
+                let oy = (cy - out.h as f32 * 0.5).round() as i64;
+                (out, ox, oy)
+            }
+        };
+        let (cleared, pasted, sel) = {
+            let layer = &mut self.doc.layers[a];
+            let cleared = tools::clear_mask(layer, w, h, mask.as_deref());
+            let (pasted, sel) = tools::paste_clip(layer, w, h, &out, ox, oy);
+            (cleared, pasted, sel)
+        };
+        self.history.record_layer_change(a, &before, &mut self.doc);
+        let all = match (cleared, pasted) {
+            (Some(c), Some(p)) => Some((c.0.min(p.0), c.1.min(p.1), c.2.max(p.2), c.3.max(p.3))),
+            (Some(c), None) => Some(c),
+            (None, Some(p)) => Some(p),
+            (None, None) => None,
+        };
+        if let Some(b) = all {
+            self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
+        }
+        self.selection = if had_selection { sel } else { None };
+        let what = if had_selection { "selection" } else { "layer" };
+        let label = match kind {
+            TransformKind::FlipH => "Flipped horizontally",
+            TransformKind::FlipV => "Flipped vertically",
+            TransformKind::Rotate90Cw => "Rotated 90° clockwise",
+            TransformKind::Rotate90Ccw => "Rotated 90° counter-clockwise",
+        };
+        self.toast(ctx, format!("{label} ({what})"));
+    }
+
     // ---------- compositing / texture ----------
 
     pub fn sync_texture(&mut self, ctx: &egui::Context) {
@@ -515,11 +693,22 @@ impl SketchApp {
 
     pub fn handle_canvas(&mut self, ctx: &egui::Context, canvas: Rect) {
         self.last_canvas = canvas;
-        // overlays hit-testing first: lagoon puck (bottom-left) and colour puck (top-right)
-        let lagoon_puck = Pos2::new(canvas.left() + 48.0, canvas.bottom() - 48.0);
-        let color_puck = Pos2::new(canvas.right() - 58.0, canvas.top() + 52.0);
+        let brush_puck = crate::canvas_ui::brush_puck_pos(canvas);
+        let color_puck = crate::canvas_ui::color_puck_pos(canvas);
+        let lag_center = crate::canvas_ui::lagoon_arc_center(canvas);
+        let lag_buttons = crate::canvas_ui::lagoon_arc_buttons(canvas);
 
-        let (pointer, primary_down, primary_pressed, primary_released, secondary_pressed, middle_down, modifiers, scroll, delta) = ctx.input(|i| {
+        let (pointer, primary_down, primary_pressed, primary_released, secondary_pressed, middle_down, modifiers, scroll, delta, moves) = ctx.input(|i| {
+            // Use every pointer-move event of this frame (not just the final cursor
+            // position) so fast strokes keep a dense, smooth input trail.
+            let mv: Vec<Pos2> = i
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::PointerMoved(p) => Some(*p),
+                    _ => None,
+                })
+                .collect();
             (
                 i.pointer.interact_pos(),
                 i.pointer.primary_down(),
@@ -530,10 +719,15 @@ impl SketchApp {
                 i.modifiers,
                 i.smooth_scroll_delta,
                 i.pointer.delta(),
+                mv,
             )
         });
         let over_canvas = pointer.map_or(false, |p| canvas.contains(p));
-        let want_ui = ctx.wants_pointer_input();
+        let over_overlay = pointer.map_or(false, |p| {
+            (!self.palette_rect.is_negative() && self.palette_rect.expand(1.0).contains(p))
+                || (self.show_layers && !self.layers_rect.is_negative() && self.layers_rect.expand(1.0).contains(p))
+        });
+        let want_ui = ctx.wants_pointer_input() || over_overlay;
         let shift = modifiers.shift;
 
         // Update hover coordinates
@@ -591,24 +785,118 @@ impl SketchApp {
             return;
         }
 
+        // Color Puck hue ring: dragging around the ring picks a hue
+        if self.hue_drag {
+            if primary_down {
+                if let Some(p) = pointer {
+                    let v = p - color_puck;
+                    let h = ((v.y.atan2(v.x) / std::f32::consts::TAU) + 0.5).rem_euclid(1.0);
+                    let (_, s, val) = crate::ui::hsv_of(self.fg);
+                    let rgb = crate::ui::rgb_of(h, s.max(0.6), val.max(0.6));
+                    self.set_fg(rgb);
+                    self.status = format!("Hue {:.0}°  ·  {}", h * 360.0, crate::ui::hex(rgb));
+                    self.status_time = f64::MAX;
+                }
+                return;
+            }
+            self.hue_drag = false;
+            self.status_time = ctx.input(|i| i.time) + 0.9;
+            return;
+        }
+
+        // Brush Puck drag: horizontal = size, vertical = opacity
+        if self.puck_drag.is_some() {
+            if primary_down {
+                if let Some(p) = pointer {
+                    let d = self.puck_drag.unwrap();
+                    let dx = p.x - d.start.x;
+                    let dy = p.y - d.start.y;
+                    let size = (d.base_size * (dx * 0.012).exp()).clamp(1.0, 800.0);
+                    let opacity = (d.base_opacity - dy * 0.004).clamp(0.01, 1.0);
+                    let params = self.active_params_mut();
+                    params.size = size;
+                    params.opacity = opacity;
+                    self.status = format!("{:.0} px  ·  {:.0}% opacity", params.size, params.opacity * 100.0);
+                    self.status_time = f64::MAX;
+                }
+                return;
+            }
+            self.puck_drag = None;
+            self.status_time = ctx.input(|i| i.time) + 0.9;
+            return;
+        }
+
         if !over_canvas && self.stroke.is_none() && self.drag_tool.is_none() {
             return;
         }
 
-        // Open lagoon by right-click or clicking the lagoon puck
+        // Open lagoon by right-click on the canvas
         if secondary_pressed && over_canvas && !want_ui {
-            self.lagoon = Some(LagoonState { center: pointer.unwrap_or(lagoon_puck) });
+            self.lagoon = Some(LagoonState { center: pointer.unwrap_or(lag_center) });
             return;
         }
-        if primary_pressed && !want_ui {
+
+        if primary_pressed && !want_ui && !over_overlay {
             if let Some(p) = pointer {
-                if p.distance(lagoon_puck) < 34.0 {
-                    self.lagoon = Some(LagoonState { center: lagoon_puck + Vec2::new(0.0, -10.0) });
+                // Lagoon arc (bottom-left): undo / redo / brush library / color editor / radial menu
+                if self.show_lagoon {
+                    for (i, (bp, _)) in lag_buttons.iter().enumerate() {
+                        if p.distance(*bp) <= 21.0 {
+                            match i {
+                                0 => self.undo(),
+                                1 => self.redo(),
+                                2 => self.show_brush_library = true,
+                                3 => self.show_color_editor = true,
+                                _ => {
+                                    let c = Pos2::new(canvas.left() + 250.0, (canvas.bottom() - 240.0).max(canvas.top() + 110.0));
+                                    self.lagoon = Some(LagoonState { center: c });
+                                }
+                            }
+                            return;
+                        }
+                    }
+                    let v = p - lag_center;
+                    let ang = v.y.atan2(v.x);
+                    let dist = v.length();
+                    if ang >= -std::f32::consts::FRAC_PI_2 - 0.08 && ang <= 0.08 && dist >= 118.0 && dist <= 202.0 {
+                        let c = Pos2::new(canvas.left() + 250.0, (canvas.bottom() - 240.0).max(canvas.top() + 110.0));
+                        self.lagoon = Some(LagoonState { center: c });
+                        return;
+                    }
+                }
+                // Brush Puck: press starts a size / opacity drag
+                if self.show_brush_puck && p.distance(brush_puck) <= 43.0 {
+                    let params = self.active_params();
+                    self.puck_drag = Some(PuckDrag { start: p, base_size: params.size, base_opacity: params.opacity });
                     return;
                 }
-                if p.distance(color_puck) < 38.0 {
-                    self.show_color_editor = !self.show_color_editor;
-                    return;
+                // Color Puck: main disc opens the Color Editor, the small disc swaps fg / bg
+                if self.show_color_puck {
+                    let sec = Pos2::new(color_puck.x + 19.0, color_puck.y + 19.0);
+                    if p.distance(sec) <= 13.0 {
+                        let fg = self.fg;
+                        let bg = self.bg;
+                        self.bg = fg;
+                        self.set_fg(bg);
+                        self.toast(ctx, "Swapped foreground / background colours");
+                        return;
+                    }
+                    let d = p.distance(color_puck);
+                    if d >= 28.0 && d <= 41.0 {
+                        let v = p - color_puck;
+                        let h = ((v.y.atan2(v.x) / std::f32::consts::TAU) + 0.5).rem_euclid(1.0);
+                        let (_, s, val) = crate::ui::hsv_of(self.fg);
+                        let rgb = crate::ui::rgb_of(h, s.max(0.6), val.max(0.6));
+                        self.set_fg(rgb);
+                        self.hue_drag = true;
+                        self.status = format!("Hue {:.0}°  ·  {}", h * 360.0, crate::ui::hex(rgb));
+                        self.status_time = f64::MAX;
+                        return;
+                    }
+                    if d < 28.0 {
+                        self.show_color_editor = !self.show_color_editor;
+                        return;
+                    }
                 }
             }
         }
@@ -624,8 +912,13 @@ impl SketchApp {
                 self.on_pointer_down(ctx, x, y, shift, modifiers.alt);
             }
         } else if primary_down {
-            if let Some((x, y)) = doc_pos {
-                if self.stroke.is_some() || self.drag_tool.is_some() {
+            if self.stroke.is_some() || self.drag_tool.is_some() {
+                if !moves.is_empty() {
+                    for sp in &moves {
+                        let (x, y) = self.screen_to_doc(canvas, *sp);
+                        self.on_pointer_move(ctx, x, y, shift, modifiers.alt);
+                    }
+                } else if let Some((x, y)) = doc_pos {
                     self.on_pointer_move(ctx, x, y, shift, modifiers.alt);
                 }
             }
@@ -823,6 +1116,7 @@ impl SketchApp {
                     s.bbox = None;
                     s.begin(layer, &ctxd, self.stroke_origin.0, self.stroke_origin.1);
                     s.to(layer, &ctxd, x, y);
+                    s.finish(layer, &ctxd);
                     if let Some(b) = s.bbox {
                         self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
                     }
@@ -861,15 +1155,19 @@ impl SketchApp {
         self.drag_current = Some((x, y));
         if let Some(mut stroke) = self.stroke.take() {
             let a = self.stroke_layer;
-            // Stabilized strokes lag behind the cursor: finish the line at the release point.
-            if stroke.active && stroke.params.stabilizer > 0.01 && a < self.doc.layers.len() {
+            // Complete the pending curve half-segment at the release point; stabilized
+            // strokes also catch up to the cursor before closing.
+            if stroke.active && a < self.doc.layers.len() {
                 let w = self.doc.width;
                 let h = self.doc.height;
                 let bbox = {
                     let mask_owned = self.selection.as_ref().map(|s| s.mask.clone());
                     let ctxd = crate::brush::DabCtx { w, h, selection: mask_owned.as_deref(), symmetry: self.sym };
                     let layer = &mut self.doc.layers[a];
-                    stroke.to(layer, &ctxd, x, y);
+                    if stroke.params.stabilizer > 0.01 {
+                        stroke.to(layer, &ctxd, x, y);
+                    }
+                    stroke.finish(layer, &ctxd);
                     stroke.bbox
                 };
                 if let Some(b) = bbox {
@@ -1059,6 +1357,7 @@ impl SketchApp {
             DialogKind::OpenImage => "image.png".to_string(),
             DialogKind::SaveProject => format!("{}.skcraft", self.doc.name),
             DialogKind::ExportPng => format!("{}.png", self.doc.name),
+            DialogKind::ExportTiff => format!("{}.tiff", self.doc.name),
             DialogKind::OpenBrushes => "brushes.skbrushes".to_string(),
         };
         let dir = self
@@ -1075,6 +1374,28 @@ impl SketchApp {
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.wants_keyboard_input() {
             return;
+        }
+        // egui turns Ctrl+C / Ctrl+X / Ctrl+V into dedicated clipboard events.
+        let (ev_copy, ev_cut, ev_paste) = ctx.input(|i| {
+            let (mut c, mut x, mut v) = (false, false, false);
+            for e in &i.events {
+                match e {
+                    egui::Event::Copy => c = true,
+                    egui::Event::Cut => x = true,
+                    egui::Event::Paste(_) => v = true,
+                    _ => {}
+                }
+            }
+            (c, x, v)
+        });
+        if ev_copy {
+            self.copy_selection(ctx);
+        }
+        if ev_cut {
+            self.cut_selection(ctx);
+        }
+        if ev_paste {
+            self.paste_clipboard(ctx);
         }
         let (ctrl, shift, keys) = ctx.input(|i| {
             (
@@ -1125,9 +1446,7 @@ impl SketchApp {
             if shift && ctx.input(|i| i.key_pressed(egui::Key::I)) {
                 self.invert_selection(ctx);
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::C)) {
-                // Copy is not implemented; Ctrl+C unused
-            }
+            // Ctrl+C / Ctrl+X / Ctrl+V are delivered as egui clipboard events (handled above).
         } else {
             if ctx.input(|i| i.key_pressed(egui::Key::OpenBracket)) {
                 let p = self.active_params_mut();
@@ -1474,31 +1793,24 @@ impl eframe::App for SketchApp {
         self.handle_shortcuts(ctx);
         self.tick_autosave(ctx);
 
-        egui::TopBottomPanel::top("menubar")
-            .frame(egui::Frame::NONE.fill(Color32::from_rgb(0xFA, 0xFA, 0xFB)).inner_margin(egui::Margin::symmetric(8, 3)))
-            .show(ctx, |ui| self.ui_menubar(ui, ctx));
-        egui::TopBottomPanel::top("toolbar")
-            .frame(egui::Frame::NONE.fill(Color32::from_rgb(0xEC, 0xED, 0xEF)).inner_margin(egui::Margin::symmetric(10, 6)))
-            .show(ctx, |ui| self.ui_toolbar(ui, ctx));
-
-        egui::TopBottomPanel::bottom("status")
-            .frame(egui::Frame::NONE.fill(Color32::from_rgb(0xE9, 0xEB, 0xEE)).inner_margin(egui::Margin::symmetric(10, 3)))
-            .show(ctx, |ui| self.ui_status(ui, ctx));
-
-        egui::SidePanel::left("brushpalette")
-            .exact_width(98.0)
-            .resizable(false)
-            .frame(egui::Frame::NONE.fill(Color32::from_rgb(0xF7, 0xF7, 0xF8)).inner_margin(egui::Margin::symmetric(6, 8)))
-            .show(ctx, |ui| self.ui_brush_palette(ui, ctx));
-
-        if self.show_layers {
-            egui::SidePanel::right("layers")
-                .default_width(236.0)
-                .min_width(210.0)
-                .frame(egui::Frame::NONE.fill(Color32::from_rgb(0xF7, 0xF7, 0xF8)).inner_margin(egui::Margin::symmetric(8, 8)))
-                .show(ctx, |ui| self.ui_layers_panel(ui, ctx));
+        // Window title mirrors the original: "Name - project @ zoom%"
+        let title = format!("Sketchcraft - {} @ {:.1}%", self.doc.name, self.zoom * 100.0);
+        if title != self.last_title {
+            self.last_title = title.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
 
+        egui::TopBottomPanel::top("menubar")
+            .frame(egui::Frame::NONE.fill(Color32::from_rgb(0xFA, 0xFA, 0xFB)).inner_margin(egui::Margin::symmetric(6, 1)))
+            .show(ctx, |ui| self.ui_menubar(ui, ctx));
+
+        if self.show_toolbar {
+            egui::TopBottomPanel::top("toolbar")
+                .frame(egui::Frame::NONE.fill(WORKSPACE_BG).inner_margin(egui::Margin::symmetric(0, 7)))
+                .show(ctx, |ui| self.ui_toolbar(ui, ctx));
+        }
+
+        // Canvas fills the rest of the window; panels float above it like the original.
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(WORKSPACE_BG))
             .show(ctx, |ui| {
@@ -1506,6 +1818,11 @@ impl eframe::App for SketchApp {
             });
 
         self.ui_windows(ctx);
+
+        // Keep the toast overlay fading out on time.
+        if !self.status.is_empty() && self.status_time != f64::MAX {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
         self.handle_screenshot(ctx);
     }
 }

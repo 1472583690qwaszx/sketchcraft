@@ -24,6 +24,8 @@ fn swatch(ui: &mut Ui, rgb: [u8; 3], size: f32, selected: bool) -> egui::Respons
 impl SketchApp {
     pub fn ui_windows(&mut self, ctx: &egui::Context) {
         self.win_recover(ctx);
+        self.win_brush_palette(ctx);
+        self.win_layer_editor(ctx);
         self.win_brush_library(ctx);
         self.win_color_editor(ctx);
         self.win_custom_colors(ctx);
@@ -76,6 +78,61 @@ impl SketchApp {
             crate::store::clear_autosave();
             self.recover_prompt = None;
             self.toast(ctx, "Autosave discarded");
+        }
+    }
+
+    // ---------------- Floating Brush Palette (left) ----------------
+
+    fn win_brush_palette(&mut self, ctx: &egui::Context) {
+        if !self.show_brush_palette {
+            self.palette_rect = Rect::NOTHING;
+            return;
+        }
+        let resp = egui::Window::new("sc_brush_palette")
+            .title_bar(false)
+            .resizable(false)
+            .movable(true)
+            .collapsible(false)
+            .default_pos([8.0, 130.0])
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(0xF7, 0xF7, 0xF9))
+                    .corner_radius(3)
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(0xBD, 0xC0, 0xC5)))
+                    .inner_margin(egui::Margin::symmetric(4, 4)),
+            )
+            .show(ctx, |ui| self.ui_brush_palette(ui, ctx));
+        if let Some(r) = resp {
+            self.palette_rect = r.response.rect;
+        } else {
+            self.palette_rect = Rect::NOTHING;
+        }
+    }
+
+    // ---------------- Floating Layer Editor (right) ----------------
+
+    fn win_layer_editor(&mut self, ctx: &egui::Context) {
+        if !self.show_layers {
+            self.layers_rect = Rect::NOTHING;
+            return;
+        }
+        let mut open = true;
+        let resp = egui::Window::new("Layer Editor")
+            .open(&mut open)
+            .default_pos([1012.0, 140.0])
+            .default_size([238.0, 430.0])
+            .min_width(220.0)
+            .resizable(true)
+            .collapsible(false)
+            .show(ctx, |ui| self.ui_layers_panel(ui, ctx));
+        if let Some(r) = resp {
+            self.layers_rect = r.response.rect;
+        } else {
+            self.layers_rect = Rect::NOTHING;
+        }
+        if !open {
+            self.show_layers = false;
+            self.layers_rect = Rect::NOTHING;
         }
     }
 
@@ -664,9 +721,10 @@ impl SketchApp {
         let kind = self.dialog.as_ref().unwrap().kind;
         let title = match kind {
             DialogKind::OpenProject => "Open Project (.skcraft)",
-            DialogKind::OpenImage => "Import Image (PNG / JPEG)",
+            DialogKind::OpenImage => "Import Image (PNG / JPEG / TIFF)",
             DialogKind::SaveProject => "Save Project As (.skcraft)",
             DialogKind::ExportPng => "Export PNG",
+            DialogKind::ExportTiff => "Export TIFF",
             DialogKind::OpenBrushes => "Import Brush Pack (.skbrushes)",
         };
         let mut open = true;
@@ -716,7 +774,7 @@ impl SketchApp {
                     let ok_label = match kind {
                         DialogKind::OpenProject | DialogKind::OpenImage => "Open",
                         DialogKind::OpenBrushes => "Import",
-                        DialogKind::SaveProject | DialogKind::ExportPng => "Save",
+                        DialogKind::SaveProject | DialogKind::ExportPng | DialogKind::ExportTiff => "Save",
                     };
                     if ui.button(ok_label).clicked() {
                         confirm = true;
@@ -759,6 +817,14 @@ impl SketchApp {
                         path.set_extension("png");
                     }
                     if self.export_png_path(ctx, &path) {
+                        self.dialog = None;
+                    }
+                }
+                DialogKind::ExportTiff => {
+                    if path.extension().is_none() {
+                        path.set_extension("tiff");
+                    }
+                    if self.export_tiff_path(ctx, &path) {
                         self.dialog = None;
                     }
                 }

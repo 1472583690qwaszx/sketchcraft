@@ -1,4 +1,4 @@
-//! File I/O: PNG export/import and the native `.skcraft` project format
+//! File I/O: PNG/TIFF export, image import (PNG/JPEG/TIFF) and the native `.skcraft` project format
 //! (magic + JSON header + one PNG per layer).
 
 use crate::doc::{DocMeta, Document, Layer};
@@ -23,6 +23,15 @@ fn decode_png(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>), String> {
 }
 
 pub fn export_png(doc: &Document, path: &Path) -> Result<(), String> {
+    let mut buf = Vec::new();
+    doc.composite_all(&mut buf);
+    let rgba = image::RgbaImage::from_raw(doc.width as u32, doc.height as u32, buf)
+        .ok_or_else(|| "composite buffer size mismatch".to_string())?;
+    rgba.save(path).map_err(|e| format!("could not write {}: {e}", path.display()))
+}
+
+/// Export the flattened document as a TIFF image (format is chosen by the file extension).
+pub fn export_tiff(doc: &Document, path: &Path) -> Result<(), String> {
     let mut buf = Vec::new();
     doc.composite_all(&mut buf);
     let rgba = image::RgbaImage::from_raw(doc.width as u32, doc.height as u32, buf)
@@ -92,7 +101,7 @@ pub fn load_project(path: &Path) -> Result<Document, String> {
     })
 }
 
-/// Open an image file (PNG/JPEG) as a new document: an opaque image becomes the Background layer.
+/// Open an image file (PNG/JPEG/TIFF) as a new document: an opaque image becomes the Background layer.
 pub fn import_image(path: &Path) -> Result<Document, String> {
     let img = image::open(path).map_err(|e| format!("could not open {}: {e}", path.display()))?;
     let rgba = img.to_rgba8();
