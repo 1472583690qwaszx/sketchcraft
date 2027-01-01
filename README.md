@@ -1,24 +1,45 @@
 # Sketchcraft
 
-纯 Rust 桌面绘画软件（clean-room 重建，灵感来自 Sketchbook Pro 的工作流，不包含其任何代码或素材）。
-渲染与界面：`eframe/egui 0.32`（glow + x11）；图像：`image 0.25`（PNG/JPEG/TIFF）；文字：`fontdue 0.9`；压缩包：`zip 2`（deflate）。
+纯 Rust 跨平台绘画软件：**Linux / Windows 桌面 + Android**（clean-room 重建，灵感来自 Sketchbook Pro 的工作流，不包含其任何代码或素材）。
+渲染与界面：`eframe/egui 0.32`（桌面 glow + x11；Android glow + native-activity）；图像：`image 0.25`（PNG/JPEG/TIFF）；文字：`fontdue 0.9`；压缩包：`zip 2`（deflate）。
+
+[![build](https://github.com/1472583690qwaszx/sketchcraft/actions/workflows/build.yml/badge.svg)](https://github.com/1472583690qwaszx/sketchcraft/actions/workflows/build.yml)
 
 > 开源说明：本项目为 **MIT** 许可（见 `LICENSE`），采用 clean-room 方式编写，不包含 Sketchbook Pro / Clip Studio Paint 的任何代码、图标或笔刷素材。字体 `DejaVuSans*.ttf`（DejaVu Fonts License）与 `DroidSansFallbackFull.ttf`（Apache 2.0）因体积较大不纳入仓库：首次 `cargo build` 时 `build.rs` 会从系统字体目录拷贝或自动下载到 `assets/`（也可手动下载，见 `build.rs` 中的地址）。
 
 ## 构建与运行
 
 ```bash
+# Linux 桌面
 cargo build --release
 ./target/release/sketchcraft                 # 正常启动（默认 1280×860 窗口）
 ./target/release/sketchcraft --screenshot out.png   # 约 120 帧后保存窗口 PNG 并退出，不抢焦点
-cargo test --release                          # 108 项内核测试
+cargo test --release                          # 114 项内核测试
+
+# Windows（在 Linux 上交叉编译，需要 gcc-mingw-w64-x86-64）
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --target x86_64-pc-windows-gnu
+# → target/x86_64-pc-windows-gnu/release/sketchcraft.exe
+
+# Android（需要 Android SDK、NDK r27c、JDK 17、cargo-apk）
+cargo install cargo-apk --locked
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+export ANDROID_HOME=/path/to/android-sdk ANDROID_NDK_ROOT=/path/to/android-ndk-r27c
+cargo apk build --release --lib
+# → target/release/apk/sketchcraft.apk（arm64-v8a + armeabi-v7a + x86_64）
 ```
+
+- release APK 需要签名：`CARGO_APK_RELEASE_KEYSTORE=<keystore>` 与 `CARGO_APK_RELEASE_KEYSTORE_PASSWORD=<password>`（CI 使用临时自签名 keystore；正式发布请使用自己的 keystore）。
+- `zipalign -P 16` 由 cargo-apk 0.11 调用，需要 Android **build-tools ≥ 35**（34 不支持 `-P`）。
+- GitHub Actions 工作流模板在仓库的 **`ci/build.yml`**（四 job：Linux / Windows / Android / continuous 预发布）。把它复制到 `.github/workflows/build.yml` 提交后即启用：推送 `main` 或手动触发时自动构建三平台产物（`sketchcraft-linux-x86_64`、`sketchcraft-windows-x86_64.exe`、`sketchcraft-android.apk`），上传为 Actions artifacts，并刷新 GitHub Releases 中的 **continuous** 预发布（免登录直接下载）。
+  - 启用命令：`mkdir -p .github/workflows && cp ci/build.yml .github/workflows/build.yml && git add .github/workflows/build.yml && git commit -m "ci: enable build workflow" && git push`
+  - 说明：GitHub 对推送到 `.github/workflows/` 的个人令牌要求 `workflow` scope，因此模板放在 `ci/` 下；也可在 GitHub 网页新建文件 `.github/workflows/build.yml` 并粘贴 `ci/build.yml` 内容。
 
 ## 架构（`src/`）
 
 | 文件 | 职责 |
 |---|---|
-| `main.rs` | 入口、`--screenshot` 参数解析与视口配置 |
+| `lib.rs` / `main.rs` | `lib.rs` 持有全部模块与 `run_desktop()`（`--screenshot` 参数、视口）以及 Android 的 `android_main` 入口（cdylib）；`main.rs` 是桌面薄启动器 |
 | `doc.rs` | 文档/图层/14 种混合模式、合成、裁剪、合并、拼合 |
 | `brush.rs` | 笔刷参数（含稳定器）、35 支内置预设、椭圆/图像印章 stamp 引擎（硬度/间距/圆度/角度/抖动/颗粒/散布/对称/选区）、`StampTex` 覆盖图采样、Paint·Erase·Smudge 三模式（涂抹为“位移拖拽”模型：把上一位置像素沿运动方向拖到当前位置并在软边内混合，按下不动不改画布）、中点二次贝塞尔笔画平滑（稀疏采样点不再出现折线）、预览生成 |
 | `tools.rs` | 16 种工具的栅格化与选区掩码：矩形/椭圆/多边形/魔棒、选区布尔（加/减/反选/全选）、油漆桶、线性渐变、直线/矩形/椭圆、移动（按选区）、删除/填充选区、剪贴板片段 `Clip`（提取/粘贴/水平垂直翻转/顺逆时针 90° 旋转） |
@@ -433,7 +454,7 @@ cargo test --release                          # 108 项内核测试
 - **代码许可**：MIT（`LICENSE`）。可自由使用、修改、分发与商用，请保留版权与许可声明。
 - **clean-room 声明**：Sketchcraft 参考 Sketchbook Pro 的工作流与操作习惯独立实现；不包含 Autodesk Sketchbook、Clip Studio Paint 的代码、二进制、图标或专有笔刷/纸张素材。
 - **字体许可**：`DejaVuSans.ttf` / `DejaVuSans-Bold.ttf` 为 DejaVu Fonts License；`DroidSansFallbackFull.ttf` 为 Apache License 2.0（AOSP）。首次构建由 `build.rs` 自动获取，未随源码提交。
-- **用户数据**：画笔库保存在数据目录 `brushes.json`（Linux `~/.local/share/sketchcraft/`，Windows `%APPDATA%\Sketchcraft\`）；导入的第三方笔刷包（`.skbrushes` / `.abr` / `.sut` 等）归各自版权方所有，不随本仓库分发。
+- **用户数据**：画笔库保存在数据目录 `brushes.json`（Linux `~/.local/share/sketchcraft/`，Windows `%APPDATA%\Sketchcraft\`，Android `/data/data/com.sketchcraft.app/files/data/`）；导入的第三方笔刷包（`.skbrushes` / `.abr` / `.sut` 等）归各自版权方所有，不随本仓库分发。
 - **本轮功能标注（round-15 / round-16）**
   - `brushstore.rs`：用户/导入画笔（含位图笔尖）持久化、内置覆盖与删除、重启恢复。
   - `dynamics.rs`：CSP 式控制源曲线（6 通道 × 笔压/倾斜/速度/随机），控制源设置对话框。
@@ -508,3 +529,47 @@ cargo test --release                          # 108 项内核测试
 - **纸张纹理**：原版 `paperTexture`（`1ba7….tif`，每 dab + 偏移抖动）用程序 grain 0.10 近似，原版线中的细小白色空隙不会逐像素一致。
 - **界面「大小」数值**：Sketchcraft 显示直径（=2 × maxRadius），原版「Size」显示 maxRadius 本身（如 Hard Airbrush 原版 14.8 / 我们 30 px）；画布下线宽一致，仅显示约定不同。
 - 涂抹（Wash / Blending / Hair）为拖拽色素模型，与原版涂抹的 `strength/blending` 逐参数语义仍有差距；Blur/Sharpen 强度为 0..4 夹取映射。
+
+
+## round-19：三平台构建（Linux / Windows / Android）· GitHub Actions CI
+
+### 结构变化
+
+- **`src/lib.rs`（新增）**：全部 22 个模块移入库 crate，导出桌面入口 `run_desktop()`（原 `main.rs` 逻辑：`--screenshot` 参数、1280×860 视口/最小尺寸）与 Android 入口 `android_main(app)`。
+- **`src/main.rs`**：5 行桌面薄启动器（`sketchcraft::run_desktop()`）。
+- **`Cargo.toml`**：
+  - `[lib] crate-type = ["cdylib", "rlib"]`（Android 用 cdylib）+ `[[bin]] sketchcraft`（桌面）；
+  - `eframe` 按目标选特性：桌面 `default_fonts + glow + x11`（原有），Android `default_fonts + glow + android-native-activity`；Android 额外直接依赖 `winit 0.30`（`default-features = false`，取 `AndroidApp` 类型）；
+  - `[package.metadata.android]`：`package = "com.sketchcraft.app"`、`apk_name = "sketchcraft"`、`build_targets = [aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android]`、`min_sdk_version = 26`、`target_sdk_version = 34`、`label = "Sketchcraft"`（NativeActivity，`android:hasCode="false"`）。
+- **`android_main`**：把 `app.internal_data_path()/data` 设为 `SKETCHCRAFT_DATA_DIR`，`brushes.json` / `settings.json` / 自动保存快照全部落在应用私有目录，无需存储权限。
+
+### GitHub Actions（`.github/workflows/build.yml`）
+
+| Job | Runner | 内容 | 产物 |
+|---|---|---|---|
+| `linux` | ubuntu-22.04 | `cargo test --release --locked`（114 tests）+ `cargo build --release --locked` | `sketchcraft-linux-x86_64` + SHA256 |
+| `windows` | ubuntu-22.04 | `x86_64-pc-windows-gnu` + `gcc-mingw-w64-x86-64` 交叉编译 | `sketchcraft-windows-x86_64.exe` + SHA256 |
+| `android` | ubuntu-22.04 | JDK 17；Android SDK platform 34 + build-tools 35；NDK r27c；`cargo install cargo-apk --locked`；CI 临时 keystore 签名；`cargo apk build --release --locked --lib` | `sketchcraft-android.apk` + SHA256 |
+| `release` | ubuntu-22.04 | 下载全部 artifacts，刷新 GitHub Releases 的 `continuous` 预发布（`gh release upload --clobber`） | 免登录下载的公共 Release 资产 |
+
+- 触发：`push main`、`push tag v*`、`pull_request`、`workflow_dispatch`。
+- 两个踩坑记录（已在 workflow 中处理）：
+  - cargo-apk 0.11 调用 `zipalign -P 16`，**build-tools 34 不支持 `-P`**，需要 ≥ 35（workflow 安装 `build-tools;35.0.0`）；
+  - crate 同时有 bin 与 cdylib 时必须传 `--lib`，否则签名后 cargo-apk 在 artifact 选择处 panic（`Bin is not compatible with Cdylib`）；APK 输出在 `target/release/apk/sketchcraft.apk`。
+
+### 本地实测（2026-01-01）
+
+- **单测**：`cargo test --release` → **114 passed / 0 failed**。
+- **Linux 桌面**：`16,023,072 B`；`--screenshot` 契约 1280×860 / **2948 色**（`checks/round-19/contract-linux.png`）。
+- **Windows**：交叉编译 `18,520,576 B`；Wine 12 运行 `--screenshot` 1280×860 / **2950 色**（`contract-windows-wine.png`）。
+- **Android**：`cargo apk build --release --lib` → **19,182,084 B** 签名 APK：
+  - `aapt2 dump badging`：`package com.sketchcraft.app`、`minSdk 26`、`targetSdk 34`、`launchable-activity android.app.NativeActivity`、`native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'`；
+  - 内容：`lib/arm64-v8a/libsketchcraft.so` 13,294,720 B、`lib/armeabi-v7a` 11,487,328 B、`lib/x86_64` 14,217,808 B（未压缩大小），三个 .so 均导出 `ANativeActivity_onCreate` 与 `android_main`；
+  - `apksigner verify` 通过（CI 测试证书 `CN=Sketchcraft CI, O=Sketchcraft, C=CN`）。
+- 触摸输入：egui-winit 将单指触摸模拟为左键指针（`on_touch` → `PointerButton` 模拟），因此 Android 上可直接触屏绘画与点按界面。
+
+### 仍存限制（Android）
+
+- 沙箱中没有 Android 真机/KVM 模拟器，**仅验证了交叉编译、APK 打包、签名与导出符号**，尚未在设备上启动运行。
+- 界面沿用 1280 宽的桌面浮动布局（工具栏、面板、Puck 坐标），手机竖屏下不会自动重排；`Ctrl+…` 快捷键与自绘文件对话框的键盘输入需要外接键盘/软键盘，触屏体验仍待专门适配。
+- CI 产生的 APK 用临时自签名证书；后续版本要覆盖安装需同一证书（可在仓库 Secrets 中配置自己的 keystore 并注入 `CARGO_APK_RELEASE_KEYSTORE` / `_PASSWORD`）。

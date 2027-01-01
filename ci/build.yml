@@ -1,0 +1,199 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/release/sketchcraft dist/sketchcraft-linux-x86_64
+          chmod +x dist/sketchcraft-linux-x86_64
+          (cd dist && sha256sum sketchcraft-linux-x86_64 > SHA256SUMS-linux.txt)
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sketchcraft-linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86_64 (MinGW cross-build)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
+
+      - name: Install MinGW linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+
+      - name: Build
+        run: cargo build --release --locked --target x86_64-pc-windows-gnu
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/x86_64-pc-windows-gnu/release/sketchcraft.exe dist/sketchcraft-windows-x86_64.exe
+          (cd dist && sha256sum sketchcraft-windows-x86_64.exe > SHA256SUMS-windows.txt)
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sketchcraft-windows-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  android:
+    name: Android APK (arm64-v8a + armeabi-v7a + x86_64)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+
+      - name: Install cargo-apk
+        run: |
+          if ! command -v cargo-apk >/dev/null 2>&1; then
+            cargo install cargo-apk --locked
+          fi
+          cargo apk --version || true
+
+      - name: Ensure Android SDK platform + build-tools
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+            echo "::error::Android SDK not found on the runner"
+            exit 1
+          fi
+          echo "SDK=$SDK"
+          ls "$SDK"
+          # cargo-apk 0.11 calls `zipalign -P 16`, which needs build-tools >= 35.
+          if [ ! -f "$SDK/platforms/android-34/android.jar" ] || [ ! -x "$SDK/build-tools/35.0.0/zipalign" ]; then
+            SDKMGR="$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n1)"
+            if [ -z "$SDKMGR" ]; then
+              echo "::error::sdkmanager not found in $SDK"
+              exit 1
+            fi
+            yes | "$SDKMGR" --sdk_root="$SDK" --licenses >/dev/null 2>&1 || true
+            "$SDKMGR" --sdk_root="$SDK" "platforms;android-34" "build-tools;35.0.0"
+          fi
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
+      - name: Install Android NDK r27c
+        run: |
+          curl -sSL --retry 3 -o "$RUNNER_TEMP/ndk.zip" \
+            https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+          echo "ANDROID_NDK_ROOT=$RUNNER_TEMP/android-ndk-r27c" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$RUNNER_TEMP/android-ndk-r27c" >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        run: |
+          # CI-signed with a throw-away keystore (replace with your own keystore
+          # via CARGO_APK_RELEASE_KEYSTORE / CARGO_APK_RELEASE_KEYSTORE_PASSWORD
+          # for a store release).
+          keytool -genkeypair -keystore "$RUNNER_TEMP/sketchcraft-ci.keystore" -alias sketchcraft \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass sketchcraft123 -keypass sketchcraft123 \
+            -dname "CN=Sketchcraft CI, O=Sketchcraft, C=CN"
+          export CARGO_APK_RELEASE_KEYSTORE="$RUNNER_TEMP/sketchcraft-ci.keystore"
+          export CARGO_APK_RELEASE_KEYSTORE_PASSWORD=sketchcraft123
+          cargo apk build --release --locked --lib
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          APK="$(ls target/release/apk/*.apk 2>/dev/null | grep -v -- '-unaligned\.apk$' | head -n1)"
+          if [ -z "$APK" ]; then echo "::error::no APK produced"; exit 1; fi
+          echo "APK=$APK"
+          cp "$APK" dist/sketchcraft-android.apk
+          (cd dist && sha256sum sketchcraft-android.apk > SHA256SUMS-android.txt)
+          ls -l dist
+          unzip -l dist/sketchcraft-android.apk | head -n 30
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sketchcraft-android-apk
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Continuous release (continuous tag)
+    needs: [linux, windows, android]
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish / refresh the "continuous" pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -l dist
+          if ! gh release view continuous >/dev/null 2>&1; then
+            gh release create continuous --prerelease --target "$GITHUB_SHA" \
+              --title "Continuous build (main)" \
+              --notes "Automatic builds of the latest \`main\`: Linux x86_64, Windows x86_64, Android APK (arm64-v8a / armeabi-v7a / x86_64)."
+          fi
+          gh release upload continuous dist/* --clobber
+          gh release view continuous
