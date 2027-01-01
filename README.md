@@ -486,6 +486,7 @@ cargo test --release                          # 108 项内核测试
   - `size_jitter = radius_jitter / 100`、`flow_jitter = opacity_jitter / 100`（原版 XML 是百分数）。
   - 纸纹启用时 `grain = 0.10`（原版 Custom 10011 单 dab 中心 α ≈ 0.2 的纸纹起伏，整线近实心）。
 - **`brush.rs`**：新增 `StampTex::from_rgba_stamp_native`（同透明度/亮度判定，但**不做对比度拉伸**），`skbrushes::load_stamp` 改用它；`.abr / .sut / .gbr` 等其它导入仍用原函数（保持既有行为）。
+- **`app.rs::import_brushes_path`**：重新导入同一笔刷包时，同名同组的非内置笔刷**原地更新**（不再追加「名称 (2)」副本）；toast 显示「导入 21 支画笔（更新 N 支，11 支带笔尖图案）」。用户已有旧导入记录时，重新导入 `基本.skbrushes` 即可拿到修正后的参数。
 - **`tests.rs`**：更新 `skbrushes` 映射断言（spacing、jitter、grain），新增 `skbrushes_stamp_native_keeps_source_intensity`（111 保持 111、α 218 保持 218、对比函数仍拉伸到 255）。
 
 ### 验证
@@ -500,7 +501,7 @@ cargo test --release                          # 108 项内核测试
   - 无压感硬圆 点线 → **26 px 连续**（原版 27 px）；
   - Hard Airbrush 线中心 α 0.40（原版 0.38）；
   - Design Pencil 笔触高 8 px（`squish 0.43 × 18.27`）。
-- 构建：Linux **16,012,952 B** / Windows **18,520,576 B**；`app/src` 共 **24,176 行**；契约 Linux 1280×860 / 2948 色，Wine 1280×860 / 2950 色。
+- 构建：Linux **16,018,296 B** / Windows **18,524,160 B**；`app/src` 共 **24,197 行**；契约 Linux 1280×860 / 2948 色，Wine 1280×860 / 2950 色。
 
 ### 仍存在的差异（如实记录）
 

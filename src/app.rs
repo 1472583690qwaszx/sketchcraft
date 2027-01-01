@@ -5828,10 +5828,40 @@ impl SketchApp {
         match crate::brushimport::import_file(path) {
             Ok(list) => {
                 let mut added = 0usize;
+                let mut updated = 0usize;
                 let mut stamped = 0usize;
                 let mut approx = 0usize;
                 let mut first_group: Option<String> = None;
                 for b in list {
+                    let group = if b.group.trim().is_empty() {
+                        crate::brush::IMPORTED_GROUP.to_string()
+                    } else {
+                        b.group.trim().to_string()
+                    };
+                    if first_group.is_none() {
+                        first_group = Some(group.clone());
+                    }
+                    if b.stamp.is_some() {
+                        stamped += 1;
+                    }
+                    if b.approximated {
+                        approx += 1;
+                    }
+                    // Re-importing a pack updates its brushes in place (same name and group, not
+                    // a built-in): importing the same `.skbrushes` after the importer changed
+                    // must refresh the old presets instead of piling up "Name (2)" copies.
+                    let new_params = b.params.clamped();
+                    if let Some(p) = self.presets.iter_mut().find(|p| !p.builtin && p.name == b.name && p.group == group) {
+                        let old_params = p.params;
+                        let old_stamp = p.stamp.clone();
+                        p.params = new_params;
+                        p.stamp = b.stamp;
+                        if p.params != old_params || p.stamp.as_ref().map(|s| (s.w, s.h, &s.data)) != old_stamp.as_ref().map(|s| (s.w, s.h, &s.data)) {
+                            updated += 1;
+                        }
+                        added += 1;
+                        continue;
+                    }
                     if self.presets.len() >= 256 {
                         break;
                     }
@@ -5841,20 +5871,6 @@ impl SketchApp {
                     while self.presets.iter().any(|p| p.name == name) {
                         name = format!("{} ({})", base, k);
                         k += 1;
-                    }
-                    if b.stamp.is_some() {
-                        stamped += 1;
-                    }
-                    if b.approximated {
-                        approx += 1;
-                    }
-                    let group = if b.group.trim().is_empty() {
-                        crate::brush::IMPORTED_GROUP.to_string()
-                    } else {
-                        b.group.trim().to_string()
-                    };
-                    if first_group.is_none() {
-                        first_group = Some(group.clone());
                     }
                     let mut preset = crate::brush::BrushPreset::new(&name, &group, b.params);
                     preset.builtin = false;
@@ -5870,7 +5886,12 @@ impl SketchApp {
                 }
                 let fname = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
                 let approx_note = if approx > 0 { format!("，其中 {approx} 支（模糊/锐化）为近似实现") } else { String::new() };
-                self.toast(ctx, format!("已从 {fname} 导入 {added} 支画笔（{stamped} 支带笔尖图案{approx_note}）"));
+                let verb = if updated > 0 {
+                    format!("导入 {added} 支画笔（更新 {updated} 支")
+                } else {
+                    format!("导入 {added} 支画笔（")
+                };
+                self.toast(ctx, format!("已从 {fname} {verb}{stamped} 支带笔尖图案{approx_note}）"));
                 added > 0
             }
             Err(e) => {
