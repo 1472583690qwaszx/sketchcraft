@@ -9,7 +9,7 @@
 cargo build --release
 ./target/release/sketchcraft                 # 正常启动（默认 1280×860 窗口）
 ./target/release/sketchcraft --screenshot out.png   # 约 120 帧后保存窗口 PNG 并退出，不抢焦点
-cargo test --release                          # 57 项内核测试
+cargo test --release                          # 70 项内核测试
 ```
 
 ## 架构（`src/`）
@@ -25,6 +25,7 @@ cargo test --release                          # 57 项内核测试
 | `io.rs` | PNG/TIFF 导出、PNG/JPEG/TIFF 导入、`.skcraft` 工程（`SKCRAFT1` 魔数 + JSON 头 + 每层 PNG） |
 | `store.rs` | 本地数据目录（`SKETCHCRAFT_DATA_DIR` / `$XDG_DATA_HOME/sketchcraft` / `~/.local/share/sketchcraft`，Windows 为 `%APPDATA%\Sketchcraft`）：自动保存快照与最近文件列表 |
 | `skbrushes.rs` | `.skbrushes` 笔刷包导入：ZIP 读取、XML 清单解析（名称/参数/印章引用）、PNG/TIFF 印章解码与覆盖图生成 |
+| `brushimport.rs` | 其他绘画软件笔刷导入：Photoshop `.abr`（v6/v7 的 `samp` 采样笔尖，raw / PackBits 行压缩，8/16 位）、Clip Studio Paint `.sut`（SQLite 包内嵌 PNG 笔尖提取）、GIMP `.gbr`（灰度掩码 + 间距）、SAI2/CSP 通用笔尖位图（`.bmp/.png/.jpg/.tif`，按覆盖度采样）、以及统一分派 `import_file()`（`.skbrushes`/`.skbrush` 交给 `skbrushes.rs`），超大笔尖自动缩到 512 px |
 | `settings.rs` | 界面布局与压感首选项（`settings.json`）：Brush Palette / 工具栏 / 两个 Puck 位置、Lagoon 停靠角、各浮动窗口位置、压感开关与最小倍率；范围夹紧、默认值、读写、`pressure_size_scale` / `pressure_opacity_scale` |
 | `tablet.rs` | 数位板压感后端：Windows 由 winit/egui 的 `Event::Touch.force` 提供；Linux 后台线程从 `/proc/bus/input/devices` 识别笔设备（含 `ABS_PRESSURE`、非 touchscreen）并读 `/dev/input/eventX` 的 `ABS_PRESSURE` / `BTN_TOOL_PEN` / `BTN_TOUCH`，`EVIOCGABS` 取最大值归一化；`device_pressure()` 供画布查询 |
 | `app.rs` | `SketchApp` 状态机：画布输入分派（逐事件 PointerMoved 采样、两个 Puck 拖动/点击与**单轴锁定**、Color Puck 色相环与 S/V 圆盘拖动、Puck 握柄 / 工具栏 / 笔刷面板拖动布局、Lagoon 弧形盘六按钮 + 迷你 Puck + 撤销/重做命中 + 内腔拖动四角停靠）、工具栏长按浮层状态、`Tab` 面板显隐、`Alt`+点击临时吸管、图层与笔刷右键动作、重命名对话框、压感采样与生效（`effective_pressure`）、布局设置采集 / 节流落盘 / 复位、快捷键、选区修饰键、笔刷稳定器、剪贴板与变换动作、自动保存计时、径向菜单、颜色空间、截图契约 |
@@ -197,3 +198,41 @@ cargo test --release                          # 57 项内核测试
 - `cargo build --release`：Linux 15,201,176 B、Windows x86_64-pc-windows-gnu 18,011,648 B，均 0 错误。
 - `--screenshot` 契约：Linux 退出码 0 / 1280×860 / 2973 色（`checks/round-10/contract-linux.png`）；Wine 运行 Windows exe 退出码 0 / 1280×860（`checks/round-10/windows-wine.png`）。
 - Xvfb :97 + xdotool 走查：色环拾色器、落笔自动关闭拾色器、画笔设置分区与起收笔/混色预览、稳定器浮层、对称浮层 + 虚线轴 + 镜像收尖笔触、渐变浮层 + 径向实时预览、剪切蒙版开启前后对比、图层右键轮盘 + 上移、画布右键 Lagoon、Puck 右键展开环、形状浮层、移动工具实时预览（`checks/round-10/01…22`）。
+
+## round-11：原版工具栏补完 · 细笔/快笔断点修复 · 图层右键锁定 · 画笔库与多格式导入
+
+### 右键 Puck 展开环改为「单击即开、按住可拖、松开保留」
+- 旧逻辑在右键按下后依赖 `secondary_down`：单击右键抬手即判定为空槽并关闭，导致「右键 Puck 无法使用」。现在 `PuckRing` / `MarkingMenu` 增加 `sec_armed`：**右键按下立即打开**，按住拖动实时高亮槽位，在槽位松开执行；单击右键松开后轮盘**保持粘性**（左键点槽执行，`Esc` / 再按右键 / 点空白关闭）。Brush Puck、Color Puck、画布 Lagoon 与图层行轮盘共用该状态机（`checks/round-11/02-puck-rightclick.png`、`19-canvas-lagoon.png`、`20-color-puck-rightclick.png`）。
+
+### 细笔与快笔大笔触的断点修复（`brush.rs`）
+- **步进跟随有效半径**：`emit_to` 的落点间距不再按名义 `size*spacing` 固定，而以 `r_eff = size/2 × 压感 × 收尖包络` 计算；对连续型笔刷（`spacing ≤ 0.5`）强制 `step ≤ 2·r_eff·0.85`，使 1 px 细笔与收尖尾部也保持重叠（点绘型 `spacing > 0.5` 保留原间距）。
+- **最小半径与颗粒衰减**：`single_dab`、`one_dab` 半径下限 0.5 px；`grain` 颗粒按 `(r*0.6).clamp(0.15,1)` 衰减，1 px 细线不再交替深浅。
+- **收笔收尖重写**：`finish()` 把滞后 `tail` 队列（含 `prev_in` 控制点）重建为 1 px 步长的密集折线，按累计弧长仅在最后 `tail_len` 像素内应用 `TAPER_MIN + (1-TAPER_MIN)·smoothstep`，并修复退化曲线末端（步长 < 0.05 px）不再提前返回，保证收尖末端最后一颗落点一定画出。快速甩笔的大笔触尾部连续收成尖点，不再是稀疏点列（`15-thin-stroke.png`、`16-fast-wide-stroke.png`）。
+- 新增单测 `thin_brush_stroke_has_no_breaks`、`fast_wide_tapered_brush_stays_continuous`（340×180、size 120、spacing 0.1、taper_out 0.9、仅 3 个 100 px 跳变采样，断言每列都有墨）。
+
+### 工具栏二级菜单再对齐原版（`ui.rs`）
+- **选区组**合并为单一分组按钮，浮层列出 矩形选区 M / 椭圆选框 N / 套索 Q / **魔棒 W**，并附「魔棒容差」滑块（1..=100）与 Shift 加选 / Alt 减选提示，分组按钮在 4 个子工具下均保持选中态。
+- **油漆桶**改为分组按钮：浮层含 油漆桶条目 + 「填充容差」滑块（0..=255）+ 说明。
+- 新增**辅助线组**（斜尺 + 刻度图标）：浮层列出 标尺（直线）R / 椭圆参考线 E 并显示开启状态，分组按钮在任一辅助线开启时高亮。
+- 浮层交互修正：按 `Esc` 立即关闭浮层；在浮层打开时直接点击另一个分组按钮，会在同一帧先收起旧浮层再打开新浮层（此前第一下只关不选）。
+
+### 图层右键拖到槽位不再带动图层面板
+- `egui::Window` 的图层面板改为 `title_bar(false).movable(false).resizable(false)`，并在面板内自绘标题栏（`⋮⋮ 图层面板 ✕`）；仅**左键**按在标题栏（关闭按钮除外）才进入 `UiDrag{panel: PanelKind::Layers}`，拖动移动 `layer_editor_pos`。右键按住图层行拖向任意方向：轮盘跟随、面板纹丝不动；拖到槽位松开即执行（`10-layer-ring-open.png`、`11-layer-rightdrag-done.png`：图层 1 下移后仍位于 `(682,147)`）。
+
+### 画笔库：新建画笔 + 简洁选择 + 多格式导入
+- 画笔面板新增「**＋ 新建画笔**」（复制当前画笔到「导入」分组，命名为「新建画笔 N」）与「**导入笔刷…**」；点击 Brush Puck 恒打开面板（不再 toggle）。面板顶部新增「简洁选择」区：下拉组合框列出全部预设（分组·名称）可直接切换，下方横向缩略图条可滑动点选；面板其余部分保留完整分区设置（`03-brush-panel.png`、`04-quick-pick-pencil.png`、`05-new-brush.png`、`18-quick-combo-open.png`）。
+- 落笔自动隐藏：`handle_canvas` 在画布按下且非 UI 区域时同时收起颜色编辑器与画笔面板，点画布即画（`08-autohide.png`）。面板宽度收窄（`default_size 840×690`，横向条 `max_width 820` + `auto_shrink(false)`）。
+- 导入分派 `brushimport::import_file`：
+  - `.skbrushes` / `.skbrush` → `skbrushes`（原版 Sketchbook 笔刷包）；
+  - `.abr` → Photoshop v6/v7 `samp` 采样笔尖（raw / PackBits，8/16 位取高字节）；
+  - `.sut` / `.sutp` → CSP 包内嵌 PNG 笔尖提取（取最大面积图）；
+  - `.gbr` → GIMP 灰度笔尖 + 间距百分比；
+  - `.bmp/.png/.jpg/.tif` → 通用笔尖（SAI2 笔尖）；`.sai2/.conf/.ini` 给出友好提示；
+  - 大于 512 px 的笔尖自动用 Triangle 滤镜缩到 512。
+- 新增单测 `abr_imports_sampled_tip_bitmap`、`abr_imports_packbits_rows`、`sut_import_extracts_embedded_png_tip`、`gbr_import_reads_mask_and_spacing`；UI 端到端导入 GIMP `.gbr`（`06-import-dialog.png` 列表可见、`07-import-done.png` 出现 `Sample Round GBR · 24 px`）。
+
+### 验证
+- `cargo test --release`：**70 passed / 0 failed**（新增 6 项：`thin_brush_stroke_has_no_breaks`、`fast_wide_tapered_brush_stays_continuous` 与上述 4 项导入解析测试）。
+- `cargo build --release`：Linux 15,293,336 B、Windows x86_64-pc-windows-gnu 18,071,552 B，均 0 错误。
+- `--screenshot` 契约：Linux 退出码 0 / 1280×860 / 2948 色（`checks/round-11/contract-linux.png`）；Wine 运行 Windows exe 退出码 0 / 1280×860 / 2950 色（`checks/round-11/windows-wine.png`）。
+- Xvfb :97 + xdotool 走查：右键 Puck 粘性环、画笔面板简洁选择/新建/导入/落笔自动隐藏、图层面板锁定与右键拖槽移位、选区/油漆桶/辅助线/稳定器浮层与 Esc/直切、快速细笔（每列有墨、最小灰度 20~136）与快速大笔（宽度 100→12 连续收尖、无空列）、画布 Lagoon 与颜色 Puck 右键环及槽位执行（`checks/round-11/01…20`）。

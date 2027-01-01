@@ -369,7 +369,9 @@ fn single_dab(
     let w = ctx.w;
     let h = ctx.h;
     let aspect = params.roundness.max(0.05);
-    let r = radius.max(0.35);
+    // Never let the stamp shrink below half a pixel: a sub-pixel dab covers almost no
+    // pixel centre, which used to leave dotted gaps in very thin strokes.
+    let r = radius.max(0.5);
     let reach = r + 1.0;
     let x0 = ((cx - reach).floor() as i64).max(0) as usize;
     let y0 = ((cy - reach).floor() as i64).max(0) as usize;
@@ -410,7 +412,10 @@ fn single_dab(
             };
             if grain > 0.0 {
                 let g = grain_at(x as i32, y as i32, gscale);
-                cov *= 1.0 - grain * g;
+                // Fade the speckle on sub-pixel/thin stamps so a 1 px line stays continuous
+                // instead of breaking into alternating dark and pale pixels.
+                let att = (r * 0.6).clamp(0.15, 1.0);
+                cov *= 1.0 - grain * g * att;
             }
             let a = cov * alpha;
             if a <= 0.0005 {
@@ -843,28 +848,83 @@ impl Stroke {
             return;
         }
         if self.tail_len > 0.5 && !self.tail.is_empty() {
+            // Rebuild the still-pending path (from `cur` through the last control point to the
+            // release point) as a dense polyline. The taper envelope is then applied strictly over
+            // the last `tail_len` pixels, so sparse/fast pointer samples no longer leave a whole
+            // half-segment pale or dotted, and the tail stays continuous.
             let pts: Vec<(f32, f32)> = self.tail.drain(..).collect();
-            let n = pts.len();
-            let mut dists = vec![0.0f32; n];
-            for i in (0..n.saturating_sub(1)).rev() {
-                dists[i] = dists[i + 1] + (pts[i + 1].0 - pts[i].0).hypot(pts[i + 1].1 - pts[i].1);
+            let mut segs: Vec<((f32, f32), (f32, f32), (f32, f32))> = Vec::new();
+            let mut cur = self.cur;
+            let mut prev = self.prev_in;
+            for p in &pts {
+                if (prev.0 - p.0).abs() < 0.05 && (prev.1 - p.1).abs() < 0.05 {
+                    continue;
+                }
+                let mid = ((prev.0 + p.0) * 0.5, (prev.1 + p.1) * 0.5);
+                segs.push((cur, prev, mid));
+                cur = mid;
+                prev = *p;
             }
-            let first_gap = (pts[0].0 - self.cur.0).hypot(pts[0].1 - self.cur.1);
-            let total = (dists[0] + first_gap).max(0.001);
-            for i in 0..n {
-                // `dists[i]` = distance still left to travel before the stroke ends:
-                // full width at the front of the tail, narrowing to a point at the very end.
-                let remaining = (dists[i] / total).clamp(0.0, 1.0);
-                let sc = TAPER_MIN + (1.0 - TAPER_MIN) * taper_smooth(remaining);
-                self.raw_to(layer, ctx, pts[i].0, pts[i].1, Some(sc));
+            if (cur.0 - prev.0).abs() > 0.01 || (cur.1 - prev.1).abs() > 0.01 {
+                segs.push((cur, prev, prev));
+                cur = prev;
             }
-            let c = self.prev_in;
-            let p0 = self.cur;
-            if (p0.0 - c.0).abs() > 0.01 || (p0.1 - c.1).abs() > 0.01 {
-                self.emit_quad(layer, ctx, p0, c, c, Some(TAPER_MIN));
-                self.cur = c;
-                self.last = c;
+            if segs.is_empty() {
+                self.cur = cur;
+                self.prev_in = prev;
+                self.last = cur;
+                return;
             }
+            let mut poly: Vec<(f32, f32)> = vec![segs[0].0];
+            for (p0, c, p2) in &segs {
+                let len = (c.0 - p0.0).hypot(c.1 - p0.1) + (p2.0 - c.0).hypot(p2.1 - c.1);
+                if len < 0.05 {
+                    continue;
+                }
+                let steps = ((len / 1.0).ceil() as usize).clamp(2, 2048);
+                for i in 1..=steps {
+                    let t = i as f32 / steps as f32;
+                    let mt = 1.0 - t;
+                    let x = mt * mt * p0.0 + 2.0 * mt * t * c.0 + t * t * p2.0;
+                    let y = mt * mt * p0.1 + 2.0 * mt * t * c.1 + t * t * p2.1;
+                    poly.push((x, y));
+                }
+            }
+            if poly.len() < 2 {
+                self.cur = poly[0];
+                self.prev_in = poly[0];
+                self.last = poly[0];
+                self.cur_scale = TAPER_MIN;
+                self.scale_prev = TAPER_MIN;
+                return;
+            }
+            let mut total = 0.0f32;
+            let mut cum: Vec<f32> = Vec::with_capacity(poly.len());
+            cum.push(0.0);
+            for i in 1..poly.len() {
+                total += (poly[i].0 - poly[i - 1].0).hypot(poly[i].1 - poly[i - 1].1);
+                cum.push(total);
+            }
+            let tail_len = self.tail_len.min(total).max(0.001);
+            let last_idx = poly.len() - 1;
+            // continue evenly-spaced dabs from the last painted position
+            self.last = poly[0];
+            self.pressure_prev = self.pressure;
+            self.cur_scale = 1.0;
+            self.scale_prev = 1.0;
+            for i in 1..poly.len() {
+                let remaining = (total - cum[i]).max(0.0);
+                let t = (remaining / tail_len).clamp(0.0, 1.0);
+                let sc = TAPER_MIN + (1.0 - TAPER_MIN) * taper_smooth(t);
+                let sc = if i == last_idx { TAPER_MIN } else { sc };
+                self.cur_scale = sc;
+                self.emit_to(layer, ctx, poly[i].0, poly[i].1, Some(sc));
+                self.cur_scale = sc;
+                self.scale_prev = sc;
+            }
+            self.cur = poly[last_idx];
+            self.prev_in = self.cur;
+            self.last = self.cur;
             self.cur_scale = TAPER_MIN;
             self.scale_prev = TAPER_MIN;
             return;
@@ -892,7 +952,7 @@ impl Stroke {
         if len < 0.05 {
             return;
         }
-        let steps = ((len / 2.5).ceil() as usize).clamp(2, 128);
+        let steps = ((len / 2.5).ceil() as usize).clamp(2, 512);
         for i in 1..=steps {
             let t = i as f32 / steps as f32;
             let mt = 1.0 - t;
@@ -912,13 +972,13 @@ impl Stroke {
         let dx = x - lx;
         let dy = y - ly;
         let dist = (dx * dx + dy * dy).sqrt();
-        if dist < 0.05 {
+        if dist < 1e-4 {
+            // Only guard the degenerate zero-length case here. Small steps (the dense end of a
+            // quadratic spline or near-duplicate inputs) must still run through the spacing
+            // logic below, otherwise the spacing residual stalls and the final dab of a tapered
+            // tail is never emitted — leaving the very tip of a fast, wide stroke blank.
+            self.last = (x, y);
             return;
-        }
-        let diameter = self.params.size * 0.5 * 2.0;
-        let mut step = (diameter * self.params.spacing).max(0.6);
-        if self.blend == DabBlend::Smudge {
-            step = (self.params.size * self.params.spacing.max(0.02)).max(0.7);
         }
         let nx = dx / dist;
         let ny = dy / dist;
@@ -929,6 +989,21 @@ impl Stroke {
             Some(f) => f,
             None => self.scale_in_at(self.ink_dist + dist),
         };
+        // Dab spacing must follow the *effective* stamp radius (pen pressure + taper envelope),
+        // otherwise a shrinking 0.1x taper tail or a sub-pixel thin brush is still stepped at the
+        // full nominal diameter and breaks up into isolated dots when moving fast.
+        let r_eff = (self.params.size * 0.5)
+            * (self.pressure_size_min + (1.0 - self.pressure_size_min) * p_from.min(p_to))
+            * s_from.min(s_to).clamp(TAPER_MIN, 1.0);
+        let r_eff = r_eff.max(0.5);
+        let spacing = self.params.spacing.max(0.02);
+        let mut step = (self.params.size * spacing).clamp(0.2, 600.0);
+        // Guarantee stamp overlap for continuous brushes (spacing <= 0.5) even when the
+        // effective radius shrinks (pressure / taper). Presets with spacing > 0.5 are intentional
+        // dotted brushes and keep their full spacing.
+        if spacing <= 0.5 {
+            step = step.min((2.0 * r_eff * 0.85).max(0.25));
+        }
         let mut traveled = step - self.residual.min(step);
         while traveled <= dist {
             let px = lx + nx * traveled;
@@ -963,7 +1038,7 @@ impl Stroke {
         let alpha_scale = self.pressure_alpha_min + (1.0 - self.pressure_alpha_min) * press;
         r *= size_scale;
         // Taper-envelope multiplier (start / end of the stroke narrows).
-        r = (r * self.cur_scale.clamp(TAPER_MIN, 1.0)).max(0.3);
+        r = (r * self.cur_scale.clamp(TAPER_MIN, 1.0)).max(0.5);
         let mut flow = self.params.flow;
         if self.params.flow_jitter > 0.0 {
             flow *= 1.0 - self.params.flow_jitter * self.rng.f32() * 0.8;

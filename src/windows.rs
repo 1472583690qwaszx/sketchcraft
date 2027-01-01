@@ -175,34 +175,43 @@ impl SketchApp {
             self.layers_rect = Rect::NOTHING;
             return;
         }
-        let mut open = true;
+        // Custom header drag (primary button only) — the egui window itself is not movable or
+        // resizable, so a right-button press/drag on a layer row can never drag the panel away.
+        let _dragging = self.update_ui_drag(ctx, crate::app::PanelKind::Layers);
         let default = self.layer_editor_pos.unwrap_or_else(|| {
             let c = self.last_canvas;
-            Pos2::new((c.right() - 252.0).max(c.left() + 8.0), c.top() + 124.0)
+            Pos2::new((c.right() - 262.0).max(c.left() + 8.0), c.top() + 124.0)
         });
-        let mut win = egui::Window::new("图层面板").open(&mut open);
-        if self.layer_editor_force_pos {
-            win = win.current_pos(default);
-            self.layer_editor_force_pos = false;
-        }
-        let resp = win
-            .default_size([238.0, 430.0])
-            .min_width(220.0)
-            .resizable(true)
+        let pos = self.layer_editor_pos.unwrap_or(default);
+        let resp = egui::Window::new("图层面板")
+            .title_bar(false)
+            .movable(false)
+            .resizable(false)
             .collapsible(false)
-            .show(ctx, |ui| self.ui_layers_panel(ui, ctx));
+            .current_pos(pos)
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(0xF6, 0xF7, 0xF9))
+                    .corner_radius(6)
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(0xC4, 0xC7, 0xCC)))
+                    .inner_margin(egui::Margin::symmetric(6, 5)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(246.0);
+                self.ui_layers_panel(ui, ctx);
+            });
         if let Some(r) = resp {
             let rect = r.response.rect;
             self.layers_rect = rect;
-            if self.layer_editor_pos.map_or(true, |q| (q - rect.min).length() > 0.5) {
-                self.layer_editor_pos = Some(rect.min);
-                self.mark_settings_dirty();
+            if self.drag_ui.map_or(true, |d| d.panel != crate::app::PanelKind::Layers) {
+                // keep the remembered position in sync when the panel is laid out for the first
+                // time or after the window was resized
+                if self.layer_editor_pos.map_or(true, |q| (q - rect.min).length() > 0.5) {
+                    self.layer_editor_pos = Some(rect.min);
+                    self.mark_settings_dirty();
+                }
             }
         } else {
-            self.layers_rect = Rect::NOTHING;
-        }
-        if !open {
-            self.show_layers = false;
             self.layers_rect = Rect::NOTHING;
         }
     }
@@ -221,14 +230,15 @@ impl SketchApp {
             self.brush_library_force_pos = false;
         }
         let resp = win
-            .default_size([880.0, 670.0])
-            .min_width(720.0)
+            .default_size([840.0, 690.0])
+            .min_width(680.0)
             .min_height(520.0)
             .resizable(true)
             .show(ctx, |ui| {
-                // ---- header: group tabs + import ----
+                ui.set_max_width((ui.available_width() + 20.0).min(900.0));
+                // ---- header: group tabs, new brush, import ----
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("画笔设置").size(14.0).strong().color(TEXT));
+                    ui.label(egui::RichText::new("笔刷").size(14.0).strong().color(TEXT));
                     ui.add_space(6.0);
                     for (gi, g) in crate::brush::preset_groups().iter().enumerate() {
                         if ui.selectable_label(self.lib_group == gi, *g).clicked() {
@@ -236,11 +246,119 @@ impl SketchApp {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("导入 .skbrushes…").on_hover_text("加载画笔包压缩文件").clicked() {
+                        if ui
+                            .button("导入笔刷…")
+                            .on_hover_text("导入其他软件笔刷：PS .abr · CSP .sut · Sketchbook .skbrushes · GIMP .gbr · SAI2 笔尖 .bmp/.png")
+                            .clicked()
+                        {
                             self.dialog = Some(self.make_dialog_now(DialogKind::OpenBrushes));
+                        }
+                        if ui
+                            .button("＋ 新建画笔")
+                            .on_hover_text("复制当前画笔并加入「导入」分组，可自行修改参数")
+                            .clicked()
+                        {
+                            self.create_new_brush(ctx);
                         }
                     });
                 });
+                ui.separator();
+                // ---- compact quick chooser (simple picker, alongside the full settings below) ----
+                let mut quick_pick: Option<usize> = None;
+                let cur_brush = self.active_brush_name();
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("简洁选择").size(10.5).color(MUTED));
+                    egui::ComboBox::from_id_salt("quick_brush_combo")
+                        .width(150.0)
+                        .selected_text(cur_brush.clone())
+                        .show_ui(ui, |ui| {
+                            for i in 0..self.presets.len() {
+                                let label = format!("{} · {}", self.presets[i].name, self.presets[i].group);
+                                if ui.selectable_label(self.brush_idx == i, label).clicked() {
+                                    quick_pick = Some(i);
+                                }
+                            }
+                        });
+                    ui.label(egui::RichText::new("或点按下方缩略图切换").size(9.5).color(MUTED));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new(format!("正在使用：{}", cur_brush)).size(9.5).color(ACCENT));
+                    });
+                });
+                if let Some(i) = quick_pick {
+                    self.brush_idx = i;
+                    self.tool = match self.presets[i].params.blend {
+                        crate::brush::DabBlend::Erase => Tool::Eraser,
+                        crate::brush::DabBlend::Smudge => Tool::Smudge,
+                        crate::brush::DabBlend::Paint => Tool::Brush,
+                    };
+                    self.crop_rect = None;
+                    let g = self.presets[i].group;
+                    if let Some(gi) = crate::brush::preset_groups().iter().position(|x| *x == g) {
+                        self.lib_group = gi;
+                    }
+                }
+                egui::ScrollArea::horizontal()
+                    .id_salt("brush_quick_pick")
+                    .max_width(820.0)
+                    .max_height(62.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+                            for i in 0..self.presets.len() {
+                                let active = self.brush_idx == i;
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(58.0, 56.0), Sense::click());
+                                let p = ui.painter().clone();
+                                let bg = if active {
+                                    Color32::from_rgb(0xD3, 0xE6, 0xF8)
+                                } else if resp.hovered() {
+                                    Color32::from_rgb(0xEF, 0xF2, 0xF5)
+                                } else {
+                                    Color32::from_rgb(0xFA, 0xFA, 0xFB)
+                                };
+                                p.rect_filled(rect, 5, bg);
+                                p.rect_stroke(
+                                    rect,
+                                    5,
+                                    Stroke::new(if active { 1.5 } else { 1.0 }, if active { ACCENT } else { BORDER }),
+                                    StrokeKind::Inside,
+                                );
+                                let pr = Rect::from_min_size(rect.min + Vec2::new(6.0, 3.0), Vec2::new(46.0, 30.0));
+                                p.rect_filled(pr, 3, Color32::WHITE);
+                                if let Some(tex) = self.preview_tex.get(&i) {
+                                    p.image(tex.id(), pr.shrink(1.0), Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)), Color32::WHITE);
+                                }
+                                p.rect_stroke(pr, 3, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+                                let nm: String = if self.presets[i].name.chars().count() > 4 {
+                                    format!("{}…", self.presets[i].name.chars().take(4).collect::<String>())
+                                } else {
+                                    self.presets[i].name.clone()
+                                };
+                                p.text(
+                                    Pos2::new(rect.center().x, rect.bottom() - 10.5),
+                                    Align2::CENTER_CENTER,
+                                    nm,
+                                    FontId::proportional(9.0),
+                                    TEXT,
+                                );
+                                let tip = format!("{} · {:.0} px", self.presets[i].name, self.presets[i].params.size);
+                                let resp = resp.on_hover_text(tip);
+                                if resp.clicked() {
+                                    self.brush_idx = i;
+                                    self.tool = match self.presets[i].params.blend {
+                                        crate::brush::DabBlend::Erase => Tool::Eraser,
+                                        crate::brush::DabBlend::Smudge => Tool::Smudge,
+                                        crate::brush::DabBlend::Paint => Tool::Brush,
+                                    };
+                                    self.crop_rect = None;
+                                    let g = self.presets[i].group;
+                                    if let Some(gi) = crate::brush::preset_groups().iter().position(|x| *x == g) {
+                                        self.lib_group = gi;
+                                    }
+                                }
+                            }
+                        });
+                    });
                 ui.separator();
                 let groups = crate::brush::preset_groups();
                 let group = groups[self.lib_group.min(groups.len() - 1)];
@@ -249,7 +367,7 @@ impl SketchApp {
                 ui.horizontal_top(|ui| {
                     // ---- left: presets in the selected group ----
                     ui.vertical(|ui| {
-                        ui.set_width(262.0);
+                        ui.set_width(238.0);
                         ui.label(
                             egui::RichText::new(format!("{} · {} 个预设", group, self.presets.iter().filter(|p| p.group == group).count()))
                                 .size(10.5)
@@ -347,7 +465,7 @@ impl SketchApp {
                     ui.separator();
                     // ---- right: preview + sectioned parameters ----
                     ui.vertical(|ui| {
-                        ui.set_min_width(580.0);
+                        ui.set_min_width(520.0);
                         let idx = self.brush_idx.min(self.presets.len() - 1);
                         let name = self.presets[idx].name.clone();
                         let group_name = self.presets[idx].group.to_string();
@@ -369,7 +487,7 @@ impl SketchApp {
                         let mut params = self.presets[idx].params.clone();
                         egui::ScrollArea::vertical()
                             .id_salt("brush_params_scroll")
-                            .max_height((avail_h - 150.0).max(250.0))
+                            .max_height((avail_h - 250.0).max(220.0))
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 // 1) core stroke
@@ -1268,7 +1386,7 @@ Ctrl+S 保存  ·  Ctrl+Shift+S 导出 PNG  ·  Ctrl+, 首选项  ·  Enter 应�
             DialogKind::SaveProject => "项目另存为 (.skcraft)",
             DialogKind::ExportPng => "导出 PNG",
             DialogKind::ExportTiff => "导出 TIFF",
-            DialogKind::OpenBrushes => "导入画笔包 (.skbrushes)",
+            DialogKind::OpenBrushes => "导入画笔（.abr / .sut / .skbrushes / .gbr / 笔尖 .bmp .png）",
         };
         let mut open = true;
         let mut cancel = false;

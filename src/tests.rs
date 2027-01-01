@@ -1449,3 +1449,192 @@ fn brush_colour_mix_pulls_toward_canvas() {
     assert!(mixed.px[i + 2] > 80, "mix should pull towards blue, b={}", mixed.px[i + 2]);
     assert!(mixed.px[i] < 250, "mix should reduce pure red, r={}", mixed.px[i]);
 }
+
+#[test]
+fn thin_brush_stroke_has_no_breaks() {
+    // A 1.2 px tapered pencil drawn diagonally: every point along the path must be covered
+    // (previously the fixed 0.6 px step + 0.3 px radius floor broke the line into dots).
+    let (w, h) = (220usize, 220usize);
+    let mut layer = Layer::new("L", w, h);
+    let params = BrushParams {
+        size: 1.2,
+        flow: 1.0,
+        opacity: 1.0,
+        hardness: 1.0,
+        spacing: 0.1,
+        taper_in: 0.5,
+        taper_out: 0.5,
+        ..BrushParams::default()
+    };
+    let ctx = crate::brush::DabCtx { w, h, selection: None, symmetry: false };
+    let mut s = Stroke::new(&params, [0, 0, 0], 1.0, 5, false);
+    s.begin(&mut layer, &ctx, 20.0, 20.0);
+    for i in 1..=70 {
+        s.to(&mut layer, &ctx, 20.0 + i as f32 * 2.2, 20.0 + i as f32 * 1.3);
+    }
+    s.finish(&mut layer, &ctx);
+    let mut gaps = 0;
+    let mut samples = 0;
+    for i in 0..=140 {
+        let t = i as f32 / 140.0;
+        let x = 20.0 + t * 70.0 * 2.2;
+        let y = 20.0 + t * 70.0 * 1.3;
+        let cx = x.floor() as i32;
+        let cy = y.floor() as i32;
+        let mut hit = false;
+        for dy in -2..=2 {
+            for dx in -2..=2 {
+                let px = cx + dx;
+                let py = cy + dy;
+                if px >= 0 && py >= 0 && (px as usize) < w && (py as usize) < h {
+                    if layer.px[(py as usize * w + px as usize) * 4 + 3] > 20 {
+                        hit = true;
+                    }
+                }
+            }
+        }
+        samples += 1;
+        if !hit {
+            gaps += 1;
+        }
+    }
+    assert_eq!(gaps, 0, "thin stroke broke into {gaps}/{samples} gaps");
+}
+
+#[test]
+fn fast_wide_tapered_brush_stays_continuous() {
+    // Large brush, sparse fast pointer samples and a long taper-out tail: the tail must stay a
+    // continuous narrowing line (previously stepped at the full 12 px spacing → dotted tail).
+    let (w, h) = (340usize, 180usize);
+    let mut layer = Layer::new("L", w, h);
+    let params = BrushParams {
+        size: 120.0,
+        flow: 1.0,
+        opacity: 1.0,
+        hardness: 1.0,
+        spacing: 0.1,
+        taper_out: 0.9,
+        ..BrushParams::default()
+    };
+    let ctx = crate::brush::DabCtx { w, h, selection: None, symmetry: false };
+    let mut s = Stroke::new(&params, [0, 0, 0], 1.0, 7, false);
+    s.begin(&mut layer, &ctx, 20.0, 90.0);
+    // only 3 very sparse samples (≈100 px jumps), like a fast flick
+    s.to(&mut layer, &ctx, 120.0, 90.0);
+    s.to(&mut layer, &ctx, 220.0, 90.0);
+    s.to(&mut layer, &ctx, 320.0, 90.0);
+    s.finish(&mut layer, &ctx);
+    let mut gaps = 0;
+    for x in 20..=318 {
+        let mut hit = false;
+        for y in 70..=110 {
+            if layer.px[(y * w + x) * 4 + 3] > 20 {
+                hit = true;
+                break;
+            }
+        }
+        if !hit {
+            gaps += 1;
+        }
+    }
+    assert_eq!(gaps, 0, "fast wide tapered stroke has {gaps} empty columns");
+}
+
+#[test]
+fn abr_imports_sampled_tip_bitmap() {
+    // Synthetic ABR v6.2: header + 8BIM 'samp' block with one raw 4×4 sample.
+    let mut w = vec![0u8, 6, 0, 2];
+    w.extend_from_slice(b"8BIM");
+    w.extend_from_slice(b"samp");
+    let mut body = Vec::new();
+    body.extend_from_slice(&0u32.to_be_bytes()); // item_len placeholder
+    body.extend_from_slice(&[0u8; 301]); // fixed header (v6.2)
+    body.extend_from_slice(&0i32.to_be_bytes()); // top
+    body.extend_from_slice(&0i32.to_be_bytes()); // left
+    body.extend_from_slice(&4i32.to_be_bytes()); // bottom
+    body.extend_from_slice(&4i32.to_be_bytes()); // right
+    body.extend_from_slice(&8u16.to_be_bytes()); // depth
+    body.push(0u8); // raw
+    body.extend_from_slice(&[255u8; 16]);
+    let item_len = (body.len() - 4) as u32;
+    body[0..4].copy_from_slice(&item_len.to_be_bytes());
+    w.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    w.extend_from_slice(&body);
+    let list = crate::brushimport::import_abr_bytes(&w, "test").unwrap();
+    assert_eq!(list.len(), 1);
+    let st = list[0].stamp.as_ref().unwrap();
+    assert_eq!((st.w, st.h), (4, 4));
+    assert!(st.data.iter().all(|&v| v == 255));
+    assert!(list[0].name.contains("PS笔刷"));
+}
+
+#[test]
+fn abr_imports_packbits_rows() {
+    // v6.2 item, compression 1, two 2-px rows encoded with PackBits literals.
+    let mut body = Vec::new();
+    body.extend_from_slice(&0u32.to_be_bytes());
+    body.extend_from_slice(&[0u8; 301]);
+    body.extend_from_slice(&0i32.to_be_bytes());
+    body.extend_from_slice(&0i32.to_be_bytes());
+    body.extend_from_slice(&2i32.to_be_bytes());
+    body.extend_from_slice(&2i32.to_be_bytes());
+    body.extend_from_slice(&8u16.to_be_bytes());
+    body.push(1u8); // PackBits
+    // row: u16 count=3, control=1 (2 literals), 200, 100
+    body.extend_from_slice(&3u16.to_be_bytes());
+    body.extend_from_slice(&[1, 200, 100]);
+    body.extend_from_slice(&3u16.to_be_bytes());
+    body.extend_from_slice(&[1, 50, 250]);
+    let item_len = (body.len() - 4) as u32;
+    body[0..4].copy_from_slice(&item_len.to_be_bytes());
+    let mut w = vec![0u8, 6, 0, 2];
+    w.extend_from_slice(b"8BIMsamp");
+    w.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    w.extend_from_slice(&body);
+    let list = crate::brushimport::import_abr_bytes(&w, "pb").unwrap();
+    let st = list[0].stamp.as_ref().unwrap();
+    assert_eq!((st.w, st.h), (2, 2));
+    assert_eq!(&st.data[..], &[200, 100, 50, 250]);
+}
+
+#[test]
+fn sut_import_extracts_embedded_png_tip() {
+    // .sut is SQLite with PNG blobs inside; the importer scans for the PNG streams.
+    let mut png = Vec::new();
+    let img = image::RgbaImage::from_fn(8, 6, |x, y| {
+        if (x + y) % 2 == 0 {
+            image::Rgba([255, 255, 255, 255])
+        } else {
+            image::Rgba([0, 0, 0, 0])
+        }
+    });
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let mut sut = b"SQLite format 3\0".to_vec();
+    sut.extend_from_slice(&[0u8; 64]);
+    sut.extend_from_slice(&png);
+    sut.extend_from_slice(&[0u8; 32]);
+    let list = crate::brushimport::import_sut_bytes(&sut, "ink").unwrap();
+    assert_eq!(list.len(), 1);
+    let st = list[0].stamp.as_ref().unwrap();
+    assert_eq!((st.w, st.h), (8, 6));
+    assert!(list[0].name.contains("CSP笔刷"));
+}
+
+#[test]
+fn gbr_import_reads_mask_and_spacing() {
+    let mut g = b"GIMP GBRUSH\0".to_vec();
+    g.extend_from_slice(&3u32.to_be_bytes());
+    g.extend_from_slice(&2u32.to_be_bytes());
+    g.extend_from_slice(&20u32.to_be_bytes()); // spacing 20 %
+    g.extend_from_slice(b"TestTip\0");
+    g.extend_from_slice(&[0, 128, 255, 255, 128, 0]);
+    let list = crate::brushimport::import_gbr_bytes(&g, "fallback").unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, "TestTip");
+    let st = list[0].stamp.as_ref().unwrap();
+    assert_eq!((st.w, st.h), (3, 2));
+    assert_eq!(st.data[2], 255);
+    assert!((list[0].params.spacing - 0.2).abs() < 1e-3);
+}

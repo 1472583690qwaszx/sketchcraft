@@ -165,6 +165,7 @@ pub struct LayoutDrag {
 pub enum PanelKind {
     Toolbar,
     Palette,
+    Layers,
 }
 
 #[derive(Clone, Copy)]
@@ -212,12 +213,15 @@ pub enum FlyoutKind {
     Symmetry,
     Steady,
     Gradient,
+    Bucket,
+    Guides,
 }
 
 impl FlyoutKind {
     pub fn tools(self) -> &'static [Tool] {
         match self {
-            FlyoutKind::Select => &[Tool::SelectRect, Tool::Lasso, Tool::SelectEllipse],
+            // Like the original Sketchbook selection flyout: rectangle / ellipse / lasso / magic wand.
+            FlyoutKind::Select => &[Tool::SelectRect, Tool::SelectEllipse, Tool::Lasso, Tool::MagicWand],
             FlyoutKind::Shapes => &[Tool::Line, Tool::Rect, Tool::Ellipse],
             _ => &[],
         }
@@ -230,6 +234,8 @@ impl FlyoutKind {
             FlyoutKind::Symmetry => "对称",
             FlyoutKind::Steady => "稳定器",
             FlyoutKind::Gradient => "渐变类型",
+            FlyoutKind::Bucket => "油漆桶",
+            FlyoutKind::Guides => "辅助线",
         }
     }
 }
@@ -271,6 +277,9 @@ pub struct PuckRing {
     pub opened: f64,
     /// Pointer position when the ring opened.
     pub anchor: Pos2,
+    /// Right-click opened the ring: while the right button stays down, dragging to a slot and
+    /// releasing runs it; releasing without choosing leaves the wheel open (sticky).
+    pub sec_armed: bool,
 }
 
 pub const RING_RADIUS: f32 = 86.0;
@@ -376,6 +385,9 @@ pub struct MarkingMenu {
     pub swallow_row: bool,
     /// Opened by right-click: stays open (sticky) until a slot is clicked, right-clicked again or Esc.
     pub via_secondary: bool,
+    /// Right press opened the wheel: while the button stays down, dragging to a slot and releasing
+    /// runs it; releasing without choosing leaves the wheel open (click-menu behaviour).
+    pub sec_armed: bool,
 }
 
 pub const MARK_RADIUS: f32 = 74.0;
@@ -995,6 +1007,7 @@ impl SketchApp {
                 match panel {
                     PanelKind::Toolbar => self.toolbar_pos = Some(np),
                     PanelKind::Palette => self.palette_pos = Some(np),
+                    PanelKind::Layers => self.layer_editor_pos = Some(np),
                 }
             }
             true
@@ -1750,15 +1763,17 @@ impl SketchApp {
             layer_idx,
             swallow_row,
             via_secondary: false,
+            sec_armed: false,
         });
         self.force_repaint = true;
     }
 
-    /// Open a sticky marking wheel from a right-click (stays open until a slot is chosen).
+    /// Open a sticky marking wheel from a right press (stays open until a slot is chosen).
     pub fn open_marking_secondary(&mut self, kind: MarkingKind, center: Pos2, now: f64, layer_idx: usize) {
         self.open_marking(kind, center, now, layer_idx);
         if let Some(m) = self.marking.as_mut() {
             m.via_secondary = true;
+            m.sec_armed = true;
         }
     }
 
@@ -1922,6 +1937,7 @@ impl SketchApp {
             via_primary: false,
             opened: 0.0,
             anchor: c,
+            sec_armed: false,
         });
     }
 
@@ -2286,16 +2302,37 @@ impl SketchApp {
             let mouse = pointer.unwrap_or(ring.center);
             let held = if ring.via_primary { primary_down } else { secondary_down };
             ring.hover = ring_hit(ring.center, mouse);
+            if ring.sec_armed {
+                // Opened by a right-press on a Puck. While the right button is still down we keep
+                // tracking the pointer: releasing over a slot runs it (press-drag-release), but
+                // releasing in the middle does NOT close the wheel — it stays open like a click
+                // menu so a plain right-click works too.
+                if secondary_released || !secondary_down {
+                    ring.sec_armed = false;
+                    if let Some(i) = ring.hover {
+                        self.run_ring_action(ctx, i);
+                    } else {
+                        self.puck_ring = Some(ring);
+                        ctx.request_repaint();
+                    }
+                } else {
+                    self.puck_ring = Some(ring);
+                    ctx.request_repaint();
+                }
+                return;
+            }
             if ring.sticky {
+                let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
                 if primary_pressed {
                     if let Some(i) = ring.hover {
                         self.run_ring_action(ctx, i);
                     }
                     // Clicking anywhere else closes the ring — never leave it stuck open.
-                } else if secondary_pressed {
-                    // right click also dismisses
+                } else if secondary_pressed || esc {
+                    // right click / Esc dismisses
                 } else {
                     self.puck_ring = Some(ring);
+                    ctx.request_repaint();
                 }
                 return;
             }
@@ -2318,6 +2355,28 @@ impl SketchApp {
             let n = mm.items.len();
             mm.hover = mark_hit(mm.center, n, mouse);
             if mm.via_secondary {
+                if mm.sec_armed {
+                    // Opened by a right press: hold + drag to a slot and release runs it; a plain
+                    // right-click (release in the middle) keeps the wheel open as a sticky menu.
+                    if secondary_released || !secondary_down {
+                        mm.sec_armed = false;
+                        if let Some(i) = mm.hover {
+                            let act = mm.items[i].act;
+                            self.marking = Some(mm);
+                            self.run_marking_action(ctx, act);
+                            self.marking = None;
+                            self.layer_click_suppress = true;
+                            self.force_repaint = true;
+                        } else {
+                            self.marking = Some(mm);
+                            ctx.request_repaint();
+                        }
+                    } else {
+                        self.marking = Some(mm);
+                        ctx.request_repaint();
+                    }
+                    return;
+                }
                 // Right-click wheel: sticky. Left-click a slot to run it, click outside / right-click again / Esc to close.
                 let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
                 if primary_pressed {
@@ -2385,6 +2444,7 @@ impl SketchApp {
                                     via_primary: true,
                                     opened: now,
                                     anchor: ph.start,
+                                    sec_armed: false,
                                 });
                                 self.press_hold = None;
                             } else {
@@ -2695,7 +2755,9 @@ impl SketchApp {
             }
             if let Some(d) = self.puck_drag.take() {
                 if !d.moved {
-                    self.show_brush_library = !self.show_brush_library;
+                    // Clicking the Brush Puck always opens the Brush panel (complete settings +
+                    // compact chooser); it auto-hides like the Color Editor when the canvas is touched.
+                    self.show_brush_library = true;
                 }
             }
             self.status_time = ctx.input(|i| i.time) + 0.9;
@@ -2753,13 +2815,16 @@ impl SketchApp {
                 if on_brush || on_color {
                     let c = if on_brush { brush_puck } else { color_puck };
                     let c = Self::clamp_ring_center(canvas, c);
+                    // Right-clicking a Puck opens the ring as a sticky wheel (a plain right-click
+                    // leaves it open; holding the button and dragging to a slot still works).
                     self.puck_ring = Some(PuckRing {
                         center: c,
                         hover: None,
-                        sticky: false,
+                        sticky: true,
                         via_primary: false,
                         opened: now,
                         anchor: p,
+                        sec_armed: true,
                     });
                     ctx.request_repaint();
                     return;
@@ -2870,10 +2935,13 @@ impl SketchApp {
 
         if primary_pressed && !want_ui {
             if let Some((x, y)) = doc_pos {
-                // Touching the canvas with the brush / any tool dismisses the floating Color Editor,
-                // so the artwork is never left half-covered while painting.
+                // Touching the canvas with the brush / any tool dismisses the floating Color Editor
+                // and the Brush panel, so the artwork is never left half-covered while painting.
                 if self.show_color_editor {
                     self.show_color_editor = false;
+                }
+                if self.show_brush_library {
+                    self.show_brush_library = false;
                 }
                 // Hold Alt with a painting tool to sample a colour (like the original's temporary eyedropper)
                 if modifiers.alt && matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Smudge) {
@@ -3631,7 +3699,7 @@ impl SketchApp {
             DialogKind::SaveProject => format!("{}.skcraft", self.doc.name),
             DialogKind::ExportPng => format!("{}.png", self.doc.name),
             DialogKind::ExportTiff => format!("{}.tiff", self.doc.name),
-            DialogKind::OpenBrushes => "brushes.skbrushes".to_string(),
+            DialogKind::OpenBrushes => "brush.abr".to_string(),
         };
         let dir = self
             .dialog
@@ -4035,7 +4103,7 @@ impl SketchApp {
 
     /// Import a `.skbrushes` pack: every brush is appended to the library in the "导入" group.
     pub fn import_brushes_path(&mut self, ctx: &egui::Context, path: &std::path::Path) -> bool {
-        match crate::skbrushes::import_file(path) {
+        match crate::brushimport::import_file(path) {
             Ok(list) => {
                 let mut added = 0usize;
                 let mut stamped = 0usize;

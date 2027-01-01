@@ -7,7 +7,7 @@ description = "Sketchcraft — a pure Rust desktop painting app (clean-room rebu
 [dependencies]
 eframe = { version = "0.32", default-features = false, features = ["default_fonts", "glow", "x11"] }
 egui = "0.32"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "bmp"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 fontdue = "0.9"

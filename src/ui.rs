@@ -318,6 +318,24 @@ fn draw_flyout_triangle(ui: &mut Ui, resp: &egui::Response) {
     ui.painter().add(egui::Shape::convex_polygon(tri, Color32::from_rgb(0x8A, 0x8F, 0x96), Stroke::NONE));
 }
 
+/// Guides icon: a slanted ruler with tick marks.
+fn draw_guides_icon(p: &egui::Painter, rect: Rect, color: Color32) {
+    let pnt = |x: f32, y: f32| Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
+    let s = (rect.width() * 0.075).max(1.3);
+    let st = Stroke::new(s, color);
+    let a = pnt(0.14, 0.82);
+    let b = pnt(0.86, 0.18);
+    p.line_segment([a, b], st);
+    let dir = (b - a).normalized();
+    let n = Vec2::new(-dir.y, dir.x);
+    for i in 1..=5 {
+        let t = i as f32 / 6.0;
+        let q = a + (b - a) * t;
+        let l = if i % 2 == 0 { 0.22 } else { 0.14 };
+        p.line_segment([q, q + n * rect.width() * l], Stroke::new(s * 0.8, color));
+    }
+}
+
 /// Steady-stroke (stabilizer) icon: a smooth sine wave with a steady hand.
 fn draw_steady_icon(p: &egui::Painter, rect: Rect, color: Color32) {
     let pnt = |x: f32, y: f32| Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
@@ -447,7 +465,7 @@ impl SketchApp {
                     self.dialog = Some(self.make_dialog_now(DialogKind::OpenImage));
                     ui.close();
                 }
-                if ui.button("导入画笔包 (.skbrushes)…").clicked() {
+                if ui.button("导入画笔…（PS .abr / CSP .sut / Sketchbook .skbrushes / 笔尖）").clicked() {
                     self.dialog = Some(self.make_dialog_now(DialogKind::OpenBrushes));
                     ui.close();
                 }
@@ -875,6 +893,19 @@ impl SketchApp {
             self.toolbar_grip_rect = Rect::NOTHING;
             return;
         }
+        // Pressing on the toolbar (or Esc) dismisses the currently open flyout *before* the
+        // buttons are evaluated, so clicking another group button opens its own menu on the
+        // very first click instead of merely closing the previous one.
+        if self.flyout.is_some() {
+            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            let hit_bar = ctx.input(|i| {
+                (i.pointer.primary_pressed() || i.pointer.secondary_pressed())
+                    && i.pointer.interact_pos().is_some_and(|p| self.toolbar_rect.expand(3.0).contains(p))
+            });
+            if esc || hit_bar {
+                self.flyout = None;
+            }
+        }
         let dragging = self.update_ui_drag(ctx, crate::app::PanelKind::Toolbar);
         let canvas = self.last_canvas;
         let default_pos = Pos2::new((canvas.center().x - 438.0).max(canvas.left() + 8.0), canvas.top() + 6.0);
@@ -940,7 +971,14 @@ impl SketchApp {
                         };
 
                         let mut tool_btn = |ui: &mut Ui, app: &mut SketchApp, t: Tool, fly: Option<crate::app::FlyoutKind>| {
-                            let selected = app.tool == t;
+                            let selected = app.tool == t
+                                || match fly {
+                                    Some(crate::app::FlyoutKind::Select) => {
+                                        matches!(app.tool, Tool::SelectRect | Tool::SelectEllipse | Tool::Lasso | Tool::MagicWand)
+                                    }
+                                    Some(crate::app::FlyoutKind::Shapes) => matches!(app.tool, Tool::Line | Tool::Rect | Tool::Ellipse),
+                                    _ => false,
+                                };
                             let tip = match fly {
                                 Some(_) => format!("{}（{}）· 长按或右键查看更多", t.label(), t.shortcut()),
                                 None => format!("{} ({})", t.label(), t.shortcut()),
@@ -1062,8 +1100,6 @@ impl SketchApp {
                         sep(ui);
                         // --- selection tools ---
                         tool_btn(ui, self, Tool::SelectRect, Some(crate::app::FlyoutKind::Select));
-                        tool_btn(ui, self, Tool::Lasso, None);
-                        tool_btn(ui, self, Tool::SelectEllipse, None);
                         let has_sel = self.selection.is_some();
                         if icon_button_enabled(ui, icon_w, false, has_sel, "取消选择 (Ctrl+D)", |p, r, c| draw_deselect_icon(p, r, c)).clicked() {
                             self.selection = None;
@@ -1073,19 +1109,32 @@ impl SketchApp {
                         tool_btn(ui, self, Tool::Crop, None);
                         sep(ui);
                         tool_btn(ui, self, Tool::Move, None);
-                        tool_btn(ui, self, Tool::MagicWand, None);
                         tool_btn(ui, self, Tool::Text, None);
                         sep(ui);
                         tool_btn(ui, self, Tool::Brush, None);
                         tool_btn(ui, self, Tool::Eraser, None);
                         tool_btn(ui, self, Tool::Smudge, None);
-                        tool_btn(ui, self, Tool::Bucket, None);
+                        tool_btn(ui, self, Tool::Bucket, Some(crate::app::FlyoutKind::Bucket));
                         tool_btn(ui, self, Tool::Gradient, Some(crate::app::FlyoutKind::Gradient));
                         tool_btn(ui, self, Tool::Pick, None);
                         sep(ui);
                         tool_btn(ui, self, Tool::Line, Some(crate::app::FlyoutKind::Shapes));
                         tool_btn(ui, self, Tool::Rect, None);
                         tool_btn(ui, self, Tool::Ellipse, None);
+                        // Guides group button (ruler / ellipse guide), like Sketchbook's guide flyout.
+                        let guide_on = self.ruler.is_some() || self.ellipse_guide.is_some();
+                        let guide_resp = icon_button(ui, icon_w, guide_on, "辅助线 · 点击选择（标尺 / 椭圆参考线）", |p, r, c| {
+                            draw_guides_icon(p, r, c);
+                        });
+                        draw_flyout_triangle(ui, &guide_resp);
+                        if (guide_resp.clicked() || guide_resp.secondary_clicked()) && self.flyout.is_none() {
+                            let now = ui.input(|i| i.time);
+                            self.flyout = Some(crate::app::FlyoutState {
+                                pos: guide_resp.rect.left_bottom() + Vec2::new(0.0, 4.0),
+                                kind: crate::app::FlyoutKind::Guides,
+                                opened_at: now,
+                            });
+                        }
                         // Symmetry group button: click / right-click opens the flyout, and the
                         // active mode shows a dashed axis on the canvas.
                         let sym = self.sym_mode != 0;
@@ -1153,6 +1202,7 @@ impl SketchApp {
         let mut picked_sym: Option<u8> = None;
         let mut picked_steady: Option<f32> = None;
         let mut picked_grad: Option<crate::app::GradientKind> = None;
+        let mut picked_guide: Option<u8> = None;
         let current_tool = self.tool;
         let area = egui::Area::new(egui::Id::new("toolbar_flyout"))
             .order(egui::Order::Foreground)
@@ -1214,6 +1264,33 @@ impl SketchApp {
                                 }
                                 ui.label(egui::RichText::new("前景色 → 背景色（按住 Alt：前景色 → 透明）").size(8.5).color(MUTED));
                             }
+                            crate::app::FlyoutKind::Bucket => {
+                                ui.label(egui::RichText::new("油漆桶").size(9.5).color(MUTED));
+                                let sel = current_tool == Tool::Bucket;
+                                let text = format!("{} {}", if sel { "✓" } else { " " }, Tool::Bucket.label());
+                                let rich = if sel { egui::RichText::new(text).color(ACCENT).strong() } else { egui::RichText::new(text).color(TEXT) };
+                                if ui.add(egui::Button::new(rich).frame(false)).clicked() {
+                                    picked_tool = Some(Tool::Bucket);
+                                }
+                                ui.add_space(2.0);
+                                ui.label(egui::RichText::new("填充容差").size(9.5).color(MUTED));
+                                ui.add(egui::Slider::new(&mut self.tolerance, 0..=255).show_value(true));
+                                ui.label(egui::RichText::new("容差越大，填充的相近颜色范围越广（默认 28）").size(8.5).color(MUTED));
+                            }
+                            crate::app::FlyoutKind::Guides => {
+                                ui.label(egui::RichText::new("辅助线（画笔自动吸附）").size(9.5).color(MUTED));
+                                for (code, label, key, on) in [
+                                    (0u8, "标尺（直线）", "R", self.ruler.is_some()),
+                                    (1, "椭圆参考线", "E", self.ellipse_guide.is_some()),
+                                ] {
+                                    let text = format!("{} {}     {}", if on { "✓" } else { " " }, label, key);
+                                    let rich = if on { egui::RichText::new(text).color(ACCENT).strong() } else { egui::RichText::new(text).color(TEXT) };
+                                    if ui.add(egui::Button::new(rich).frame(false)).clicked() {
+                                        picked_guide = Some(code);
+                                    }
+                                }
+                                ui.label(egui::RichText::new("开启后笔触沿标尺 / 椭圆轮廓绘制，可在画布拖动控制点").size(8.5).color(MUTED));
+                            }
                             kind => {
                                 ui.label(egui::RichText::new(kind.label()).size(9.5).color(MUTED));
                                 for t in kind.tools() {
@@ -1227,7 +1304,10 @@ impl SketchApp {
                                 }
                                 match kind {
                                     crate::app::FlyoutKind::Select => {
-                                        ui.label(egui::RichText::new("Shift = 加选 · Alt = 减选").size(8.5).color(MUTED));
+                                        ui.add_space(2.0);
+                                        ui.label(egui::RichText::new("魔棒容差").size(9.5).color(MUTED));
+                                        ui.add(egui::Slider::new(&mut self.tolerance, 0..=255).show_value(true));
+                                        ui.label(egui::RichText::new("Shift = 加选 · Alt = 减选 · 魔棒点选相近颜色区域").size(8.5).color(MUTED));
                                     }
                                     crate::app::FlyoutKind::Shapes => {
                                         ui.label(egui::RichText::new("拖动即绘制 · 按住 Shift 画直线").size(8.5).color(MUTED));
@@ -1263,6 +1343,12 @@ impl SketchApp {
             let name = crate::app::STEADY_LEVELS.iter().find(|(_, sv)| (*sv - v).abs() < 1e-3).map(|(n, _)| *n).unwrap_or("");
             self.toast(ctx, format!("稳定器：{name}"));
             self.flyout = None;
+        }
+        if let Some(g) = picked_guide {
+            match g {
+                0 => self.toggle_ruler(ctx),
+                _ => self.toggle_ellipse_guide(ctx),
+            }
         }
         if let Some(kind) = picked_grad {
             self.gradient_kind = kind;
@@ -1487,6 +1573,38 @@ impl SketchApp {
         }
     }
 
+    /// Create a new editable brush preset (copies the current brush, placed in the "导入" group).
+    pub fn create_new_brush(&mut self, ctx: &egui::Context) {
+        if self.presets.len() >= 250 {
+            self.toast(ctx, "画笔数量已达上限（250）");
+            return;
+        }
+        let mut preset = self
+            .presets
+            .get(self.brush_idx)
+            .cloned()
+            .unwrap_or_else(|| crate::brush::default_presets()[0].clone());
+        let mut n = self.presets.iter().filter(|p| p.name.starts_with("新建画笔")).count() + 1;
+        let mut name = format!("新建画笔 {n}");
+        while self.presets.iter().any(|p| p.name == name) {
+            n += 1;
+            name = format!("新建画笔 {n}");
+        }
+        preset.name = name;
+        preset.group = crate::brush::IMPORTED_GROUP;
+        preset.builtin = false;
+        let idx = self.presets.len();
+        self.presets.push(preset);
+        self.brush_idx = idx;
+        self.tool = Tool::Brush;
+        self.lib_group = crate::brush::preset_groups()
+            .iter()
+            .position(|g| *g == crate::brush::IMPORTED_GROUP)
+            .unwrap_or(self.lib_group);
+        self.refresh_preview(ctx, idx);
+        self.toast(ctx, format!("已新建画笔「{}」— 可在右侧修改参数并重命名", self.presets[idx].name));
+    }
+
     fn ui_brush_properties(&mut self, ui: &mut Ui) {
         let mut p = self.active_params();
         let mut changed = false;
@@ -1592,6 +1710,55 @@ impl SketchApp {
     }
 
     pub fn ui_layers_panel(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        // custom title bar: drag with the left button only, close with ✕
+        let mut close = false;
+        let mut hdr_rect = Rect::NOTHING;
+        {
+            let hresp = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+                let (gr, _) = ui.allocate_exact_size(Vec2::new(13.0, 16.0), Sense::hover());
+                let gp = ui.painter();
+                for row in 0..3 {
+                    for col in 0..2 {
+                        gp.circle_filled(
+                            Pos2::new(gr.center().x + (col as f32 - 0.5) * 4.0, gr.center().y + (row as f32 - 1.0) * 5.0),
+                            1.1,
+                            Color32::from_rgb(0x8A, 0x8F, 0x96),
+                        );
+                    }
+                }
+                ui.label(egui::RichText::new("图层面板").size(12.5).strong().color(TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new("✕").size(11.0).color(MUTED)).frame(false))
+                        .on_hover_text("关闭图层面板")
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                });
+            });
+            hdr_rect = hresp.response.rect;
+        }
+        if close {
+            self.show_layers = false;
+            self.layers_rect = Rect::NOTHING;
+            return;
+        }
+        if self.drag_ui.is_none() && ctx.input(|i| i.pointer.primary_pressed()) {
+            if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
+                // left-drag the header (never the close button) to move the panel
+                if hdr_rect.contains(p) && p.x < hdr_rect.right() - 26.0 {
+                    let start_pos = self.layer_editor_pos.unwrap_or(hdr_rect.min);
+                    self.drag_ui = Some(crate::app::UiDrag {
+                        panel: crate::app::PanelKind::Layers,
+                        start_pointer: p,
+                        start_pos,
+                    });
+                }
+            }
+        }
+        ui.separator();
         // action buttons (same actions as the right-click context menu)
         let active = self.doc.active;
         ui.horizontal(|ui| {
@@ -1621,7 +1788,7 @@ impl SketchApp {
         let mut select_to: Option<usize> = None;
         let count = self.doc.layers.len();
         let row_w = ui.available_width().max(180.0);
-        egui::ScrollArea::vertical().max_height((ui.available_height() - 150.0).max(120.0)).show(ui, |ui| {
+        egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
             for display_i in 0..count {
                 let idx = count - 1 - display_i;
                 let (name, visible, locked, opacity, blend, is_active, builtin_locked, clipped) = {
@@ -1737,12 +1904,14 @@ impl SketchApp {
                     select_to = Some(idx);
                     row_action = Some((idx, crate::app::LayerAction::Rename));
                 }
-                // Right-click (long press also works) opens the layer radial wheel (same hand-drawn
-                // marking menu as the canvas), so layer actions never fight with an egui popup.
-                if resp.secondary_clicked() {
-                    if let Some(q) = resp.interact_pointer_pos() {
-                        let now = ctx.input(|i| i.time);
-                        self.open_marking_secondary(crate::app::MarkingKind::LayerRow(idx), q, now, idx);
+                // Right press (not click-on-release) opens the layer radial wheel immediately so the
+                // user can also hold the button and drag towards a slot, like the canvas pucks.
+                if self.marking.is_none() && self.puck_ring.is_none() && ctx.input(|i| i.pointer.secondary_pressed()) {
+                    if let Some(q) = ctx.input(|i| i.pointer.interact_pos()) {
+                        if rect.contains(q) {
+                            let now = ctx.input(|i| i.time);
+                            self.open_marking_secondary(crate::app::MarkingKind::LayerRow(idx), q, now, idx);
+                        }
                     }
                 }
                 ui.add_space(3.0);

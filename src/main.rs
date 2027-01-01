@@ -9,6 +9,7 @@ mod gesture;
 mod guide;
 mod history;
 mod io;
+mod brushimport;
 mod skbrushes;
 mod store;
 mod settings;
