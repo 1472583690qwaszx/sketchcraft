@@ -559,7 +559,7 @@ cargo apk build --release --lib
 
 ### 本地实测（2026-01-01）
 
-- **单测**：`cargo test --release` → **114 passed / 0 failed**。
+- **单测**：`cargo test --release` → **114 passed / 0 failed**；`app/src` 共 **24,248 行**。
 - **Linux 桌面**：`16,023,072 B`；`--screenshot` 契约 1280×860 / **2948 色**（`checks/round-19/contract-linux.png`）。
 - **Windows**：交叉编译 `18,520,576 B`；Wine 12 运行 `--screenshot` 1280×860 / **2950 色**（`contract-windows-wine.png`）。
 - **Android**：`cargo apk build --release --lib` → **19,182,084 B** 签名 APK：
