@@ -42,6 +42,27 @@ pub struct BrushParams {
     pub taper_out: f32,
     /// Colour mixing with the paint already under the brush (0 = pure paint, 1 = fully mixed).
     pub mix: f32,
+    // ---- CSP-style modulation (round-12) ----
+    /// Strength of the pen-pressure → diameter response for this brush (0..1).
+    pub pressure_size: f32,
+    /// Strength of the pen-pressure → opacity response for this brush (0..1).
+    pub pressure_opacity: f32,
+    /// Speed → size: fast strokes get thinner (0 = off, 1 = up to 60% thinner at full speed).
+    pub speed_size: f32,
+    /// Tip angle follows the stroke direction (0 = fixed angle, 1 = fully follows the drag).
+    pub angle_follow: f32,
+    /// Taper curve: 0 = smoothstep, 1 = linear, 2 = slow-in (quadratic).
+    pub taper_shape: u8,
+    /// Colour stretch: pull the paint towards the colour already on the canvas (0..1).
+    pub color_stretch: f32,
+    /// Brush blending: 0 normal, 1 multiply, 2 screen, 3 overlay.
+    pub blend_mode: u8,
+    /// Per-brush minimum diameter fraction at zero pressure (0 = follow the app-wide preference).
+    pub pressure_size_min: f32,
+    /// Per-brush minimum opacity fraction at zero pressure (0 = follow the app-wide preference).
+    pub pressure_alpha_min: f32,
+    /// Speed → opacity: fast strokes thin out in density (0 = off, 1 = up to 70% lighter).
+    pub speed_opacity: f32,
 }
 
 impl Default for BrushParams {
@@ -66,6 +87,16 @@ impl Default for BrushParams {
             taper_in: 0.0,
             taper_out: 0.0,
             mix: 0.0,
+            pressure_size: 1.0,
+            pressure_opacity: 1.0,
+            speed_size: 0.0,
+            angle_follow: 0.0,
+            taper_shape: 0,
+            color_stretch: 0.0,
+            blend_mode: 0,
+            pressure_size_min: 0.0,
+            pressure_alpha_min: 0.0,
+            speed_opacity: 0.0,
         }
     }
 }
@@ -89,7 +120,30 @@ impl BrushParams {
         self.taper_in = self.taper_in.clamp(0.0, 1.0);
         self.taper_out = self.taper_out.clamp(0.0, 1.0);
         self.mix = self.mix.clamp(0.0, 0.95);
+        self.pressure_size = self.pressure_size.clamp(0.0, 1.0);
+        self.pressure_opacity = self.pressure_opacity.clamp(0.0, 1.0);
+        self.speed_size = self.speed_size.clamp(0.0, 1.0);
+        self.angle_follow = self.angle_follow.clamp(0.0, 1.0);
+        self.taper_shape = self.taper_shape.min(2);
+        self.color_stretch = self.color_stretch.clamp(0.0, 1.0);
+        self.blend_mode = self.blend_mode.min(3);
+        self.pressure_size_min = self.pressure_size_min.clamp(0.0, 1.0);
+        self.pressure_alpha_min = self.pressure_alpha_min.clamp(0.0, 1.0);
+        self.speed_opacity = self.speed_opacity.clamp(0.0, 1.0);
         self
+    }
+
+    /// Effective minimum diameter fraction at zero pressure: the brush's own value when set,
+    /// folded with the app-wide preference and the per-brush pressure-strength switch.
+    pub fn effective_pressure_size_min(&self, global_min: f32) -> f32 {
+        let base = if self.pressure_size_min > 0.001 { self.pressure_size_min } else { global_min };
+        (1.0 - (1.0 - base.clamp(0.02, 1.0)) * self.pressure_size.clamp(0.0, 1.0)).clamp(0.02, 1.0)
+    }
+
+    /// Effective minimum opacity fraction at zero pressure (same rules as the size minimum).
+    pub fn effective_pressure_alpha_min(&self, global_min: f32) -> f32 {
+        let base = if self.pressure_alpha_min > 0.001 { self.pressure_alpha_min } else { global_min };
+        (1.0 - (1.0 - base.clamp(0.02, 1.0)) * self.pressure_opacity.clamp(0.0, 1.0)).clamp(0.02, 1.0)
     }
 }
 
@@ -447,6 +501,25 @@ fn single_dab(
                 } else {
                     (rgb[0], rgb[1], rgb[2])
                 };
+                // CSP-style colour stretch: the stroke colour gradually picks up the paint
+                // underneath, so a loaded brush blends into what is already on the canvas.
+                let cs = (params.color_stretch * da).clamp(0.0, 0.95);
+                let (sr, sg, sb) = if cs > 0.001 {
+                    (sr * (1.0 - cs) + dr * cs, sg * (1.0 - cs) + dg * cs, sb * (1.0 - cs) + db * cs)
+                } else {
+                    (sr, sg, sb)
+                };
+                // CSP-style brush blending (normal / multiply / screen / overlay).
+                let (sr, sg, sb) = match params.blend_mode {
+                    1 => (sr * dr, sg * dg, sb * db),
+                    2 => (1.0 - (1.0 - sr) * (1.0 - dr), 1.0 - (1.0 - sg) * (1.0 - dg), 1.0 - (1.0 - sb) * (1.0 - db)),
+                    3 => (
+                        crate::doc::BlendMode::Overlay.channel(sr, dr),
+                        crate::doc::BlendMode::Overlay.channel(sg, dg),
+                        crate::doc::BlendMode::Overlay.channel(sb, db),
+                    ),
+                    _ => (sr, sg, sb),
+                };
                 let rr = ((sr * a + dr * da * (1.0 - a)) / out_a).clamp(0.0, 1.0);
                 let gg = ((sg * a + dg * da * (1.0 - a)) / out_a).clamp(0.0, 1.0);
                 let bb = ((sb * a + db * da * (1.0 - a)) / out_a).clamp(0.0, 1.0);
@@ -682,6 +755,10 @@ pub struct Stroke {
     pub cur_scale: f32,
     /// Width multiplier at the end of the previous emitted segment (for smooth interpolation).
     pub scale_prev: f32,
+    /// Smoothed pointer speed for the speed → size modulation (0..1).
+    pub speed: f32,
+    /// Direction of the stroke so far (radians), used by the angle-follow modulation.
+    pub dir_angle: f32,
 }
 
 /// Narrowest width multiplier at the tapered ends of a stroke.
@@ -691,6 +768,17 @@ const TAPER_MIN: f32 = 0.12;
 fn taper_smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// Taper envelope curve selected by `shape` (CSP-style 笔锋曲线).
+#[inline]
+fn taper_curve(t: f32, shape: u8) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    match shape {
+        1 => t,
+        2 => t * t,
+        _ => taper_smooth(t),
+    }
 }
 
 impl Stroke {
@@ -727,6 +815,8 @@ impl Stroke {
             ink_dist: 0.0,
             cur_scale: 1.0,
             scale_prev: 1.0,
+            speed: 0.0,
+            dir_angle: angle_rad,
         }
     }
 
@@ -735,8 +825,13 @@ impl Stroke {
         if self.taper_in_len <= 0.5 {
             1.0
         } else {
-            TAPER_MIN + (1.0 - TAPER_MIN) * taper_smooth(d / self.taper_in_len)
+            TAPER_MIN + (1.0 - TAPER_MIN) * taper_curve(d / self.taper_in_len, self.params.taper_shape)
         }
+    }
+
+    /// Smoothed pointer speed for the speed → size modulation (0 = slow, 1 = fast).
+    pub fn set_speed(&mut self, speed: f32) {
+        self.speed = speed.clamp(0.0, 1.0);
     }
 
     /// Set the pen pressure for the next segment (0..=1). Mouse input stays at 1.0.
@@ -747,8 +842,22 @@ impl Stroke {
     /// Configure how pressure modulates the stroke: `size_min` / `alpha_min` are the
     /// multipliers at zero pressure (1.0 disables that channel).
     pub fn set_pressure_response(&mut self, size_min: f32, alpha_min: f32) {
-        self.pressure_size_min = size_min.clamp(0.02, 1.0);
-        self.pressure_alpha_min = alpha_min.clamp(0.02, 1.0);
+        // Per-brush minimums (set from the brush property window) override the app-wide
+        // preference; the per-brush pressure strength (0..1) scales the response curve.
+        let bsize = if self.params.pressure_size_min > 0.001 {
+            self.params.pressure_size_min
+        } else {
+            size_min
+        };
+        let balpha = if self.params.pressure_alpha_min > 0.001 {
+            self.params.pressure_alpha_min
+        } else {
+            alpha_min
+        };
+        let ps = self.params.pressure_size.clamp(0.0, 1.0);
+        let pa = self.params.pressure_opacity.clamp(0.0, 1.0);
+        self.pressure_size_min = (1.0 - (1.0 - bsize.clamp(0.02, 1.0)) * ps).clamp(0.02, 1.0);
+        self.pressure_alpha_min = (1.0 - (1.0 - balpha.clamp(0.02, 1.0)) * pa).clamp(0.02, 1.0);
     }
 
     /// Set the symmetry mode used by subsequent dabs (X / Y / Radial 4-way mirror).
@@ -915,7 +1024,7 @@ impl Stroke {
             for i in 1..poly.len() {
                 let remaining = (total - cum[i]).max(0.0);
                 let t = (remaining / tail_len).clamp(0.0, 1.0);
-                let sc = TAPER_MIN + (1.0 - TAPER_MIN) * taper_smooth(t);
+                let sc = TAPER_MIN + (1.0 - TAPER_MIN) * taper_curve(t, self.params.taper_shape);
                 let sc = if i == last_idx { TAPER_MIN } else { sc };
                 self.cur_scale = sc;
                 self.emit_to(layer, ctx, poly[i].0, poly[i].1, Some(sc));
@@ -982,6 +1091,16 @@ impl Stroke {
         }
         let nx = dx / dist;
         let ny = dy / dist;
+        // Track the stroke direction for the angle-follow modulation (smoothly).
+        let da_new = dy.atan2(dx);
+        let mut d = da_new - self.dir_angle;
+        while d > std::f32::consts::PI {
+            d -= std::f32::consts::TAU;
+        }
+        while d < -std::f32::consts::PI {
+            d += std::f32::consts::TAU;
+        }
+        self.dir_angle += d * 0.55;
         let p_from = self.pressure_prev;
         let p_to = self.pressure;
         let s_from = self.scale_prev;
@@ -1037,6 +1156,10 @@ impl Stroke {
         let size_scale = self.pressure_size_min + (1.0 - self.pressure_size_min) * press;
         let alpha_scale = self.pressure_alpha_min + (1.0 - self.pressure_alpha_min) * press;
         r *= size_scale;
+        // CSP-style speed → size: fast strokes thin out (最多 60%).
+        if self.params.speed_size > 0.0 {
+            r *= 1.0 - self.params.speed_size * 0.6 * self.speed.clamp(0.0, 1.0);
+        }
         // Taper-envelope multiplier (start / end of the stroke narrows).
         r = (r * self.cur_scale.clamp(TAPER_MIN, 1.0)).max(0.5);
         let mut flow = self.params.flow;
@@ -1044,6 +1167,17 @@ impl Stroke {
             flow *= 1.0 - self.params.flow_jitter * self.rng.f32() * 0.8;
         }
         let mut angle = self.angle_rad;
+        if self.params.angle_follow > 0.0 {
+            // Tip follows the stroke direction (e.g. calligraphy / chisel brushes).
+            let mut d = self.dir_angle - self.angle_rad;
+            while d > std::f32::consts::PI {
+                d -= std::f32::consts::TAU;
+            }
+            while d < -std::f32::consts::PI {
+                d += std::f32::consts::TAU;
+            }
+            angle += d * self.params.angle_follow.clamp(0.0, 1.0);
+        }
         if self.params.angle_jitter > 0.0 {
             angle += (self.rng.f32() - 0.5) * std::f32::consts::PI * self.params.angle_jitter;
         }
@@ -1054,7 +1188,12 @@ impl Stroke {
             px += (self.rng.f32() - 0.5) * 2.0 * s;
             py += (self.rng.f32() - 0.5) * 2.0 * s;
         }
-        let alpha = (flow * self.opacity * alpha_scale).clamp(0.0, 1.0);
+        let speed_a = if self.params.speed_opacity > 0.0 {
+            1.0 - self.params.speed_opacity * 0.7 * self.speed.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let alpha = (flow * self.opacity * alpha_scale * speed_a).clamp(0.0, 1.0);
         let shift = if self.blend == DabBlend::Smudge {
             self.smudge_last.map(|(lx, ly)| (px - lx, py - ly))
         } else {

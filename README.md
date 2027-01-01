@@ -9,7 +9,7 @@
 cargo build --release
 ./target/release/sketchcraft                 # 正常启动（默认 1280×860 窗口）
 ./target/release/sketchcraft --screenshot out.png   # 约 120 帧后保存窗口 PNG 并退出，不抢焦点
-cargo test --release                          # 70 项内核测试
+cargo test --release                          # 78 项内核测试
 ```
 
 ## 架构（`src/`）
@@ -26,6 +26,7 @@ cargo test --release                          # 70 项内核测试
 | `store.rs` | 本地数据目录（`SKETCHCRAFT_DATA_DIR` / `$XDG_DATA_HOME/sketchcraft` / `~/.local/share/sketchcraft`，Windows 为 `%APPDATA%\Sketchcraft`）：自动保存快照与最近文件列表 |
 | `skbrushes.rs` | `.skbrushes` 笔刷包导入：ZIP 读取、XML 清单解析（名称/参数/印章引用）、PNG/TIFF 印章解码与覆盖图生成 |
 | `brushimport.rs` | 其他绘画软件笔刷导入：Photoshop `.abr`（v6/v7 的 `samp` 采样笔尖，raw / PackBits 行压缩，8/16 位）、Clip Studio Paint `.sut`（SQLite 包内嵌 PNG 笔尖提取）、GIMP `.gbr`（灰度掩码 + 间距）、SAI2/CSP 通用笔尖位图（`.bmp/.png/.jpg/.tif`，按覆盖度采样）、以及统一分派 `import_file()`（`.skbrushes`/`.skbrush` 交给 `skbrushes.rs`），超大笔尖自动缩到 512 px |
+| `pen_win.rs` | Windows 触控笔扩展：子类化窗口过程读取 `WM_POINTER*` 的 `POINTER_PEN_INFO.penFlags`（`PEN_FLAG_BARREL` 侧键=右键、`PEN_FLAG_INVERTED/ERASER` 笔尾橡皮擦），转发原窗口过程不影响正常绘制 |
 | `settings.rs` | 界面布局与压感首选项（`settings.json`）：Brush Palette / 工具栏 / 两个 Puck 位置、Lagoon 停靠角、各浮动窗口位置、压感开关与最小倍率；范围夹紧、默认值、读写、`pressure_size_scale` / `pressure_opacity_scale` |
 | `tablet.rs` | 数位板压感后端：Windows 由 winit/egui 的 `Event::Touch.force` 提供；Linux 后台线程从 `/proc/bus/input/devices` 识别笔设备（含 `ABS_PRESSURE`、非 touchscreen）并读 `/dev/input/eventX` 的 `ABS_PRESSURE` / `BTN_TOOL_PEN` / `BTN_TOUCH`，`EVIOCGABS` 取最大值归一化；`device_pressure()` 供画布查询 |
 | `app.rs` | `SketchApp` 状态机：画布输入分派（逐事件 PointerMoved 采样、两个 Puck 拖动/点击与**单轴锁定**、Color Puck 色相环与 S/V 圆盘拖动、Puck 握柄 / 工具栏 / 笔刷面板拖动布局、Lagoon 弧形盘六按钮 + 迷你 Puck + 撤销/重做命中 + 内腔拖动四角停靠）、工具栏长按浮层状态、`Tab` 面板显隐、`Alt`+点击临时吸管、图层与笔刷右键动作、重命名对话框、压感采样与生效（`effective_pressure`）、布局设置采集 / 节流落盘 / 复位、快捷键、选区修饰键、笔刷稳定器、剪贴板与变换动作、自动保存计时、径向菜单、颜色空间、截图契约 |
@@ -236,3 +237,42 @@ cargo test --release                          # 70 项内核测试
 - `cargo build --release`：Linux 15,293,336 B、Windows x86_64-pc-windows-gnu 18,071,552 B，均 0 错误。
 - `--screenshot` 契约：Linux 退出码 0 / 1280×860 / 2948 色（`checks/round-11/contract-linux.png`）；Wine 运行 Windows exe 退出码 0 / 1280×860 / 2950 色（`checks/round-11/windows-wine.png`）。
 - Xvfb :97 + xdotool 走查：右键 Puck 粘性环、画笔面板简洁选择/新建/导入/落笔自动隐藏、图层面板锁定与右键拖槽移位、选区/油漆桶/辅助线/稳定器浮层与 Esc/直切、快速细笔（每列有墨、最小灰度 20~136）与快速大笔（宽度 100→12 连续收尖、无空列）、画布 Lagoon 与颜色 Puck 右键环及槽位执行（`checks/round-11/01…20`）。
+
+## round-12：画笔两级界面与 CSP 风格引擎 · 触控笔/标尺/移动工具 · 自定义画布 · 柳叶笔与多色标渐变
+
+### 画笔面板：简洁选择（一级）+ 画笔调制 / 画笔库（二级）
+- 点击 Brush Puck 打开 **「画笔选择」简洁窗**（`win_brush_picker`）：预览 + 预设组合框 + 大小/不透明度/流量/混色 4 个常用滑块 + 横向缩略图条；顶部左侧「**画笔调制 ▸**」、右侧「**▸ 画笔库**」进入下一级（`06-brush-picker.png`、`10-picker-autohide-stroke.png`）。落画布自动隐藏（与颜色编辑器一致）。
+- **「画笔」完整窗**（`win_brush_library`，标题栏最上左「画笔调制」/ 最上右「画笔库」两标签）：
+  - **画笔调制**：内含「基本 // 高级」子标签。基本 = **压力**（大小（重压）/ 大小（轻压）/ 不透明度（重压）/ 不透明度（轻压），单位 px 与比例可分别设定，写入逐笔刷 `pressure_size_min` / `pressure_alpha_min`）、**笔触**（间距/流量/硬度/混色）、**笔锋与形状**（起笔收尖/收笔收尖/圆度/角度/角度跟随）、**动态**（尺寸/流量/角度抖动、散布）；高级 = 压感响应强度（压力→大小/不透明度、压力下限）、**速度动态**（速度→大小、速度→不透明度、笔迹平滑）、**笔尖质感**（颗粒/颗粒缩放、笔锋曲线 平滑/线性/慢入）、**颜色与混合**（颜色延伸、混色、混合模式 正常/正片叠底/滤色/叠加）（`07-brush-mod-basic.png`、`08-brush-mod-advanced.png`）。
+  - **画笔库**：分组标签 + 卡片网格（76×88 预览卡片，单击选用、右键 选择/编辑属性/创建副本/重命名/删除/恢复默认）+ 右上「＋ 新建画笔」「导入笔刷…」（`09-brush-library.png`）。
+- **画笔引擎（学习 CSP 重做一版）**：`BrushParams` 新增 `pressure_size_min`、`pressure_alpha_min`、`speed_opacity`；`set_pressure_response` 支持逐笔刷压感下限覆盖全局首选项；`one_dab` 接入 速度→大小（最多 -60%）、速度→不透明度（最多 -70%）、角度跟随、颜色延伸（吸取画布底色）、混合模式（正片叠底/滤色/叠加）与笔锋曲线（`taper_curve`）；`Stroke` 用平滑速度采样 `set_speed` 驱动。
+
+### 触控笔 / 触控板橡皮擦（Linux evdev + Windows WM_POINTER）
+- `tablet.rs`：Linux evdev 新增 `BTN_STYLUS` / `BTN_STYLUS2`（笔杆双侧键）与 `BTN_TOOL_RUBBER`（笔尾/触控板橡皮擦）解析；`tablet::configure(side1, side2, eraser_auto)` 统一状态机；侧键与笔尾可由用户映射为「右键 / 临时橡皮擦 / 忽略」。
+- `pen_win.rs`（Windows）：子类化 WndProc 读取 `WM_POINTERUPDATE/DOWN/UP` 的 `POINTER_PEN_INFO.penFlags`，捕获 `PEN_FLAG_BARREL`（触控笔右键）与 `PEN_FLAG_INVERTED|ERASER`（笔尾橡皮擦），转发原窗口过程。
+- `begin_frame_tablet()` 每帧消费：合成右键（打开 Puck 环 / 图层轮盘 / Lagoon）、橡皮擦模式自动切到橡皮擦工具并在离开后恢复（toast 提示）、长按 0.5 秒 = 右键（在 Brush/Color Puck 与图层行上打开轮盘，无侧键的触控板/鼠标也可用）。首选项新增「画笔面板」「触控笔」两组设置（`22-prefs-pen.png`）；单测 `pen_side_buttons_and_eraser_state_machine`。
+
+### 标尺：真正吸附 + 可见刻度 + 关闭按钮
+- 所有绘画工具（画笔/橡皮擦/涂抹/直线/柳叶笔）在按下/移动/松开时经 `constrain_point` 吸附到标尺直线或椭圆轮廓（`17-ruler-snapped.png`：折返乱画只沿标尺线落墨 334 px）。
+- 标尺中心上方绘制 **✕ 关闭按钮**，点击即关闭（`16-ruler-on.png`、`18-ruler-closed.png`）；辅助线浮层也有「✕ 关闭辅助线（标尺 + 椭圆）」。
+
+### 移动工具对照原版：变换框（移动/缩放/旋转/翻转）
+- `Tool::Move` 改为 Sketchbook 式变换框：首次按下按「选区范围」或「当前层内容边界」建立框，拖动框内平移、8 个手柄缩放、顶部圆点旋转，右侧浮动 **✓ 应用 / ✕ 取消 / ⇋ 水平翻转 / ⇵ 垂直翻转** 按钮，Enter 应用、Esc 取消，切换工具自动应用；实时双线性重采样预览（`14-move-transform.png`、`15-move-applied.png`）；含单测 `transform_layer_moves_and_scales_pixels`。
+
+### 画布自定义大小与分辨率
+- `Ctrl+N` / 文件 › 新建 › **自定义画布大小与分辨率…** 打开「新建文档」对话框：预设尺寸、宽/高 + 单位（像素/厘米/毫米/英寸，切换单位保持物理尺寸）、分辨率 DPI（72/150/300/600 快捷）、透明背景，实时显示换算像素（`11-newdoc-dialog.png`、`12-newdoc-custom.png`、`13-newdoc-created.png`：800×600 @ 240 DPI）。
+- `Document` 持久化 `dpi`（`DocMeta.dpi`，向后兼容默认 300）；「画布大小 / 图像大小」对话框新增分辨率编辑。
+
+### 柳叶笔（选区填充）与油漆桶选区填充
+- 新工具 **柳叶笔 / 套索填充**（`Tool::LassoFill`，快捷键 `K`，油漆桶浮层第二项）：拖出自由闭合轮廓，松开即用前景色抗锯齿填充（4 子扫描线 + 边缘分数覆盖）(`19-lasso-fill.png`)。
+- 有选区时在选区内点油漆桶 = **填充整个选区**（不比较颜色，等价 Sketchbook 选区填充）；选区外点击则只在未选区泛洪（`20-selection-fill.png`、单测 `bucket_fills_whole_selection_when_clicked_inside`）。
+
+### 渐变：卡死修复 + 自定义多色标
+- 修复卡死：旧实现每次指针移动都整幅重算并刷新纹理；改为 **会话式渐变**（`GradientSession`：保留渐变前快照 `base`，拖动/编辑从快照重算，松手或 0.3 s 防抖后一次写入并记录撤销；拖动中仅绘制低分辨率预览纹理）。
+- **多色标渐变**（`tools::GradientStop`、`normalize_stops`、`sample_stops`、`gradient_fill_stops`，256 级 LUT）：画布上显示渐变轴（起/止端点、各色标圆点）；点击轴线添加色标、拖动色标改过渡位置、拖出 36 px 删除、选中色标带 ✕；右侧「**渐变设置**」窗口提供 线性/径向 切换、8 个预设（前景→背景 / 前景→透明 / 前景→白 / 前景→黑 / 青→洋红 / **彩虹 5 色标** / 日落 / 金属光泽）、逐色标 `颜色选择器 + 位置 % + 删除`、添加色标、实时过渡预览条（`02-gradient-default.png`、`03-gradient-add-stop.png`、`04-gradient-rainbow.png`、`05-gradient-radial-moved.png`）；单测 `gradient_multi_stop_fills_three_colours`。
+
+### 验证
+- `cargo test --release`：**78 passed / 0 failed**（round-11 的 70 项 + 新增 8 项：渐变多色标填充、柳叶笔抗锯齿填充、油漆桶选区填充、标尺/椭圆吸附、变换框移动+缩放、逐笔刷压感下限与速度调制参数、自定义画布单位/DPI/透明背景、触控笔侧键/橡皮擦状态机）。
+- `cargo build --release`：Linux 15,534,968 B；Windows x86_64-pc-windows-gnu 18,210,816 B，0 错误。
+- `--screenshot` 契约：Linux 退出码 0 / 1280×860 / **2957 色**；Wine 运行 Windows exe 退出码 0 / 1280×860 / **2950 色**。
+- Xvfb :97 + xdotool 走查 24 张证据：`checks/round-12/01…22 + contract-linux.png + windows-wine.png`。

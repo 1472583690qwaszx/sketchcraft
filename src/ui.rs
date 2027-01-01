@@ -294,6 +294,20 @@ pub fn draw_tool_icon(painter: &egui::Painter, rect: Rect, tool: Tool, color: Co
             painter.circle_stroke(c, rect.width() * 0.14, st);
             line(p(0.60, 0.30), p(0.56, 0.24));
         }
+        Tool::LassoFill => {
+            // 柳叶笔: a filled leaf-like closed loop
+            let pts: Vec<Pos2> = (0..16)
+                .map(|i| {
+                    let t = i as f32 / 16.0 * std::f32::consts::TAU;
+                    p(0.52 + 0.34 * t.cos(), 0.50 + 0.22 * (t * 2.0).sin() * 0.5 + 0.16 * t.sin())
+                })
+                .collect();
+            painter.add(egui::Shape::convex_polygon(pts.clone(), Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 90), Stroke::NONE));
+            for w in pts.windows(2) {
+                painter.line_segment([w[0], w[1]], st);
+            }
+            painter.line_segment([pts[15], pts[0]], st);
+        }
     }
 }
 
@@ -402,6 +416,10 @@ impl SketchApp {
                         ui.close();
                     }
                     ui.separator();
+                    if ui.button("自定义画布大小与分辨率…   Ctrl+N").clicked() {
+                        self.open_new_doc_dialog();
+                        ui.close();
+                    }
                     if ui.button("新建画布 1280 × 800").clicked() {
                         self.new_document(1280, 800);
                         ui.close();
@@ -587,6 +605,7 @@ impl SketchApp {
                         canvas: false,
                         w: self.doc.width.to_string(),
                         h: self.doc.height.to_string(),
+                        dpi: self.doc.dpi.to_string(),
                     });
                     ui.close();
                 }
@@ -595,6 +614,7 @@ impl SketchApp {
                         canvas: true,
                         w: self.doc.width.to_string(),
                         h: self.doc.height.to_string(),
+                        dpi: self.doc.dpi.to_string(),
                     });
                     ui.close();
                 }
@@ -977,6 +997,7 @@ impl SketchApp {
                                         matches!(app.tool, Tool::SelectRect | Tool::SelectEllipse | Tool::Lasso | Tool::MagicWand)
                                     }
                                     Some(crate::app::FlyoutKind::Shapes) => matches!(app.tool, Tool::Line | Tool::Rect | Tool::Ellipse),
+                                    Some(crate::app::FlyoutKind::Bucket) => matches!(app.tool, Tool::Bucket | Tool::LassoFill),
                                     _ => false,
                                 };
                             let tip = match fly {
@@ -1262,20 +1283,27 @@ impl SketchApp {
                                         picked_grad = Some(kind);
                                     }
                                 }
-                                ui.label(egui::RichText::new("前景色 → 背景色（按住 Alt：前景色 → 透明）").size(8.5).color(MUTED));
+                                ui.label(egui::RichText::new("多色标渐变：在画布上拖动轴 / 色标，点轴线添加色标").size(8.5).color(MUTED));
+                                if ui.add(egui::Button::new(egui::RichText::new("渐变设置…（颜色 / 过渡 / 预设）").color(ACCENT)).frame(false)).clicked() {
+                                    self.show_gradient_editor = true;
+                                    self.flyout = None;
+                                }
                             }
                             crate::app::FlyoutKind::Bucket => {
-                                ui.label(egui::RichText::new("油漆桶").size(9.5).color(MUTED));
-                                let sel = current_tool == Tool::Bucket;
-                                let text = format!("{} {}", if sel { "✓" } else { " " }, Tool::Bucket.label());
-                                let rich = if sel { egui::RichText::new(text).color(ACCENT).strong() } else { egui::RichText::new(text).color(TEXT) };
-                                if ui.add(egui::Button::new(rich).frame(false)).clicked() {
-                                    picked_tool = Some(Tool::Bucket);
+                                ui.label(egui::RichText::new("填充 / 选区填充").size(9.5).color(MUTED));
+                                for t in [Tool::Bucket, Tool::LassoFill] {
+                                    let sel = current_tool == t;
+                                    let text = format!("{} {}", if sel { "✓" } else { " " }, t.label());
+                                    let rich = if sel { egui::RichText::new(text).color(ACCENT).strong() } else { egui::RichText::new(text).color(TEXT) };
+                                    if ui.add(egui::Button::new(rich).frame(false)).clicked() {
+                                        picked_tool = Some(t);
+                                    }
+                                    ui.label(egui::RichText::new(format!("     {}   {}", t.shortcut(), t.hint())).size(8.0).color(MUTED));
                                 }
                                 ui.add_space(2.0);
                                 ui.label(egui::RichText::new("填充容差").size(9.5).color(MUTED));
                                 ui.add(egui::Slider::new(&mut self.tolerance, 0..=255).show_value(true));
-                                ui.label(egui::RichText::new("容差越大，填充的相近颜色范围越广（默认 28）").size(8.5).color(MUTED));
+                                ui.label(egui::RichText::new("有选区时：在选区内点油漆桶 = 填充整个选区（选区填充）").size(8.5).color(MUTED));
                             }
                             crate::app::FlyoutKind::Guides => {
                                 ui.label(egui::RichText::new("辅助线（画笔自动吸附）").size(9.5).color(MUTED));
@@ -1289,7 +1317,18 @@ impl SketchApp {
                                         picked_guide = Some(code);
                                     }
                                 }
-                                ui.label(egui::RichText::new("开启后笔触沿标尺 / 椭圆轮廓绘制，可在画布拖动控制点").size(8.5).color(MUTED));
+                                ui.separator();
+                                let any_guide = self.ruler.is_some() || self.ellipse_guide.is_some();
+                                if ui
+                                    .add_enabled(
+                                        any_guide,
+                                        egui::Button::new(egui::RichText::new("✕ 关闭辅助线（标尺 + 椭圆）").color(if any_guide { TEXT } else { MUTED })).frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    picked_guide = Some(2);
+                                }
+                                ui.label(egui::RichText::new("开启后笔触沿标尺 / 椭圆轮廓绘制；也可点击标尺上的 ✕ 关闭").size(8.5).color(MUTED));
                             }
                             kind => {
                                 ui.label(egui::RichText::new(kind.label()).size(9.5).color(MUTED));
@@ -1347,7 +1386,16 @@ impl SketchApp {
         if let Some(g) = picked_guide {
             match g {
                 0 => self.toggle_ruler(ctx),
-                _ => self.toggle_ellipse_guide(ctx),
+                1 => self.toggle_ellipse_guide(ctx),
+                _ => {
+                    let had = self.ruler.is_some() || self.ellipse_guide.is_some();
+                    self.ruler = None;
+                    self.ellipse_guide = None;
+                    self.guide_drag = None;
+                    if had {
+                        self.toast(ctx, "已关闭全部辅助线（标尺 / 椭圆参考线）");
+                    }
+                }
             }
         }
         if let Some(kind) = picked_grad {
@@ -1564,6 +1612,7 @@ impl SketchApp {
             _ => {
                 self.brush_idx = i;
                 self.tool = Tool::Brush;
+                self.brush_tab = 0;
                 self.show_brush_library = true;
                 let group = self.presets[i].group;
                 if let Some(gi) = crate::brush::preset_groups().iter().position(|g| *g == group) {

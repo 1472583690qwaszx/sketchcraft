@@ -1,7 +1,7 @@
 //! Floating windows: Brush Library, Color Editor, Custom Colors, Preferences, About, Quick Guide,
 //! the file dialog and the Text tool dialog.
 
-use crate::app::{hsv_to_rgb, rgb_to_hsv, DialogKind, SketchApp, TextDraft};
+use crate::app::{hsv_to_rgb, rgb_to_hsv, DialogKind, GradientKind, SketchApp, TextDraft};
 use crate::brush::BrushParams;
 use crate::io;
 use crate::tools::Tool;
@@ -60,7 +60,10 @@ impl SketchApp {
         self.win_recover(ctx);
         self.win_brush_palette(ctx);
         self.win_layer_editor(ctx);
+        self.win_brush_picker(ctx);
         self.win_brush_library(ctx);
+        self.win_gradient_editor(ctx);
+        self.win_new_doc(ctx);
         self.win_color_editor(ctx);
         self.win_custom_colors(ctx);
         self.win_prefs(ctx);
@@ -218,112 +221,143 @@ impl SketchApp {
 
     // ---------------- Brush Library ----------------
 
-    fn win_brush_library(&mut self, ctx: &egui::Context) {
-        let mut open = self.show_brush_library;
+    /// Select a brush preset and switch the tool to match its blend mode.
+    fn pick_brush_preset(&mut self, i: usize) {
+        if i >= self.presets.len() {
+            return;
+        }
+        self.brush_idx = i;
+        self.tool = match self.presets[i].params.blend {
+            crate::brush::DabBlend::Erase => Tool::Eraser,
+            crate::brush::DabBlend::Smudge => Tool::Smudge,
+            crate::brush::DabBlend::Paint => Tool::Brush,
+        };
+        self.crop_rect = None;
+        let g = self.presets[i].group;
+        if let Some(gi) = crate::brush::preset_groups().iter().position(|x| *x == g) {
+            self.lib_group = gi;
+        }
+    }
+
+    /// Compact picker opened by clicking the Brush Puck (简洁选择版界面).
+    fn win_brush_picker(&mut self, ctx: &egui::Context) {
+        if !self.show_brush_picker {
+            return;
+        }
+        let mut open = true;
         let default = self.brush_library_pos.unwrap_or_else(|| {
             let c = self.last_canvas;
-            Pos2::new((c.center().x - 430.0).max(c.left() + 30.0), c.top() + 60.0)
+            Pos2::new((c.center().x - 225.0).max(c.left() + 30.0), c.top() + 70.0)
         });
-        let mut win = egui::Window::new("画笔库").open(&mut open);
-        if self.brush_library_force_pos {
-            win = win.current_pos(default);
-            self.brush_library_force_pos = false;
-        }
-        let resp = win
-            .default_size([840.0, 690.0])
-            .min_width(680.0)
-            .min_height(520.0)
-            .resizable(true)
+        let mut open_editor = false;
+        let mut open_library = false;
+        let resp = egui::Window::new("画笔选择")
+            .id(egui::Id::new("sc_brush_picker"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_size([450.0, 380.0])
+            .default_pos(default)
             .show(ctx, |ui| {
-                ui.set_max_width((ui.available_width() + 20.0).min(900.0));
-                // ---- header: group tabs, new brush, import ----
+                ui.set_width(450.0);
+                // Top row: left = 画笔调制 (detailed next-level window), right = 画笔库
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("笔刷").size(14.0).strong().color(TEXT));
-                    ui.add_space(6.0);
-                    for (gi, g) in crate::brush::preset_groups().iter().enumerate() {
-                        if ui.selectable_label(self.lib_group == gi, *g).clicked() {
-                            self.lib_group = gi;
-                        }
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new("画笔调制 ▸").size(13.0).strong().color(TEXT)))
+                        .on_hover_text("打开下一级的完整画笔属性：压力 / 动态 / 速度 / 混色 / 笔锋曲线")
+                        .clicked()
+                    {
+                        open_editor = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .button("导入笔刷…")
-                            .on_hover_text("导入其他软件笔刷：PS .abr · CSP .sut · Sketchbook .skbrushes · GIMP .gbr · SAI2 笔尖 .bmp/.png")
+                            .add(egui::Button::new(egui::RichText::new("▸ 画笔库").size(13.0).strong().color(TEXT)))
+                            .on_hover_text("打开画笔库：按分组选择 / 新建 / 导入其他软件笔刷")
                             .clicked()
                         {
-                            self.dialog = Some(self.make_dialog_now(DialogKind::OpenBrushes));
+                            open_library = true;
                         }
-                        if ui
-                            .button("＋ 新建画笔")
-                            .on_hover_text("复制当前画笔并加入「导入」分组，可自行修改参数")
-                            .clicked()
-                        {
-                            self.create_new_brush(ctx);
-                        }
+                        ui.label(egui::RichText::new(format!("正在使用：{}", self.active_brush_name())).size(10.0).color(ACCENT));
                     });
                 });
                 ui.separator();
-                // ---- compact quick chooser (simple picker, alongside the full settings below) ----
-                let mut quick_pick: Option<usize> = None;
-                let cur_brush = self.active_brush_name();
+                let idx = self.brush_idx.min(self.presets.len().saturating_sub(1));
+                // preview + preset combo
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("简洁选择").size(10.5).color(MUTED));
-                    egui::ComboBox::from_id_salt("quick_brush_combo")
-                        .width(150.0)
-                        .selected_text(cur_brush.clone())
-                        .show_ui(ui, |ui| {
-                            for i in 0..self.presets.len() {
-                                let label = format!("{} · {}", self.presets[i].name, self.presets[i].group);
-                                if ui.selectable_label(self.brush_idx == i, label).clicked() {
-                                    quick_pick = Some(i);
+                    let (pr, _) = ui.allocate_exact_size(Vec2::new(86.0, 54.0), Sense::click());
+                    let p = ui.painter().clone();
+                    p.rect_filled(pr, 4, Color32::WHITE);
+                    if let Some(tex) = self.preview_tex.get(&idx) {
+                        p.image(tex.id(), pr.shrink(2.0), Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)), Color32::WHITE);
+                    }
+                    p.rect_stroke(pr, 4, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(&self.presets[idx].name).size(17.0).strong().color(TEXT));
+                        let mut picked: Option<usize> = None;
+                        egui::ComboBox::from_id_salt("picker_brush_combo")
+                            .width(180.0)
+                            .selected_text(format!("{} · {}", self.presets[idx].group, self.presets[idx].name))
+                            .show_ui(ui, |ui| {
+                                for gi in 0..crate::brush::preset_groups().len() {
+                                    let g = crate::brush::preset_groups()[gi];
+                                    ui.label(egui::RichText::new(g).size(10.0).color(MUTED));
+                                    for i in 0..self.presets.len() {
+                                        if self.presets[i].group != g {
+                                            continue;
+                                        }
+                                        if ui
+                                            .selectable_label(self.brush_idx == i, format!("{}  {:.0} px", self.presets[i].name, self.presets[i].params.size))
+                                            .clicked()
+                                        {
+                                            picked = Some(i);
+                                        }
+                                    }
+                                    ui.separator();
                                 }
-                            }
-                        });
-                    ui.label(egui::RichText::new("或点按下方缩略图切换").size(9.5).color(MUTED));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(egui::RichText::new(format!("正在使用：{}", cur_brush)).size(9.5).color(ACCENT));
+                            });
+                        if let Some(i) = picked {
+                            self.pick_brush_preset(i);
+                        }
                     });
                 });
-                if let Some(i) = quick_pick {
-                    self.brush_idx = i;
-                    self.tool = match self.presets[i].params.blend {
-                        crate::brush::DabBlend::Erase => Tool::Eraser,
-                        crate::brush::DabBlend::Smudge => Tool::Smudge,
-                        crate::brush::DabBlend::Paint => Tool::Brush,
-                    };
-                    self.crop_rect = None;
-                    let g = self.presets[i].group;
-                    if let Some(gi) = crate::brush::preset_groups().iter().position(|x| *x == g) {
-                        self.lib_group = gi;
-                    }
+                ui.add_space(4.0);
+                // Quick sliders
+                let mut changed = false;
+                let mut params = self.presets[idx].params.clone();
+                egui::Grid::new("g_picker_quick").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                    slider_row(ui, "大小", "笔尖直径（画笔圆盘左右拖动也可调）", &mut params.size, 1.0..=400.0, true, &mut changed);
+                    slider_row(ui, "不透明度", "整笔的最大覆盖浓度", &mut params.opacity, 0.01..=1.0, false, &mut changed);
+                    slider_row(ui, "流量", "每个笔尖落点的颜料量", &mut params.flow, 0.01..=1.0, false, &mut changed);
+                    slider_row(ui, "混色", "与画布底色渗合", &mut params.mix, 0.0..=0.95, false, &mut changed);
+                });
+                if changed {
+                    self.presets[idx].params = params.clamped();
+                    self.refresh_preview(ctx, idx);
                 }
+                ui.separator();
+                ui.label(egui::RichText::new("点按缩略图快速切换").size(9.5).color(MUTED));
+                let mut picked: Option<usize> = None;
                 egui::ScrollArea::horizontal()
-                    .id_salt("brush_quick_pick")
-                    .max_width(820.0)
-                    .max_height(62.0)
+                    .id_salt("picker_quick_strip")
+                    .max_height(72.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
                             for i in 0..self.presets.len() {
                                 let active = self.brush_idx == i;
-                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(58.0, 56.0), Sense::click());
+                                let (rect, r) = ui.allocate_exact_size(Vec2::new(58.0, 62.0), Sense::click());
                                 let p = ui.painter().clone();
                                 let bg = if active {
                                     Color32::from_rgb(0xD3, 0xE6, 0xF8)
-                                } else if resp.hovered() {
+                                } else if r.hovered() {
                                     Color32::from_rgb(0xEF, 0xF2, 0xF5)
                                 } else {
                                     Color32::from_rgb(0xFA, 0xFA, 0xFB)
                                 };
                                 p.rect_filled(rect, 5, bg);
-                                p.rect_stroke(
-                                    rect,
-                                    5,
-                                    Stroke::new(if active { 1.5 } else { 1.0 }, if active { ACCENT } else { BORDER }),
-                                    StrokeKind::Inside,
-                                );
-                                let pr = Rect::from_min_size(rect.min + Vec2::new(6.0, 3.0), Vec2::new(46.0, 30.0));
+                                p.rect_stroke(rect, 5, Stroke::new(if active { 1.5 } else { 1.0 }, if active { ACCENT } else { BORDER }), StrokeKind::Inside);
+                                let pr = Rect::from_min_size(rect.min + Vec2::new(6.0, 3.0), Vec2::new(46.0, 34.0));
                                 p.rect_filled(pr, 3, Color32::WHITE);
                                 if let Some(tex) = self.preview_tex.get(&i) {
                                     p.image(tex.id(), pr.shrink(1.0), Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)), Color32::WHITE);
@@ -334,56 +368,344 @@ impl SketchApp {
                                 } else {
                                     self.presets[i].name.clone()
                                 };
-                                p.text(
-                                    Pos2::new(rect.center().x, rect.bottom() - 10.5),
-                                    Align2::CENTER_CENTER,
-                                    nm,
-                                    FontId::proportional(9.0),
-                                    TEXT,
-                                );
-                                let tip = format!("{} · {:.0} px", self.presets[i].name, self.presets[i].params.size);
-                                let resp = resp.on_hover_text(tip);
-                                if resp.clicked() {
-                                    self.brush_idx = i;
-                                    self.tool = match self.presets[i].params.blend {
-                                        crate::brush::DabBlend::Erase => Tool::Eraser,
-                                        crate::brush::DabBlend::Smudge => Tool::Smudge,
-                                        crate::brush::DabBlend::Paint => Tool::Brush,
-                                    };
-                                    self.crop_rect = None;
-                                    let g = self.presets[i].group;
-                                    if let Some(gi) = crate::brush::preset_groups().iter().position(|x| *x == g) {
-                                        self.lib_group = gi;
-                                    }
+                                p.text(Pos2::new(rect.center().x, rect.bottom() - 10.0), Align2::CENTER_CENTER, nm, FontId::proportional(9.0), TEXT);
+                                if r.on_hover_text(format!("{} · {:.0} px", self.presets[i].name, self.presets[i].params.size)).clicked() {
+                                    picked = Some(i);
                                 }
                             }
                         });
                     });
+                if let Some(i) = picked {
+                    self.pick_brush_preset(i);
+                }
+            });
+        if let Some(r) = resp {
+            let p = r.response.rect.min;
+            if self.brush_library_pos.map_or(true, |q| (q - p).length() > 0.5) {
+                self.brush_library_pos = Some(p);
+                self.mark_settings_dirty();
+            }
+        }
+        if open_editor || open_library {
+            self.show_brush_library = true;
+            self.show_brush_picker = false;
+            self.brush_tab = if open_library { 1 } else { 0 };
+            if self.brush_picker_visible_pos().is_none() {
+                self.brush_library_force_pos = true;
+            }
+        }
+        if !open {
+            self.show_brush_picker = false;
+        }
+    }
+
+    fn brush_picker_visible_pos(&self) -> Option<Pos2> {
+        if self.show_brush_library {
+            self.brush_library_pos
+        } else {
+            None
+        }
+    }
+
+    /// Full brush window: top-left tab 画笔调制 (基本 / 高级, CSP-style modulation), top-right tab 画笔库.
+    fn win_brush_library(&mut self, ctx: &egui::Context) {
+        if !self.show_brush_library {
+            return;
+        }
+        let mut open = true;
+        let default = self.brush_library_pos.unwrap_or_else(|| {
+            let c = self.last_canvas;
+            Pos2::new((c.center().x - 400.0).max(c.left() + 30.0), c.top() + 60.0)
+        });
+        let mut win = egui::Window::new("画笔")
+            .id(egui::Id::new("sc_brush_window"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true);
+        if self.brush_library_force_pos {
+            win = win.current_pos(default);
+            self.brush_library_force_pos = false;
+        }
+        let mut lib_action: Option<(usize, u8)> = None;
+        let mut picked: Option<usize> = None;
+        let resp = win
+            .default_size([840.0, 660.0])
+            .min_width(640.0)
+            .min_height(480.0)
+            .show(ctx, |ui| {
+                ui.set_max_width(940.0);
+                // ---- top bar: left 画笔调制 · right 画笔库 ----
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.brush_tab, 0, egui::RichText::new("画笔调制").size(14.0).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.selectable_value(&mut self.brush_tab, 1, egui::RichText::new("画笔库").size(14.0).strong());
+                        ui.add_space(8.0);
+                        if ui
+                            .button(if self.brush_panel_mode == 0 { "简洁选择" } else { "点击圆盘打开：完整设置" })
+                            .on_hover_text("切换点击 Brush Puck 时打开的界面：简洁选择 / 完整设置")
+                            .clicked()
+                        {
+                            self.brush_panel_mode = 1 - self.brush_panel_mode.min(1);
+                            self.mark_settings_dirty();
+                        }
+                    });
+                });
                 ui.separator();
-                let groups = crate::brush::preset_groups();
-                let group = groups[self.lib_group.min(groups.len() - 1)];
-                let mut lib_action: Option<(usize, u8)> = None;
-                let avail_h = (ui.available_height() - 6.0).max(440.0);
-                ui.horizontal_top(|ui| {
-                    // ---- left: presets in the selected group ----
-                    ui.vertical(|ui| {
-                        ui.set_width(238.0);
-                        ui.label(
-                            egui::RichText::new(format!("{} · {} 个预设", group, self.presets.iter().filter(|p| p.group == group).count()))
-                                .size(10.5)
-                                .color(MUTED),
-                        );
-                        ui.add_space(2.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("brush_list_scroll")
-                            .max_height(avail_h - 18.0)
-                            .show(ui, |ui| {
+                let idx = self.brush_idx.min(self.presets.len().saturating_sub(1));
+                if self.brush_tab == 0 {
+                    // ================= 画笔调制 =================
+                    let name = self.presets[idx].name.clone();
+                    let group_name = self.presets[idx].group.to_string();
+                    ui.horizontal(|ui| {
+                        let (pr, _) = ui.allocate_exact_size(Vec2::new(64.0, 46.0), Sense::hover());
+                        let p = ui.painter().clone();
+                        p.rect_filled(pr, 4, Color32::WHITE);
+                        if let Some(tex) = self.preview_tex.get(&idx) {
+                            p.image(tex.id(), pr.shrink(2.0), Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        }
+                        p.rect_stroke(pr, 4, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(&name).size(17.0).strong().color(TEXT));
+                            egui::ComboBox::from_id_salt("mod_preset_combo")
+                                .width(170.0)
+                                .selected_text(format!("{} · {}", group_name, name))
+                                .show_ui(ui, |ui| {
+                                    for gi in 0..crate::brush::preset_groups().len() {
+                                        let g = crate::brush::preset_groups()[gi];
+                                        ui.label(egui::RichText::new(g).size(10.0).color(MUTED));
+                                        for i in 0..self.presets.len() {
+                                            if self.presets[i].group == g
+                                                && ui.selectable_label(self.brush_idx == i, &self.presets[i].name).clicked()
+                                            {
+                                                picked = Some(i);
+                                            }
+                                        }
+                                        ui.separator();
+                                    }
+                                });
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("使用画笔").clicked() {
+                                self.pick_brush_preset(idx);
+                            }
+                            if ui.button("恢复默认").clicked() {
+                                let defaults = crate::brush::default_presets();
+                                if let Some(d) = defaults.into_iter().find(|d| d.name == name) {
+                                    self.presets[idx].params = d.params;
+                                    self.refresh_preview(ctx, idx);
+                                }
+                            }
+                        });
+                    });
+                    ui.add_space(2.0);
+                    // 基本 / 高级 sub tabs
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.brush_adv, false, egui::RichText::new("基本").size(12.0));
+                        ui.selectable_value(&mut self.brush_adv, true, egui::RichText::new("高级").size(12.0));
+                    });
+                    // live preview strip
+                    let preview_w = ui.available_width().max(300.0);
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(preview_w, 92.0), Sense::hover());
+                    let p = ui.painter().clone();
+                    p.rect_filled(rect, 5, Color32::WHITE);
+                    if let Some(tex) = self.preview_tex.get(&idx) {
+                        p.image(tex.id(), rect.shrink2(Vec2::new(10.0, 6.0)), Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)), Color32::WHITE);
+                    }
+                    p.rect_stroke(rect, 5, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+                    ui.add_space(2.0);
+
+                    let mut changed = false;
+                    let mut params = self.presets[idx].params.clone();
+                    let global_smin = self.pressure_min_size;
+                    let global_amin = self.pressure_min_opacity;
+                    let light_frac = if params.pressure_size_min > 0.001 { params.pressure_size_min } else { global_smin };
+                    let alpha_frac = if params.pressure_alpha_min > 0.001 { params.pressure_alpha_min } else { global_amin };
+                    egui::ScrollArea::vertical()
+                        .id_salt("brush_mod_scroll")
+                        .max_height(380.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if !self.brush_adv {
+                                // ---- 基本：压力 / 笔触 / 笔锋 / 动态 ----
+                                section_title(ui, "压力", "笔压 → 大小 / 不透明度（轻压 = 最轻触时的值）");
+                                egui::Grid::new("g_press").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                                    slider_row(ui, "大小（重压）", "重压时的笔尖直径（像素）", &mut params.size, 1.0..=400.0, true, &mut changed);
+                                    let mut light_px = (params.size * light_frac).max(0.1);
+                                    ui.label(egui::RichText::new("大小（轻压）").size(11.0).color(TEXT)).on_hover_text("轻压时的笔尖直径；拖动会改变此画笔的压感范围");
+                                    let r = ui.add(egui::Slider::new(&mut light_px, 0.1..=params.size.max(0.2)).show_value(true).clamp_to_range(true)).on_hover_text("轻压时的笔尖直径（像素）");
+                                    if r.changed() {
+                                        params.pressure_size_min = (light_px / params.size.max(0.1)).clamp(0.02, 1.0);
+                                        changed = true;
+                                    }
+                                    ui.end_row();
+                                    slider_row(ui, "不透明度（重压）", "重压时的最大覆盖浓度", &mut params.opacity, 0.01..=1.0, false, &mut changed);
+                                    let mut light_a = (params.opacity * alpha_frac).clamp(0.01, 1.0);
+                                    ui.label(egui::RichText::new("不透明度（轻压）").size(11.0).color(TEXT)).on_hover_text("轻压时的覆盖浓度");
+                                    let r = ui.add(egui::Slider::new(&mut light_a, 0.01..=1.0).show_value(true).clamp_to_range(true)).on_hover_text("轻压时的不透明度");
+                                    if r.changed() {
+                                        params.pressure_alpha_min = (light_a / params.opacity.max(0.01)).clamp(0.02, 1.0);
+                                        changed = true;
+                                    }
+                                    ui.end_row();
+                                });
+                                section_title(ui, "笔触", "间距 · 流量 · 软硬 · 混色");
+                                egui::Grid::new("g_stroke").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                                    slider_row(ui, "间距", "落点间距占笔尖直径的比例（越小越连续）", &mut params.spacing, 0.02..=0.8, true, &mut changed);
+                                    slider_row(ui, "流量", "每个笔尖落点的颜料量，低流量可叠涂", &mut params.flow, 0.01..=1.0, false, &mut changed);
+                                    slider_row(ui, "硬度", "笔尖边缘羽化（1 = 实边）", &mut params.hardness, 0.0..=1.0, false, &mut changed);
+                                    slider_row(ui, "混色", "与画布底色渗合（SAI 混色 / CSP 混色）", &mut params.mix, 0.0..=0.95, false, &mut changed);
+                                    if params.blend == crate::brush::DabBlend::Smudge {
+                                        slider_row(ui, "涂抹强度", "拖动颜料的力度", &mut params.smear, 0.05..=1.0, false, &mut changed);
+                                    }
+                                });
+                                section_title(ui, "笔锋与形状", "起笔收尖 · 收笔收尖 · 扁平笔尖");
+                                egui::Grid::new("g_taper").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                                    slider_row(ui, "起笔收尖", "落笔时由细到粗的过渡长度", &mut params.taper_in, 0.0..=1.0, false, &mut changed);
+                                    slider_row(ui, "收笔收尖", "松笔前沿真实路径平滑收细成尖", &mut params.taper_out, 0.0..=1.0, false, &mut changed);
+                                    slider_row(ui, "圆度", "1 = 圆形笔尖，越小越扁（马克笔 / 书法笔）", &mut params.roundness, 0.08..=1.0, false, &mut changed);
+                                    slider_row(ui, "角度（°）", "扁平笔尖的倾斜角", &mut params.angle, -90.0..=90.0, false, &mut changed);
+                                    slider_row(ui, "角度跟随", "笔尖方向跟随笔画方向旋转（书法 / 排线）", &mut params.angle_follow, 0.0..=1.0, false, &mut changed);
+                                });
+                                section_title(ui, "动态", "随机变化，避免机械感");
+                                egui::Grid::new("g_dyn2").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                                    slider_row(ui, "尺寸抖动", "每个落点随机缩小", &mut params.size_jitter, 0.0..=1.0, false, &mut changed);
+                                    slider_row(ui, "流量抖动", "每个落点的颜料量随机变化", &mut params.flow_jitter, 0.0..=1.0, false, &mut changed);
+                                    slider_row(ui, "角度抖动", "扁平笔尖随机旋转", &mut params.angle_jitter, 0.0..=1.0, false, &mut changed);
+                                    slider_row(ui, "散布", "落点偏离笔路径的距离（喷雾 / 点绘）", &mut params.scatter, 0.0..=1.0, false, &mut changed);
+                                });
+                            } else {
+                                // ---- 高级：压感强度 / 速度 / 颗粒 / 颜色 / 收尖曲线 / 稳定器 ----
+                                section_title(ui, "压力响应强度", "0 = 此画笔忽略笔压，1 = 完整响应");
+                                egui::Grid::new("g_adv_press").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                                    slider_row(ui, "压力 → 大小", "笔压对直径的影响强度", &mut params.pressure_size, 0.0..=1.0, false, &mut changed);
+                                    slider_row(ui, "压力 → 不透明度", "笔压对浓度的影响强度", &mut params.pressure_opacity, 0.0..=1.0, false, &mut changed);
+                                    slider_row(ui, "压力大小下限", "此画笔轻压时的最小直径比例（0 = 跟随首选项）", &mut params.pressure_size_min, 0.0..=1.0, false, &mut changed);
+                                    slider_row(ui, "压力浓度下限", "此画笔轻压时的最小不透明度比例（0 = 跟随首选项）", &mut params.pressure_alpha_min, 0.0..=1.0, false, &mut changed);
+                                });
+                                section_title(ui, "速度动态", "CSP 风格速度调制：快速运笔时收细 / 变淡");
+                                egui::Grid::new("g_speed").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                                    slider_row(ui, "速度 → 大小", "越快越细（最多 60%）", &mut params.speed_size, 0.0..=1.0, false, &mut changed);
+                                    slider_row(ui, "速度 → 不透明度", "越快越淡（最多 70%）", &mut params.speed_opacity, 0.0..=1.0, false, &mut changed);
+                                    slider_row(ui, "笔迹平滑", "稳定器：手抖修正，越大滞后越明显", &mut params.stabilizer, 0.0..=0.95, false, &mut changed);
+                                });
+                                section_title(ui, "笔尖质感", "颗粒 · 笔锋曲线");
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new("笔锋曲线").size(11.0).color(TEXT)).on_hover_text("起笔/收笔收尖的过渡形状");
+                                    let prev = params.taper_shape;
+                                    egui::ComboBox::from_id_salt("taper_shape")
+                                        .selected_text(match params.taper_shape {
+                                            1 => "线性",
+                                            2 => "慢入（二次）",
+                                            _ => "平滑（S 曲线）",
+                                        })
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut params.taper_shape, 0, "平滑（S 曲线）");
+                                            ui.selectable_value(&mut params.taper_shape, 1, "线性");
+                                            ui.selectable_value(&mut params.taper_shape, 2, "慢入（二次）");
+                                        });
+                                    if prev != params.taper_shape {
+                                        changed = true;
+                                    }
+                                });
+                                egui::Grid::new("g_tex").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                                    slider_row(ui, "颗粒", "模拟纸张纹理的颗粒强度", &mut params.grain, 0.0..=1.0, false, &mut changed);
+                                    slider_row(ui, "颗粒缩放", "颗粒纹理的粗细（越大越粗）", &mut params.grain_scale, 0.4..=8.0, false, &mut changed);
+                                });
+                                section_title(ui, "颜色与混合", "CSP 风格颜色延伸 + 笔刷混合模式");
+                                egui::Grid::new("g_color").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                                    slider_row(ui, "颜色延伸", "笔锋逐渐吸取画布底色（湿边混色）", &mut params.color_stretch, 0.0..=1.0, false, &mut changed);
+                                    slider_row(ui, "混色", "与下方颜色的混合比例", &mut params.mix, 0.0..=0.95, false, &mut changed);
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new("混合模式").size(11.0).color(TEXT));
+                                    let prev = params.blend_mode;
+                                    egui::ComboBox::from_id_salt("brush_blend_mode")
+                                        .selected_text(match params.blend_mode {
+                                            1 => "正片叠底",
+                                            2 => "滤色",
+                                            3 => "叠加",
+                                            _ => "正常",
+                                        })
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut params.blend_mode, 0, "正常");
+                                            ui.selectable_value(&mut params.blend_mode, 1, "正片叠底");
+                                            ui.selectable_value(&mut params.blend_mode, 2, "滤色");
+                                            ui.selectable_value(&mut params.blend_mode, 3, "叠加");
+                                        });
+                                    if prev != params.blend_mode {
+                                        changed = true;
+                                    }
+                                    ui.label(egui::RichText::new("落点会与该处已有颜色按此模式合成").size(9.5).color(MUTED));
+                                });
+                            }
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new("提示：压感总开关在「首选项 > 数位板与压感」；此处「压力」组可为每个画笔单独设定轻压/重压。")
+                                    .size(9.5)
+                                    .color(MUTED),
+                            );
+                        });
+                    if changed {
+                        self.presets[idx].params = params.clamped();
+                        self.refresh_preview(ctx, idx);
+                    }
+                } else {
+                    // ================= 画笔库 =================
+                    let mut quick_pick: Option<usize> = None;
+                    let group = crate::brush::preset_groups()[self.lib_group.min(crate::brush::preset_groups().len() - 1)];
+                    // header: preview + name + actions
+                    ui.horizontal(|ui| {
+                        let (pr, _) = ui.allocate_exact_size(Vec2::new(96.0, 62.0), Sense::hover());
+                        let p = ui.painter().clone();
+                        p.rect_filled(pr, 4, Color32::WHITE);
+                        if let Some(tex) = self.preview_tex.get(&idx) {
+                            p.image(tex.id(), pr.shrink(2.0), Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        }
+                        p.rect_stroke(pr, 4, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(&self.presets[idx].name).size(16.0).strong().color(TEXT));
+                            ui.label(egui::RichText::new(format!("{} · {:.0} px", self.presets[idx].group, self.presets[idx].params.size)).size(10.5).color(MUTED));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .button("导入笔刷…")
+                                .on_hover_text("导入其他软件笔刷：PS .abr · CSP .sut · Sketchbook .skbrushes · GIMP .gbr · SAI2 笔尖 .bmp/.png")
+                                .clicked()
+                            {
+                                self.dialog = Some(self.make_dialog_now(DialogKind::OpenBrushes));
+                            }
+                            if ui.button("＋ 新建画笔").on_hover_text("复制当前画笔并加入「导入」分组").clicked() {
+                                self.create_new_brush(ctx);
+                            }
+                        });
+                    });
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        for (gi, g) in crate::brush::preset_groups().iter().enumerate() {
+                            if ui.selectable_label(self.lib_group == gi, *g).clicked() {
+                                self.lib_group = gi;
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new(format!("{} 个预设", self.presets.len())).size(9.5).color(MUTED));
+                        });
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .id_salt("brush_lib_grid")
+                        .max_height(400.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(format!("{} · {} 个预设（单击选用，右键更多操作）", group, self.presets.iter().filter(|p| p.group == group).count())).size(10.5).color(MUTED));
+                            ui.add_space(2.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
                                 for i in 0..self.presets.len() {
                                     if self.presets[i].group != group {
                                         continue;
                                     }
-                                    let selected = self.brush_idx == i && self.tool == Tool::Brush;
-                                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(252.0, 52.0), Sense::click());
+                                    let selected = self.brush_idx == i;
+                                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(76.0, 88.0), Sense::click());
                                     let p = ui.painter().clone();
                                     let bg = if selected {
                                         Color32::from_rgb(0xD3, 0xE6, 0xF8)
@@ -393,41 +715,22 @@ impl SketchApp {
                                         Color32::from_rgb(0xFA, 0xFA, 0xFB)
                                     };
                                     p.rect_filled(rect, 5, bg);
-                                    p.rect_stroke(
-                                        rect,
-                                        5,
-                                        Stroke::new(if selected { 1.6 } else { 1.0 }, if selected { ACCENT } else { BORDER }),
-                                        StrokeKind::Inside,
-                                    );
-                                    let pr = Rect::from_min_size(rect.min + Vec2::new(6.0, 6.0), Vec2::new(62.0, 40.0));
+                                    p.rect_stroke(rect, 5, Stroke::new(if selected { 1.6 } else { 1.0 }, if selected { ACCENT } else { BORDER }), StrokeKind::Inside);
+                                    let pr = Rect::from_min_size(rect.min + Vec2::new(6.0, 6.0), Vec2::new(64.0, 52.0));
                                     p.rect_filled(pr, 3, Color32::WHITE);
                                     if let Some(tex) = self.preview_tex.get(&i) {
                                         p.image(tex.id(), pr.shrink(1.0), Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)), Color32::WHITE);
                                     }
                                     p.rect_stroke(pr, 3, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-                                    p.text(
-                                        rect.min + Vec2::new(78.0, 17.0),
-                                        Align2::LEFT_CENTER,
-                                        &self.presets[i].name,
-                                        FontId::proportional(13.0),
-                                        TEXT,
-                                    );
-                                    let kind = match self.presets[i].params.blend {
-                                        crate::brush::DabBlend::Erase => "橡皮",
-                                        crate::brush::DabBlend::Smudge => "涂抹",
-                                        crate::brush::DabBlend::Paint => "普通",
+                                    let nm: String = if self.presets[i].name.chars().count() > 5 {
+                                        format!("{}…", self.presets[i].name.chars().take(5).collect::<String>())
+                                    } else {
+                                        self.presets[i].name.clone()
                                     };
-                                    p.text(
-                                        rect.min + Vec2::new(78.0, 35.0),
-                                        Align2::LEFT_CENTER,
-                                        format!("{:.0} px · {kind}", self.presets[i].params.size),
-                                        FontId::proportional(9.5),
-                                        MUTED,
-                                    );
+                                    p.text(Pos2::new(rect.center().x, rect.bottom() - 12.0), Align2::CENTER_CENTER, nm, FontId::proportional(9.5), TEXT);
+                                    let resp = resp.on_hover_text(format!("{} · {:.0} px", self.presets[i].name, self.presets[i].params.size));
                                     if resp.clicked() {
-                                        self.brush_idx = i;
-                                        self.tool = Tool::Brush;
-                                        self.crop_rect = None;
+                                        quick_pick = Some(i);
                                     }
                                     resp.context_menu(|ui| {
                                         ui.label(egui::RichText::new(&self.presets[i].name).size(11.0).strong().color(TEXT));
@@ -436,7 +739,7 @@ impl SketchApp {
                                             lib_action = Some((i, 0));
                                             ui.close();
                                         }
-                                        if ui.button("编辑属性（滑块）").clicked() {
+                                        if ui.button("编辑属性（调制）").clicked() {
                                             lib_action = Some((i, 1));
                                             ui.close();
                                         }
@@ -461,110 +764,21 @@ impl SketchApp {
                                     });
                                 }
                             });
-                    });
-                    ui.separator();
-                    // ---- right: preview + sectioned parameters ----
-                    ui.vertical(|ui| {
-                        ui.set_min_width(520.0);
-                        let idx = self.brush_idx.min(self.presets.len() - 1);
-                        let name = self.presets[idx].name.clone();
-                        let group_name = self.presets[idx].group.to_string();
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(&name).size(16.0).strong().color(TEXT));
-                            ui.label(egui::RichText::new(format!("· {}", group_name)).size(11.0).color(MUTED));
                         });
-                        // large live preview strip
-                        let preview_w = ui.available_width().max(300.0);
-                        let (rect, _) = ui.allocate_exact_size(Vec2::new(preview_w, 108.0), Sense::hover());
-                        let p = ui.painter().clone();
-                        p.rect_filled(rect, 5, Color32::WHITE);
-                        if let Some(tex) = self.preview_tex.get(&idx) {
-                            p.image(tex.id(), rect.shrink2(Vec2::new(10.0, 8.0)), Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)), Color32::WHITE);
-                        }
-                        p.rect_stroke(rect, 5, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-                        ui.add_space(2.0);
-                        let mut changed = false;
-                        let mut params = self.presets[idx].params.clone();
-                        egui::ScrollArea::vertical()
-                            .id_salt("brush_params_scroll")
-                            .max_height((avail_h - 250.0).max(220.0))
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                // 1) core stroke
-                                section_title(ui, "笔触基本", "粗细 · 浓度 · 软硬 · 落点间距");
-                                egui::Grid::new("g_basic").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
-                                    slider_row(ui, "大小（像素）", "笔尖直径（画笔圆盘左右拖动也可调）", &mut params.size, 1.0..=400.0, true, &mut changed);
-                                    slider_row(ui, "不透明度", "整笔的最大覆盖浓度", &mut params.opacity, 0.01..=1.0, false, &mut changed);
-                                    slider_row(ui, "流量", "每个笔尖落点的颜料量，低流量可叠涂", &mut params.flow, 0.01..=1.0, false, &mut changed);
-                                    slider_row(ui, "硬度", "笔尖边缘的羽化程度（1 = 实边）", &mut params.hardness, 0.0..=1.0, false, &mut changed);
-                                    slider_row(ui, "间距", "落点间距占笔尖直径的比例", &mut params.spacing, 0.02..=0.8, true, &mut changed);
-                                });
-                                // 2) tip shape
-                                section_title(ui, "笔尖形状", "扁平笔尖 · 质感颗粒");
-                                egui::Grid::new("g_shape").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
-                                    slider_row(ui, "圆度", "1 = 圆形笔尖，越小越扁（马克笔 / 书法笔）", &mut params.roundness, 0.08..=1.0, false, &mut changed);
-                                    slider_row(ui, "角度（°）", "扁平笔尖的倾斜角", &mut params.angle, -90.0..=90.0, false, &mut changed);
-                                    slider_row(ui, "颗粒", "模拟纸张纹理的颗粒强度", &mut params.grain, 0.0..=1.0, false, &mut changed);
-                                    slider_row(ui, "颗粒缩放", "颗粒纹理的粗细（越大越粗）", &mut params.grain_scale, 0.4..=8.0, false, &mut changed);
-                                });
-                                // 3) dynamics
-                                section_title(ui, "动态与散布", "随机变化，避免机械感");
-                                egui::Grid::new("g_dyn").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
-                                    slider_row(ui, "大小抖动", "每个落点随机缩小", &mut params.size_jitter, 0.0..=1.0, false, &mut changed);
-                                    slider_row(ui, "流量抖动", "每个落点的颜料量随机变化", &mut params.flow_jitter, 0.0..=1.0, false, &mut changed);
-                                    slider_row(ui, "角度抖动", "扁平笔尖随机旋转", &mut params.angle_jitter, 0.0..=1.0, false, &mut changed);
-                                    slider_row(ui, "散布", "落点偏离笔路径的距离（喷雾 / 点绘）", &mut params.scatter, 0.0..=1.0, false, &mut changed);
-                                });
-                                // 4) stroke control
-                                section_title(ui, "笔触控制", "稳定器 · 起收笔收尖 · 混色");
-                                egui::Grid::new("g_ctrl").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
-                                    slider_row(ui, "稳定器", "手抖修正：越大跟随越稳、滞后越明显（0 = 关闭）", &mut params.stabilizer, 0.0..=0.95, false, &mut changed);
-                                    slider_row(ui, "起笔收尖", "落笔时由细到粗的过渡长度（毛笔 / 铅笔常用）", &mut params.taper_in, 0.0..=1.0, false, &mut changed);
-                                    slider_row(ui, "收笔收尖", "松笔前沿真实路径平滑收细成尖", &mut params.taper_out, 0.0..=1.0, false, &mut changed);
-                                    slider_row(ui, "混色", "与画布底色渗合（类似 SAI 混色 / CSP 混色），适合上色与油画", &mut params.mix, 0.0..=0.95, false, &mut changed);
-                                    if params.blend == crate::brush::DabBlend::Smudge {
-                                        slider_row(ui, "涂抹强度", "拖动颜料的力度", &mut params.smear, 0.05..=1.0, false, &mut changed);
-                                    }
-                                });
-                                ui.add_space(4.0);
-                                ui.label(
-                                    egui::RichText::new("提示：压感响应在「首选项 > 数位板与压感」中开启；大小与不透明度可同时受笔压控制。")
-                                        .size(9.5)
-                                        .color(MUTED),
-                                );
-                            });
-                        if changed {
-                            self.presets[idx].params = params.clamped();
-                            self.refresh_preview(ctx, idx);
-                        }
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("恢复默认").clicked() {
-                                let defaults = crate::brush::default_presets();
-                                if let Some(d) = defaults.into_iter().find(|d| d.name == name) {
-                                    self.presets[idx].params = d.params;
-                                    self.refresh_preview(ctx, idx);
-                                }
-                            }
-                            if ui.button("使用画笔").on_hover_text("把当前预设设为正在使用的画笔").clicked() {
-                                self.brush_idx = idx;
-                                self.tool = match self.presets[idx].params.blend {
-                                    crate::brush::DabBlend::Erase => Tool::Eraser,
-                                    crate::brush::DabBlend::Smudge => Tool::Smudge,
-                                    crate::brush::DabBlend::Paint => Tool::Brush,
-                                };
-                                self.crop_rect = None;
-                            }
-                            if ui.button("关闭").clicked() {
-                                self.show_brush_library = false;
-                            }
-                        });
-                    });
-                });
-                if let Some((i, k)) = lib_action {
-                    self.apply_brush_palette_action(ctx, i, k);
+                    if let Some(i) = quick_pick {
+                        self.pick_brush_preset(i);
+                    }
                 }
             });
+        if let Some(i) = picked {
+            self.pick_brush_preset(i);
+        }
+        if let Some((i, k)) = lib_action {
+            self.apply_brush_palette_action(ctx, i, k);
+            if k == 1 {
+                self.brush_tab = 0;
+            }
+        }
         if let Some(r) = resp {
             let p = r.response.rect.min;
             if self.brush_library_pos.map_or(true, |q| (q - p).length() > 0.5) {
@@ -574,6 +788,287 @@ impl SketchApp {
         }
         if !open {
             self.show_brush_library = false;
+        }
+    }
+
+    // ---------------- Gradient editor (multi-stop custom colours) ----------------
+
+    fn win_gradient_editor(&mut self, ctx: &egui::Context) {
+        if !self.show_gradient_editor {
+            return;
+        }
+        let mut open = true;
+        let mut changed = false;
+        let mut preset_pick: Option<String> = None;
+        let mut add_stop = false;
+        let mut want_axis = false;
+        let default = self.gradient_editor_pos.unwrap_or_else(|| {
+            let c = self.last_canvas;
+            Pos2::new((c.right() - 360.0).max(c.left() + 40.0), c.top() + 70.0)
+        });
+        let mut win = egui::Window::new("渐变设置").open(&mut open).collapsible(false).resizable(false);
+        if self.gradient_editor_pos.is_none() {
+            win = win.current_pos(default);
+        }
+        let resp = win.default_size([350.0, 430.0]).show(ctx, |ui| {
+            ui.set_width(350.0);
+            // type toggle
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("类型").size(11.0).color(TEXT));
+                let prev = self.gradient_kind;
+                ui.selectable_value(&mut self.gradient_kind, GradientKind::Linear, "线性");
+                ui.selectable_value(&mut self.gradient_kind, GradientKind::Radial, "径向");
+                if prev != self.gradient_kind {
+                    changed = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("关闭").clicked() {
+                        self.show_gradient_editor = false;
+                    }
+                });
+            });
+            if self.gradient.is_none() {
+                ui.label(egui::RichText::new("还没有渐变轴：在画布上用渐变工具拖动，或点下方按钮创建默认轴。").size(10.0).color(MUTED));
+                if ui.button("在画布上创建默认渐变轴").clicked() {
+                    want_axis = true;
+                }
+                ui.separator();
+            }
+            // presets
+            ui.label(egui::RichText::new("预设（点击套用多色标，可继续修改）").size(10.5).color(MUTED));
+            ui.horizontal_wrapped(|ui| {
+                for (name, _) in crate::app::gradient_presets() {
+                    let on = self.gradient_preset == name;
+                    if ui.selectable_label(on, name).clicked() {
+                        preset_pick = Some(name.to_string());
+                    }
+                }
+            });
+            ui.separator();
+            // gradient preview strip
+            ui.label(egui::RichText::new("过渡预览（各色标位置 / 颜色在下表编辑）").size(10.5).color(MUTED));
+            let stops_norm = crate::tools::normalize_stops(&self.gradient_stops);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(280.0), 30.0), Sense::hover());
+            let p = ui.painter().clone();
+            p.rect_filled(rect, 3, Color32::WHITE);
+            let n = 64usize;
+            for i in 0..n {
+                let t = i as f32 / (n - 1) as f32;
+                let c = crate::tools::sample_stops(&stops_norm, t);
+                let x0 = rect.left() + rect.width() * i as f32 / n as f32;
+                let x1 = rect.left() + rect.width() * (i + 1) as f32 / n as f32 + 0.5;
+                // composite over a checker-ish light grey so alpha shows
+                let bg = if (i / 4) % 2 == 0 { Color32::from_gray(245) } else { Color32::from_gray(225) };
+                p.rect_filled(Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(x1, rect.bottom())), 0.0, bg);
+                let a = c[3] as f32 / 255.0;
+                let col = Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
+                let _ = a;
+                p.rect_filled(Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(x1, rect.bottom())), 0.0, col);
+            }
+            p.rect_stroke(rect, 3, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("色标（位置 0%–100%，颜色用色块编辑）").size(10.5).color(MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("＋ 添加色标").on_hover_text("在最新选中的色标与下一个色标中间插入（位置取中值，颜色插值）").clicked() {
+                        add_stop = true;
+                    }
+                });
+            });
+            let mut stops = self.gradient_stops.clone();
+            let mut new_sel: Option<usize> = None;
+            let mut remove_idx: Option<usize> = None;
+            let stop_count = stops.len();
+            let sel_now = self.gradient.as_ref().and_then(|g| g.selected);
+            egui::ScrollArea::vertical().id_salt("grad_stops_scroll").max_height(180.0).auto_shrink([false, true]).show(ui, |ui| {
+                for i in 0..stop_count {
+                    let selected = sel_now == Some(i);
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(selected, format!("{i}")).on_hover_text("选中此色标（画布上显示删除按钮）").clicked() {
+                            new_sel = Some(i);
+                        }
+                        let mut col = Color32::from_rgba_unmultiplied(stops[i].color[0], stops[i].color[1], stops[i].color[2], stops[i].color[3]);
+                        if ui.color_edit_button_srgba(&mut col).on_hover_text("编辑此色标的颜色 / 透明度").changed() {
+                            let a = col.to_array();
+                            stops[i].color = [a[0], a[1], a[2], a[3]];
+                            changed = true;
+                        }
+                        let mut pct = stops[i].pos * 100.0;
+                        if ui
+                            .add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%").show_value(true).clamp_to_range(true))
+                            .on_hover_text("色标在渐变轴上的位置")
+                            .changed()
+                        {
+                            stops[i].pos = (pct / 100.0).clamp(0.0, 1.0);
+                            changed = true;
+                        }
+                        if ui
+                            .add_enabled(stop_count > 2, egui::Button::new("✕"))
+                            .on_hover_text("删除该色标（至少保留两个）")
+                            .clicked()
+                        {
+                            remove_idx = Some(i);
+                        }
+                    });
+                }
+            });
+            if let Some(i) = remove_idx {
+                if stops.len() > 2 && i < stops.len() {
+                    stops.remove(i);
+                    changed = true;
+                    new_sel = None;
+                }
+            }
+            if add_stop {
+                let sel = self.gradient.as_ref().and_then(|g| g.selected);
+                let pos = match sel {
+                    Some(i) if i + 1 < stops.len() => ((stops[i].pos + stops[i + 1].pos) * 0.5).clamp(0.01, 0.99),
+                    _ => 0.5,
+                };
+                let c = crate::tools::sample_stops(&crate::tools::normalize_stops(&stops), pos);
+                stops.push(crate::tools::GradientStop::new(pos, c));
+                new_sel = Some(stops.len() - 1);
+                changed = true;
+            }
+            if changed {
+                self.gradient_stops = stops;
+                if let Some(i) = new_sel {
+                    if let Some(g) = self.gradient.as_mut() {
+                        g.selected = Some(i);
+                    }
+                }
+                self.gradient_preset = if preset_pick.is_none() { "自定义".to_string() } else { self.gradient_preset.clone() };
+            }
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("画布操作：拖动轴线端点改方向/范围；拖色标改过渡位置；点轴线中部添加色标；把色标拖离轴线删除。")
+                    .size(9.5)
+                    .color(MUTED),
+            );
+            if let Some(g) = &self.gradient {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "渐变轴：({:.0}, {:.0}) → ({:.0}, {:.0})   ·   画布 {}×{} @ {} DPI",
+                        g.start.0, g.start.1, g.end.0, g.end.1, self.doc.width, self.doc.height, self.doc.dpi
+                    ))
+                    .size(9.5)
+                    .color(MUTED),
+                );
+            }
+        });
+        if let Some(r) = resp {
+            let p = r.response.rect.min;
+            if self.gradient_editor_pos.map_or(true, |q| (q - p).length() > 0.5) {
+                self.gradient_editor_pos = Some(p);
+            }
+        }
+        if want_axis {
+            self.ensure_gradient_session(ctx);
+            self.apply_gradient_session(ctx, true);
+            self.toast(ctx, "已创建渐变轴 — 可拖动端点或在「渐变设置」里改色标");
+        }
+        if let Some(name) = preset_pick {
+            self.set_gradient_preset(ctx, &name);
+        } else if changed {
+            self.gradient_marked_dirty(ctx);
+        }
+        if !open {
+            self.show_gradient_editor = false;
+        }
+    }
+
+    // ---------------- New document (custom size / unit / resolution) ----------------
+
+    fn win_new_doc(&mut self, ctx: &egui::Context) {
+        if self.new_doc.is_none() {
+            return;
+        }
+        let mut open = true;
+        let mut create = false;
+        let mut cancel = false;
+        egui::Window::new("新建文档")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                let Some(d) = self.new_doc.as_mut() else { return };
+                ui.label(egui::RichText::new("画布大小与分辨率").size(13.0).strong().color(TEXT));
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.label("预设");
+                    for (label, w, h) in [("1280×800", 1280, 800), ("1920×1080", 1920, 1080), ("2000×2000", 2000, 2000), ("A4 300DPI", 2480, 3508)] {
+                        if ui.small_button(label).clicked() {
+                            let dpi = d.dpi_value();
+                            d.unit = 0;
+                            d.w = w.to_string();
+                            d.h = h.to_string();
+                            let _ = (dpi, label);
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                let units = ["像素", "厘米", "毫米", "英寸"];
+                egui::Grid::new("g_newdoc").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                    ui.label("宽度");
+                    ui.add(egui::TextEdit::singleline(&mut d.w).desired_width(110.0));
+                    ui.end_row();
+                    ui.label("高度");
+                    ui.add(egui::TextEdit::singleline(&mut d.h).desired_width(110.0));
+                    ui.end_row();
+                    ui.label("单位");
+                    let mut unit = d.unit as usize;
+                    egui::ComboBox::from_id_salt("newdoc_unit")
+                        .selected_text(units[unit.min(3)])
+                        .show_ui(ui, |ui| {
+                            for (i, u) in units.iter().enumerate() {
+                                if ui.selectable_value(&mut unit, i, *u).clicked() {
+                                    d.switch_unit(i as u8);
+                                }
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("分辨率（DPI）");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut d.dpi).desired_width(70.0));
+                        ui.label("DPI");
+                        for v in ["72", "150", "300", "600"] {
+                            if ui.small_button(v).clicked() {
+                                d.dpi = v.to_string();
+                            }
+                        }
+                    });
+                    ui.end_row();
+                });
+                ui.add_space(4.0);
+                ui.checkbox(&mut d.transparent, "透明背景（不填充白色底纸）");
+                ui.add_space(4.0);
+                match d.pixel_size() {
+                    Some((pw, ph)) => {
+                        ui.label(egui::RichText::new(format!("实际画布：{} × {} 像素 · {} DPI", pw, ph, d.dpi_value().round() as u32)).size(11.0).color(ACCENT));
+                    }
+                    None => {
+                        ui.label(egui::RichText::new("请输入有效的宽度和高度").size(11.0).color(Color32::from_rgb(200, 60, 60)));
+                    }
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(d.pixel_size().is_some(), egui::Button::new(egui::RichText::new("创建").color(Color32::WHITE)).fill(ACCENT)).clicked() {
+                        create = true;
+                    }
+                    if ui.button("取消").clicked() {
+                        cancel = true;
+                    }
+                    ui.label(egui::RichText::new("当前文档已保存/撤销记录会保留在历史中，新建后清空").size(9.0).color(MUTED));
+                });
+            });
+        if create {
+            self.create_document_from_dialog(ctx);
+            return;
+        }
+        if !open || cancel {
+            self.new_doc = None;
         }
     }
 
@@ -1017,6 +1512,85 @@ impl SketchApp {
                 self.mark_settings_dirty();
             }
             ui.separator();
+            ui.label(egui::RichText::new("画笔面板").size(12.0).strong().color(TEXT));
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.label("点击画笔圆盘（Brush Puck）打开");
+                let prev = self.brush_panel_mode;
+                egui::ComboBox::from_id_salt("brush_panel_mode")
+                    .selected_text(match self.brush_panel_mode {
+                        0 => "简洁选择（推荐）",
+                        _ => "完整设置",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.brush_panel_mode, 0, "简洁选择（推荐）");
+                        ui.selectable_value(&mut self.brush_panel_mode, 1, "完整设置");
+                    });
+                if prev != self.brush_panel_mode {
+                    self.mark_settings_dirty();
+                }
+            });
+            ui.label(
+                egui::RichText::new("简洁选择窗顶部左侧「画笔调制 ▸」进入压力/动态/混合等完整属性，右侧「▸ 画笔库」进入预设库。")
+                    .size(9.5)
+                    .color(MUTED),
+            );
+            ui.separator();
+            ui.label(egui::RichText::new("触控笔（数位板 / 手写笔）").size(12.0).strong().color(TEXT));
+            ui.add_space(2.0);
+            let mut pen_changed = false;
+            ui.horizontal(|ui| {
+                ui.label("笔侧键 1（BTN_STYLUS / 笔杆上方键）");
+                egui::ComboBox::from_id_salt("pen_side1")
+                    .selected_text(match self.pen_side1 {
+                        1 => "临时橡皮擦",
+                        2 => "忽略",
+                        _ => "右键（打开 Puck 环 / 图层轮盘 / 菜单）",
+                    })
+                    .show_ui(ui, |ui| {
+                        for (v, t) in [(0u8, "右键（打开 Puck 环 / 图层轮盘 / 菜单）"), (1, "临时橡皮擦"), (2, "忽略")] {
+                            pen_changed |= ui.selectable_value(&mut self.pen_side1, v, t).changed();
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.label("笔侧键 2（BTN_STYLUS2 / 笔杆下方键）");
+                egui::ComboBox::from_id_salt("pen_side2")
+                    .selected_text(match self.pen_side2 {
+                        0 => "右键（打开 Puck 环 / 图层轮盘 / 菜单）",
+                        2 => "忽略",
+                        _ => "临时橡皮擦",
+                    })
+                    .show_ui(ui, |ui| {
+                        for (v, t) in [(0u8, "右键（打开 Puck 环 / 图层轮盘 / 菜单）"), (1, "临时橡皮擦"), (2, "忽略")] {
+                            pen_changed |= ui.selectable_value(&mut self.pen_side2, v, t).changed();
+                        }
+                    });
+            });
+            pen_changed |= ui.checkbox(&mut self.pen_eraser_auto, "笔尾橡皮擦（BTN_TOOL_RUBBER / 触控板橡皮擦按键）自动切换橡皮擦工具，离开后恢复原工具").changed();
+            pen_changed |= ui.checkbox(&mut self.long_press_menu, "长按 0.5 秒 = 右键（在画笔/颜色圆盘与图层行上长按打开轮盘，无需侧键）").changed();
+            let (s1, s2) = crate::tablet::side_buttons_down();
+            ui.label(
+                egui::RichText::new(format!(
+                    "触控笔状态：{} · 侧键1 {} · 侧键2 {} · 橡皮擦 {}",
+                    if crate::tablet::device_seen() { "已检测到笔压" } else { "未检测到笔压（鼠标模式）" },
+                    if s1 { "按下" } else { "松开" },
+                    if s2 { "按下" } else { "松开" },
+                    if self.pen_eraser_active { "激活" } else { "未激活" }
+                ))
+                .size(9.5)
+                .color(MUTED),
+            );
+            ui.label(
+                egui::RichText::new("Windows：通过 WM_POINTER 的 penFlags 读取笔杆键（BARREL）与笔尾橡皮（INVERTED/ERASER）。\nLinux：从 evdev 数位板读取 BTN_STYLUS / BTN_STYLUS2 / BTN_TOOL_RUBBER。\n支持在圆盘上单击右键（不用长按）打开展开环；触控笔侧键也可触发同样的右键。")
+                    .size(9.5)
+                    .color(MUTED),
+            );
+            if pen_changed {
+                crate::tablet::configure(self.pen_side1, self.pen_side2, self.pen_eraser_auto);
+                self.mark_settings_dirty();
+            }
+            ui.separator();
             ui.label(egui::RichText::new("触控与手势").size(12.0).strong().color(TEXT));
             ui.add_space(2.0);
             let mut tchanged = false;
@@ -1056,6 +1630,7 @@ Ctrl+S 保存  ·  Ctrl+Shift+S 导出 PNG  ·  Ctrl+, 首选项  ·  Enter 应�
         }
         let canvas_mode = d.canvas;
         let (mut w, mut h) = (d.w.clone(), d.h.clone());
+        let mut dpi_txt = d.dpi.clone();
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
@@ -1098,6 +1673,16 @@ Ctrl+S 保存  ·  Ctrl+Shift+S 导出 PNG  ·  Ctrl+, 首选项  ·  Enter 应�
                         h = (self.doc.height * 2).min(8192).to_string();
                     }
                 });
+                ui.horizontal(|ui| {
+                    ui.label("分辨率");
+                    ui.add(egui::TextEdit::singleline(&mut dpi_txt).desired_width(52.0));
+                    ui.label(egui::RichText::new("DPI").size(10.0).color(MUTED));
+                    for v in ["72", "150", "300", "600"] {
+                        if ui.small_button(v).clicked() {
+                            dpi_txt = v.to_string();
+                        }
+                    }
+                });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui
@@ -1112,12 +1697,20 @@ Ctrl+S 保存  ·  Ctrl+Shift+S 导出 PNG  ·  Ctrl+, 首选项  ·  Enter 应�
                 });
             });
         let parsed = (w.trim().parse::<usize>().ok(), h.trim().parse::<usize>().ok());
+        let new_dpi = dpi_txt.trim().parse::<u32>().ok().filter(|v| *v >= 1 && *v <= 2400);
         if apply {
             if let (Some(nw), Some(nh)) = parsed {
                 if canvas_mode {
                     self.apply_canvas_size(ctx, nw, nh);
                 } else {
                     self.apply_image_size(ctx, nw, nh);
+                }
+                if let Some(dv) = new_dpi {
+                    if dv != self.doc.dpi {
+                        self.doc.dpi = dv;
+                        self.doc.modified = true;
+                        self.toast(ctx, format!("文档分辨率已设为 {} DPI（{} × {}）", dv, self.doc.width, self.doc.height));
+                    }
                 }
                 self.size_dialog = None;
                 return;
@@ -1126,6 +1719,7 @@ Ctrl+S 保存  ·  Ctrl+Shift+S 导出 PNG  ·  Ctrl+, 首选项  ·  Enter 应�
             if let Some(d) = self.size_dialog.as_mut() {
                 d.w = w;
                 d.h = h;
+                d.dpi = dpi_txt;
             }
             return;
         }
@@ -1134,6 +1728,7 @@ Ctrl+S 保存  ·  Ctrl+Shift+S 导出 PNG  ·  Ctrl+, 首选项  ·  Enter 应�
         } else if let Some(d) = self.size_dialog.as_mut() {
             d.w = w;
             d.h = h;
+            d.dpi = dpi_txt;
         }
     }
 

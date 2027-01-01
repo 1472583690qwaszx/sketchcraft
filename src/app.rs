@@ -247,6 +247,208 @@ pub enum GradientKind {
     Radial,
 }
 
+/// Built-in gradient presets (multi-stop, like the colour bars offered by the original app).
+/// Each entry is (name, stops as (position, [r, g, b, a])).
+pub fn gradient_presets() -> Vec<(&'static str, Vec<crate::tools::GradientStop>)> {
+    use crate::tools::GradientStop as S;
+    vec![
+        ("前景 → 背景", vec![]),
+        ("前景 → 透明", vec![]),
+        ("前景 → 白色", vec![S::new(1.0, [255, 255, 255, 255])]),
+        ("前景 → 黑色", vec![S::new(1.0, [0, 0, 0, 255])]),
+        (
+            "青 → 洋红",
+            vec![S::new(0.0, [0, 200, 200, 255]), S::new(1.0, [220, 40, 180, 255])],
+        ),
+        (
+            "彩虹",
+            vec![
+                S::new(0.0, [255, 60, 60, 255]),
+                S::new(0.25, [255, 200, 60, 255]),
+                S::new(0.5, [80, 210, 90, 255]),
+                S::new(0.75, [60, 160, 255, 255]),
+                S::new(1.0, [170, 80, 230, 255]),
+            ],
+        ),
+        (
+            "日落",
+            vec![
+                S::new(0.0, [255, 170, 60, 255]),
+                S::new(0.45, [240, 80, 90, 255]),
+                S::new(1.0, [70, 30, 120, 255]),
+            ],
+        ),
+        (
+            "金属光泽",
+            vec![
+                S::new(0.0, [60, 60, 66, 255]),
+                S::new(0.35, [220, 222, 230, 255]),
+                S::new(0.55, [130, 132, 140, 255]),
+                S::new(0.8, [245, 246, 250, 255]),
+                S::new(1.0, [70, 70, 78, 255]),
+            ],
+        ),
+    ]
+}
+
+/// Gradient stops for the named preset; `fg` / `bg` fill in the foreground/background entries.
+pub fn preset_stops(name: &str, fg: [u8; 3], bg: [u8; 3]) -> Vec<crate::tools::GradientStop> {
+    use crate::tools::GradientStop as S;
+    let presets = gradient_presets();
+    let entry = presets.iter().find(|(n, _)| *n == name);
+    match entry {
+        Some((n, st)) if st.is_empty() => match *n {
+            "前景 → 透明" => vec![S::new(0.0, [fg[0], fg[1], fg[2], 255]), S::new(1.0, [fg[0], fg[1], fg[2], 0])],
+            _ => vec![S::new(0.0, [fg[0], fg[1], fg[2], 255]), S::new(1.0, [bg[0], bg[1], bg[2], 255])],
+        },
+        Some((_, st)) => st.clone(),
+        None => vec![S::new(0.0, [fg[0], fg[1], fg[2], 255]), S::new(1.0, [bg[0], bg[1], bg[2], 255])],
+    }
+}
+
+/// Which gradient axis handle is being dragged.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GradientHandle {
+    AxisStart,
+    AxisEnd,
+    Stop(usize),
+}
+
+/// Live gradient session: the on-canvas axis + base snapshot so every edit re-applies cleanly.
+#[derive(Clone, Debug)]
+pub struct GradientSession {
+    pub layer: usize,
+    /// Layer pixels before the gradient was first applied (restored before each re-apply).
+    pub base: Vec<u8>,
+    /// Axis start / end in document coordinates (t = 0 at `start`, t = 1 at `end`).
+    pub start: (f32, f32),
+    pub end: (f32, f32),
+    pub drag: Option<GradientHandle>,
+    /// Axis before a "new axis" drag started (restored when the drag turns out to be a click).
+    pub prev_axis: Option<((f32, f32), (f32, f32))>,
+    /// Pending "add a colour stop on release" position along the axis.
+    pub drag_add: Option<f32>,
+    /// The current drag creates a brand-new axis.
+    pub drag_new: bool,
+    /// The dragged stop is far from the axis (will be deleted on release).
+    pub drag_delete: bool,
+    /// The pointer has moved since the press.
+    pub drag_moved: bool,
+    /// Whether the gradient is currently baked into the layer.
+    pub applied: bool,
+    /// Selected colour stop (index into `gradient_stops`).
+    pub selected: Option<usize>,
+}
+
+/// The Move tool's transform box (Sketchbook-style: move / scale / rotate, apply or cancel).
+#[derive(Clone, Debug)]
+pub struct TransformState {
+    pub layer: usize,
+    /// Layer pixels before any transform (restored on cancel; base for every preview frame).
+    pub before: Vec<u8>,
+    /// Source pixels + optional selection mask captured when the box was created.
+    pub src: Vec<u8>,
+    pub src_mask: Option<Vec<u8>>,
+    /// Source rectangle (x0, y0, x1, y1) in document space — the pixels being transformed.
+    pub bounds: (f32, f32, f32, f32),
+    pub src_cx: f32,
+    pub src_cy: f32,
+    pub tx: f32,
+    pub ty: f32,
+    pub sx: f32,
+    pub sy: f32,
+    pub angle: f32,
+    /// Active drag: 0 none, 1 move, 2..=5 corners (TL, TR, BR, BL), 6..=9 edges (T, R, B, L), 10 rotate.
+    pub drag: u8,
+    pub drag_start: (f32, f32),
+    pub base_tx: f32,
+    pub base_ty: f32,
+    pub base_sx: f32,
+    pub base_sy: f32,
+    pub base_angle: f32,
+    pub dirty: bool,
+}
+
+/// Long-press detection (press-and-hold 0.5 s acts as a right click when no pen button exists).
+#[derive(Clone, Copy, Debug)]
+pub enum LongPressKind {
+    BrushPuck,
+    ColorPuck,
+    LayerRow(usize),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LongPress {
+    pub kind: LongPressKind,
+    pub start: Pos2,
+    pub t0: f64,
+    pub fired: bool,
+}
+
+/// "New document" dialog state (custom width/height/unit/resolution/background).
+#[derive(Clone, Debug)]
+pub struct NewDocState {
+    pub w: String,
+    pub h: String,
+    pub dpi: String,
+    /// 0 = 像素, 1 = 厘米, 2 = 毫米, 3 = 英寸
+    pub unit: u8,
+    pub transparent: bool,
+}
+
+impl NewDocState {
+    pub fn default_state() -> Self {
+        Self { w: "1280".into(), h: "800".into(), dpi: "300".into(), unit: 0, transparent: false }
+    }
+    pub fn dpi_value(&self) -> f32 {
+        self.dpi.trim().parse::<f32>().ok().filter(|d| *d >= 1.0 && *d <= 2400.0).unwrap_or(300.0)
+    }
+    /// Pixel size derived from the current fields, unit and DPI.
+    pub fn pixel_size(&self) -> Option<(usize, usize)> {
+        let dpi = self.dpi_value();
+        let wv = self.w.trim().parse::<f32>().ok()?;
+        let hv = self.h.trim().parse::<f32>().ok()?;
+        let f = match self.unit {
+            1 => dpi / 2.54,
+            2 => dpi / 25.4,
+            3 => dpi,
+            _ => 1.0,
+        };
+        let pw = (wv * f).round().clamp(1.0, 8192.0) as usize;
+        let ph = (hv * f).round().clamp(1.0, 8192.0) as usize;
+        Some((pw, ph))
+    }
+    /// Convert the current width/height fields when the unit changes (keeps the physical size).
+    pub fn switch_unit(&mut self, new_unit: u8) {
+        if new_unit == self.unit {
+            return;
+        }
+        let dpi = self.dpi_value();
+        let from = match self.unit {
+            1 => dpi / 2.54,
+            2 => dpi / 25.4,
+            3 => dpi,
+            _ => 1.0,
+        };
+        let to = match new_unit {
+            1 => dpi / 2.54,
+            2 => dpi / 25.4,
+            3 => dpi,
+            _ => 1.0,
+        };
+        let conv = |t: &str| -> String {
+            match (t.trim().parse::<f32>(), new_unit) {
+                (Ok(v), 0) => format!("{}", (v * from / to).round().max(1.0) as i64),
+                (Ok(v), _) => format!("{:.2}", v * from / to),
+                _ => t.to_string(),
+            }
+        };
+        self.w = conv(&self.w);
+        self.h = conv(&self.h);
+        self.unit = new_unit;
+    }
+}
+
 /// Preset levels offered by the toolbar "稳定器" flyout (matches the brush stabilizer param 0..1).
 pub const STEADY_LEVELS: [(&str, f32); 5] =
     [("关闭", 0.0), ("轻微", 0.25), ("标准", 0.5), ("强", 0.75), ("极强", 0.92)];
@@ -454,6 +656,8 @@ pub struct SizeDialog {
     pub canvas: bool,
     pub w: String,
     pub h: String,
+    /// Print resolution in DPI (editable in the canvas size dialog).
+    pub dpi: String,
 }
 
 /// Colour adjustment dialog state (kinds see `tools::apply_adjust`).
@@ -559,6 +763,60 @@ pub struct SketchApp {
     pub stroke_stab: Option<crate::gesture::Stabilizer>,
     /// Gradient tool style (linear / radial).
     pub gradient_kind: GradientKind,
+    // ---- round-12 ----
+    /// Custom gradient stops (position + RGBA) used by the Gradient tool.
+    pub gradient_stops: Vec<crate::tools::GradientStop>,
+    /// Live on-canvas gradient axis / session (None = no axis yet).
+    pub gradient: Option<GradientSession>,
+    /// Gradient editor window visibility.
+    pub show_gradient_editor: bool,
+    pub gradient_editor_pos: Option<Pos2>,
+    /// Low-res overlay preview texture for the gradient while dragging / editing.
+    pub gradient_preview_tex: Option<egui::TextureHandle>,
+    pub gradient_preview_sig: u64,
+    /// Name of the last applied gradient preset (shown in the editor).
+    pub gradient_preset: String,
+    /// Active transform box for the Move tool.
+    pub transform: Option<TransformState>,
+    /// Pending operations for the transform box (set by UI buttons during the frame).
+    pub transform_apply: bool,
+    pub transform_cancel: bool,
+    /// 简洁画笔选择窗（点 Brush Puck 打开；完整调制在下一级窗口）。
+    pub show_brush_picker: bool,
+    pub brush_picker_pos: Option<Pos2>,
+    pub brush_picker_force_pos: bool,
+    /// 点击画笔 Puck 时打开：0 = 简洁选择，1 = 完整调制（可在首选项设置）。
+    pub brush_panel_mode: u8,
+    /// 新建文档对话框（自定义尺寸 / 单位 / 分辨率）。
+    pub new_doc: Option<NewDocState>,
+    /// 笔侧键 1 / 2 功能：0 右键，1 橡皮擦，2 忽略。
+    pub pen_side1: u8,
+    pub pen_side2: u8,
+    /// 笔尾 / 触控板橡皮擦自动切换橡皮擦工具。
+    pub pen_eraser_auto: bool,
+    /// 长按 0.5 秒作为右键（无笔侧键时打开 Puck 环 / 图层轮盘）。
+    pub long_press_menu: bool,
+    /// 本帧由触控笔侧键合成的右键按下。
+    pub pen_right_latch: bool,
+    /// 设备当前报告橡皮擦模式。
+    pub pen_eraser_active: bool,
+    /// 橡皮擦模式前使用的工具（离开橡皮擦模式后恢复）。
+    pub eraser_restore_tool: Option<Tool>,
+    /// 长按检测状态。
+    pub long_press: Option<LongPress>,
+    /// 触控笔速度（px/ms 归一化后的滑动平均）与上次移动采样。
+    pub pointer_speed: f32,
+    pub last_move_t: f64,
+    pub last_move_x: f32,
+    pub last_move_y: f32,
+    /// 画笔窗口：0 = 画笔调制，1 = 画笔库；调制内 0 = 基本，1 = 高级。
+    pub brush_tab: u8,
+    pub brush_adv: bool,
+    /// 渐变控件的延迟自动应用（拖动滑块/改色后 0.3 秒不变化才真正写入图层）。
+    pub gradient_pending_apply: bool,
+    pub gradient_pending_since: f64,
+    /// Windows 笔 hook 是否已尝试安装。
+    pub pen_hook_tried: bool,
     /// Set when a menu/overlay was opened outside the input path (e.g. marking menu after a
     /// long-press timer) so the next `update` schedules a repaint right away.
     pub force_repaint: bool,
@@ -747,6 +1005,38 @@ impl SketchApp {
             stroke_smooth: None,
             stroke_stab: None,
             gradient_kind: GradientKind::Linear,
+            gradient_stops: crate::app::preset_stops("前景 → 背景", [30, 30, 34], [255, 255, 255]),
+            gradient: None,
+            show_gradient_editor: false,
+            gradient_editor_pos: None,
+            gradient_preview_tex: None,
+            gradient_preview_sig: 0,
+            gradient_preset: "前景 → 背景".to_string(),
+            transform: None,
+            transform_apply: false,
+            transform_cancel: false,
+            show_brush_picker: false,
+            brush_picker_pos: None,
+            brush_picker_force_pos: true,
+            brush_panel_mode: settings.brush_panel_mode,
+            new_doc: None,
+            pen_side1: settings.pen_side1,
+            pen_side2: settings.pen_side2,
+            pen_eraser_auto: settings.pen_eraser_auto,
+            long_press_menu: settings.long_press_menu,
+            pen_right_latch: false,
+            pen_eraser_active: false,
+            eraser_restore_tool: None,
+            long_press: None,
+            pointer_speed: 0.0,
+            last_move_t: 0.0,
+            last_move_x: 0.0,
+            last_move_y: 0.0,
+            brush_tab: 0,
+            brush_adv: false,
+            gradient_pending_apply: false,
+            gradient_pending_since: 0.0,
+            pen_hook_tried: false,
             force_repaint: false,
             move_sel_before: None,
             crop_rect: None,
@@ -856,6 +1146,7 @@ impl SketchApp {
         app.configure_style(&cc.egui_ctx);
         app.recent_files = store::load_recent();
         // Headless screenshot runs must stay deterministic: never offer recovery there.
+        crate::tablet::configure(app.pen_side1, app.pen_side2, app.pen_eraser_auto);
         if !headless {
             app.recover_prompt = store::autosave_exists();
             crate::tablet::start_backend();
@@ -912,6 +1203,11 @@ impl SketchApp {
             brush_outline_mode: self.outline_mode,
             brush_crosshair: self.brush_crosshair,
             brush_stamp: self.brush_stamp,
+            brush_panel_mode: self.brush_panel_mode,
+            pen_side1: self.pen_side1,
+            pen_side2: self.pen_side2,
+            pen_eraser_auto: self.pen_eraser_auto,
+            long_press_menu: self.long_press_menu,
         }
     }
 
@@ -1085,6 +1381,17 @@ impl SketchApp {
                 }
                 &mut self.presets[self.brush_idx].params
             }
+        }
+    }
+
+
+    /// Open the brush panel chosen in preferences: 0 = compact picker, 1 = full 画笔调制 / 画笔库.
+    pub fn open_brush_panel(&mut self) {
+        if self.brush_panel_mode == 0 {
+            self.show_brush_picker = true;
+        } else {
+            self.brush_tab = 0;
+            self.show_brush_library = true;
         }
     }
 
@@ -1312,6 +1619,14 @@ impl SketchApp {
     }
 
     pub fn undo(&mut self) {
+        // An open transform box / gradient axis belongs to the current layer state; drop them
+        // before the document history rewinds underneath.
+        if self.transform.is_some() {
+            self.transform = None;
+            self.mark_full_dirty();
+            return;
+        }
+        self.end_gradient_session();
         if self.history.undo(&mut self.doc) {
             self.selection = self.selection.take().filter(|s| s.mask.len() == self.doc.width * self.doc.height);
             self.mark_full_dirty();
@@ -1319,6 +1634,7 @@ impl SketchApp {
     }
 
     pub fn redo(&mut self) {
+        self.end_gradient_session();
         if self.history.redo(&mut self.doc) {
             self.selection = self.selection.take().filter(|s| s.mask.len() == self.doc.width * self.doc.height);
             self.mark_full_dirty();
@@ -1326,13 +1642,20 @@ impl SketchApp {
     }
 
     pub fn new_document(&mut self, w: usize, h: usize) {
-        self.doc = Document::new("未命名", w, h);
+        self.new_document_with(w, h, crate::doc::DEFAULT_DPI, false);
+    }
+
+    /// New document with explicit resolution and background (round-12 custom canvas dialog).
+    pub fn new_document_with(&mut self, w: usize, h: usize, dpi: u32, transparent: bool) {
+        self.doc = Document::new_with("未命名", w.clamp(1, 8192), h.clamp(1, 8192), dpi, transparent);
         self.history.clear();
         self.selection = None;
         self.crop_rect = None;
         self.stroke = None;
         self.stroke_smooth = None;
         self.stroke_stab = None;
+        self.transform = None;
+        self.end_gradient_session();
         self.last_autosave = 0.0;
         store::clear_autosave();
         self.resize_buffers();
@@ -1745,6 +2068,801 @@ impl SketchApp {
         (x, y)
     }
 
+    // ================= round-12: pen buttons / eraser / long press =================
+
+    /// Consume platform pen events once per frame: synthetic right-clicks, eraser mode and the
+    /// press-and-hold detector (a pen-less alternative to right-click on pucks / layer rows).
+    pub fn begin_frame_tablet(&mut self, ctx: &egui::Context) {
+        if crate::tablet::take_pen_right_press() {
+            self.pen_right_latch = true;
+        }
+        let eraser = crate::tablet::pen_eraser_active();
+        if eraser != self.pen_eraser_active {
+            self.pen_eraser_active = eraser;
+            if eraser {
+                if self.tool != Tool::Eraser {
+                    self.eraser_restore_tool = Some(self.tool);
+                    self.set_tool(Tool::Eraser);
+                }
+                self.pen_pressure = None;
+                self.toast_ctx("橡皮擦模式 — 笔尾 / 橡皮擦按键已触发（离开后恢复原工具）");
+            } else if let Some(t) = self.eraser_restore_tool.take() {
+                if self.tool == Tool::Eraser {
+                    self.set_tool(t);
+                }
+                self.toast_ctx("已退出橡皮擦模式");
+            }
+        }
+        if let Some(lp) = self.long_press {
+            let (down, pos, now) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.interact_pos(), i.time));
+            if !down {
+                self.long_press = None;
+            } else if let Some(p) = pos {
+                if p.distance(lp.start) > 8.0 {
+                    self.long_press = None;
+                } else if !lp.fired {
+                    if self.long_press_menu && now - lp.t0 >= 0.5 {
+                        self.fire_long_press(ctx, lp);
+                    } else {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Long press fired on a Puck / layer row: open the same wheel as a right-click.
+    fn fire_long_press(&mut self, ctx: &egui::Context, lp: LongPress) {
+        let now = ctx.input(|i| i.time);
+        let canvas = self.last_canvas;
+        match lp.kind {
+            LongPressKind::BrushPuck | LongPressKind::ColorPuck => {
+                // Only when the press is still a "puck press" (not already dragging size/opacity).
+                if self.puck_drag.as_ref().map_or(true, |d| d.moved) {
+                    self.long_press = None;
+                    return;
+                }
+                let is_brush = matches!(lp.kind, LongPressKind::BrushPuck);
+                let c = if is_brush {
+                    crate::canvas_ui::brush_puck_pos(canvas, self.brush_puck_offset())
+                } else {
+                    crate::canvas_ui::color_puck_pos(canvas, self.color_puck_offset())
+                };
+                let c = Self::clamp_ring_center(canvas, c);
+                self.puck_drag = None;
+                self.puck_ring = Some(PuckRing {
+                    center: c,
+                    hover: None,
+                    sticky: true,
+                    via_primary: false,
+                    opened: now,
+                    anchor: lp.start,
+                    sec_armed: true,
+                });
+                self.long_press = Some(LongPress { fired: true, ..lp });
+                self.layer_click_suppress = true;
+                self.status = "长按已打开展开环 — 拖到槽位松开或点击槽位执行".to_string();
+                self.status_time = now + 1.2;
+                ctx.request_repaint();
+            }
+            LongPressKind::LayerRow(idx) => {
+                self.long_press = Some(LongPress { fired: true, ..lp });
+                let p = ctx.input(|i| i.pointer.interact_pos()).unwrap_or(lp.start);
+                self.open_marking_secondary(crate::app::MarkingKind::LayerRow(idx), p, now, idx);
+                self.layer_click_suppress = true;
+                self.force_repaint = true;
+            }
+        }
+    }
+
+    /// Smoothed pointer speed (0 slow .. 1 fast) used by the speed → size brush modulation.
+    fn sample_pointer_speed(&mut self, ctx: &egui::Context, x: f32, y: f32) -> f32 {
+        let now = ctx.input(|i| i.time);
+        let dt = (now - self.last_move_t).clamp(0.004, 0.2);
+        let dist = ((x - self.last_move_x) as f64).hypot((y - self.last_move_y) as f64) * self.zoom.max(0.05) as f64;
+        let v = (dist / (dt * 1000.0)) as f32; // screen px per ms
+        self.last_move_t = now;
+        self.last_move_x = x;
+        self.last_move_y = y;
+        self.pointer_speed = (self.pointer_speed * 0.6 + v.min(8.0) * 0.4).clamp(0.0, 8.0);
+        (self.pointer_speed / 2.6).clamp(0.0, 1.0)
+    }
+
+    // ================= round-12: multi-colour gradient =================
+
+    /// Apply the current gradient session (restoring the pre-gradient snapshot first) to its
+    /// layer. With `record`, one undo step is added (before = pre-gradient pixels).
+    pub fn apply_gradient_session(&mut self, ctx: &egui::Context, record: bool) {
+        let Some(g) = self.gradient.clone() else { return };
+        let a = g.layer;
+        let w = self.doc.width;
+        let h = self.doc.height;
+        if a >= self.doc.layers.len() || self.doc.layers[a].px.len() != g.base.len() {
+            self.gradient = None;
+            return;
+        }
+        let mask = self.selection.as_ref().map(|s| s.mask.clone());
+        let stops = crate::tools::normalize_stops(&self.gradient_stops);
+        let kind = self.gradient_kind;
+        let bbox = {
+            let layer = &mut self.doc.layers[a];
+            layer.px.copy_from_slice(&g.base);
+            crate::tools::gradient_fill_stops(layer, w, h, g.start, g.end, kind, &stops, mask.as_deref())
+        };
+        if record {
+            self.history.record_layer_change(a, &g.base, &mut self.doc);
+        }
+        if let Some(gm) = self.gradient.as_mut() {
+            gm.applied = true;
+        }
+        if let Some(b) = bbox {
+            self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
+        } else {
+            self.mark_full_dirty();
+        }
+        self.push_history_color(self.fg);
+        let _ = ctx;
+    }
+
+    /// End the gradient axis/session (the applied pixels stay on the layer).
+    pub fn end_gradient_session(&mut self) {
+        self.gradient = None;
+        self.gradient_preview_tex = None;
+        self.gradient_preview_sig = 0;
+        self.gradient_pending_apply = false;
+    }
+
+    /// Rebuild the low-res overlay preview texture from the current axis + stops.
+    pub fn refresh_gradient_preview(&mut self, ctx: &egui::Context) {
+        let Some(g) = self.gradient.as_ref() else {
+            self.gradient_preview_tex = None;
+            return;
+        };
+        let stops = crate::tools::normalize_stops(&self.gradient_stops);
+        let w = self.doc.width.max(1);
+        let h = self.doc.height.max(1);
+        let pw = 192usize;
+        let ph = ((h as f32 / w as f32) * pw as f32).clamp(12.0, 192.0) as usize;
+        let mix = |sig: u64, v: f32| -> u64 { sig.rotate_left(9) ^ (v.to_bits() as u64) };
+        let mut sig = 0xcbf29ce484222325u64;
+        sig = mix(mix(mix(mix(sig, g.start.0), g.start.1), g.end.0), g.end.1);
+        sig = mix(sig, match self.gradient_kind {
+            GradientKind::Linear => 0.0,
+            GradientKind::Radial => 1.0,
+        });
+        for st in &stops {
+            sig = mix(sig, st.pos);
+            for c in st.color {
+                sig = (sig ^ c as u64).wrapping_mul(1099511628211);
+            }
+        }
+        if sig == self.gradient_preview_sig && self.gradient_preview_tex.is_some() {
+            return;
+        }
+        self.gradient_preview_sig = sig;
+        let dx = g.end.0 - g.start.0;
+        let dy = g.end.1 - g.start.1;
+        let len2 = (dx * dx + dy * dy).max(1e-4);
+        let radius = len2.sqrt();
+        let radial = matches!(self.gradient_kind, GradientKind::Radial);
+        let mut buf = vec![0u8; pw * ph * 4];
+        for y in 0..ph {
+            let py = (y as f32 + 0.5) / ph as f32 * h as f32;
+            for x in 0..pw {
+                let px = (x as f32 + 0.5) / pw as f32 * w as f32;
+                let t = if radial {
+                    ((px - g.start.0).hypot(py - g.start.1) / radius).clamp(0.0, 1.0)
+                } else {
+                    (((px - g.start.0) * dx + (py - g.start.1) * dy) / len2).clamp(0.0, 1.0)
+                };
+                let c = crate::tools::sample_stops(&stops, t);
+                let i = (y * pw + x) * 4;
+                buf[i..i + 4].copy_from_slice(&c);
+            }
+        }
+        let img = egui::ColorImage::from_rgba_unmultiplied([pw, ph], &buf);
+        self.gradient_preview_tex = Some(ctx.load_texture("gradient_preview", img, egui::TextureOptions::LINEAR));
+    }
+
+    /// Mark the gradient as edited from the editor window: preview updates instantly, the layer
+    /// write is debounced (0.3 s after the last change) so dragging a slider never blocks the UI.
+    pub fn gradient_marked_dirty(&mut self, ctx: &egui::Context) {
+        self.refresh_gradient_preview(ctx);
+        self.gradient_pending_apply = true;
+        self.gradient_pending_since = ctx.input(|i| i.time);
+        ctx.request_repaint_after(std::time::Duration::from_millis(320));
+    }
+
+    /// Called every frame: flush a pending debounced gradient application (or the pending
+    /// transform commit/cancel requested by the toolbar buttons / shortcuts).
+    pub fn flush_gradient_pending(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        if self.gradient_pending_apply && now - self.gradient_pending_since >= 0.3 {
+            self.gradient_pending_apply = false;
+            if self.gradient.is_some() {
+                self.apply_gradient_session(ctx, true);
+            }
+        }
+    }
+
+    /// Replace the stops by a named preset (keeps the current axis).
+    pub fn set_gradient_preset(&mut self, ctx: &egui::Context, name: &str) {
+        self.gradient_preset = name.to_string();
+        self.gradient_stops = crate::app::preset_stops(name, self.fg, self.bg);
+        self.gradient_marked_dirty(ctx);
+    }
+
+    /// Insert a stop at `pos` with the interpolated colour; returns its index.
+    pub fn add_gradient_stop(&mut self, pos: f32) -> usize {
+        let stops = crate::tools::normalize_stops(&self.gradient_stops);
+        let c = crate::tools::sample_stops(&stops, pos);
+        self.gradient_stops.push(crate::tools::GradientStop::new(pos.clamp(0.001, 0.999), c));
+        self.gradient_stops.len() - 1
+    }
+
+    /// Remove stop `i` (never drops below two stops).
+    pub fn remove_gradient_stop(&mut self, i: usize) -> bool {
+        if self.gradient_stops.len() <= 2 || i >= self.gradient_stops.len() {
+            return false;
+        }
+        self.gradient_stops.remove(i);
+        true
+    }
+
+    /// Document-space positions of the current axis handles (start, end, stops) for hit tests.
+    fn gradient_hit_doc(&self, x: f32, y: f32) -> Option<GradientHandle> {
+        let g = self.gradient.as_ref()?;
+        let zoom = self.zoom.max(0.05);
+        let rad = 12.0 / zoom;
+        let dx = g.end.0 - g.start.0;
+        let dy = g.end.1 - g.start.1;
+        // Selected stop's delete button (top-right of its handle) — hit it first.
+        if let Some(i) = self.gradient_selected() {
+            if let Some(st) = self.gradient_stops.get(i) {
+                let hx = g.start.0 + dx * st.pos;
+                let hy = g.start.1 + dy * st.pos;
+                let bx = hx + 13.0 / zoom;
+                let by = hy - 13.0 / zoom;
+                if (x - bx).hypot(y - by) <= 8.0 / zoom && st.pos > 0.002 && st.pos < 0.998 {
+                    return Some(GradientHandle::Stop(usize::MAX - i)); // delete sentinel
+                }
+            }
+        }
+        for (i, st) in self.gradient_stops.iter().enumerate() {
+            let hx = g.start.0 + dx * st.pos;
+            let hy = g.start.1 + dy * st.pos;
+            if (x - hx).hypot(y - hy) <= rad {
+                if st.pos <= 0.002 {
+                    return Some(GradientHandle::AxisStart);
+                } else if st.pos >= 0.998 {
+                    return Some(GradientHandle::AxisEnd);
+                }
+                return Some(GradientHandle::Stop(i));
+            }
+        }
+        if (x - g.start.0).hypot(y - g.start.1) <= rad {
+            return Some(GradientHandle::AxisStart);
+        }
+        if (x - g.end.0).hypot(y - g.end.1) <= rad {
+            return Some(GradientHandle::AxisEnd);
+        }
+        None
+    }
+
+    /// The currently selected gradient stop index if it is an interior stop.
+    pub fn gradient_selected(&self) -> Option<usize> {
+        let g = self.gradient.as_ref()?;
+        let i = g.selected?;
+        let st = self.gradient_stops.get(i)?;
+        if st.pos > 0.002 && st.pos < 0.998 {
+            Some(i)
+        } else {
+            None
+        }
+    }
+
+    pub fn gradient_dragging(&self) -> bool {
+        self.gradient
+            .as_ref()
+            .map_or(false, |g| g.drag.is_some() || g.drag_add.is_some())
+    }
+
+    fn gradient_pointer_down(&mut self, ctx: &egui::Context, x: f32, y: f32) {
+        if self.gradient.is_none() {
+            let a = self.doc.active;
+            let Some(base) = self.begin_layer_edit() else { return };
+            let w = self.doc.width as f32;
+            let h = self.doc.height as f32;
+            let cx = w * 0.5;
+            let cy = h * 0.5;
+            let len = (w.min(h) * 0.35).max(20.0);
+            self.gradient = Some(GradientSession {
+                layer: a,
+                base,
+                start: (cx - len, cy),
+                end: (cx + len, cy),
+                drag: None,
+                prev_axis: None,
+                drag_add: None,
+                drag_new: false,
+                drag_delete: false,
+                drag_moved: false,
+                applied: false,
+                selected: None,
+            });
+            self.gradient_preview_sig = 0;
+            self.show_gradient_editor = true;
+        }
+        let zoom = self.zoom.max(0.05);
+        let hit = self.gradient_hit_doc(x, y);
+        if let Some(GradientHandle::Stop(k)) = hit {
+            if k >= usize::MAX / 2 {
+                // delete button next to the selected stop
+                let i = usize::MAX - k;
+                let stops = self.gradient_stops.len();
+                if stops > 2 && i < stops {
+                    self.gradient_stops.remove(i);
+                    if let Some(g) = self.gradient.as_mut() {
+                        g.selected = None;
+                    }
+                    self.gradient_marked_dirty(ctx);
+                } else {
+                    self.toast(ctx, "渐变至少需要两个色标");
+                }
+                return;
+            }
+        }
+        let (start, end) = {
+            let g = self.gradient.as_ref().unwrap();
+            (g.start, g.end)
+        };
+        let dx = end.0 - start.0;
+        let dy = end.1 - start.1;
+        let len2 = (dx * dx + dy * dy).max(1e-4);
+        let t_axis = (((x - start.0) * dx + (y - start.1) * dy) / len2).clamp(0.0, 1.0);
+        let px = start.0 + dx * t_axis;
+        let py = start.1 + dy * t_axis;
+        let perp = (x - px).hypot(y - py);
+        let g = self.gradient.as_mut().unwrap();
+        g.drag_moved = false;
+        g.drag_delete = false;
+        g.drag_new = false;
+        g.drag_add = None;
+        match hit {
+            Some(h) => {
+                g.drag = Some(h);
+                if let GradientHandle::Stop(i) = h {
+                    g.selected = Some(i);
+                }
+            }
+            None => {
+                if perp <= 9.0 / zoom && t_axis > 0.004 && t_axis < 0.996 {
+                    // on the axis: add a colour stop on release (unless dragged away)
+                    g.drag_add = Some(t_axis);
+                } else {
+                    // start drawing a brand-new axis
+                    g.prev_axis = Some(((start.0, start.1), (end.0, end.1)));
+                    g.start = (x, y);
+                    g.end = (x, y);
+                    g.drag = Some(GradientHandle::AxisEnd);
+                    g.drag_new = true;
+                }
+            }
+        }
+        self.refresh_gradient_preview(ctx);
+    }
+
+    fn update_gradient_drag(&mut self, ctx: &egui::Context, x: f32, y: f32) {
+        let zoom = self.zoom.max(0.05);
+        let Some((sx0, sy0)) = self.drag_start else { return };
+        let Some(g) = self.gradient.as_mut() else { return };
+        if (x - sx0).hypot(y - sy0) > 3.0 / zoom {
+            g.drag_moved = true;
+        }
+        let Some(h) = g.drag else { return };
+        let (start, end) = (g.start, g.end);
+        let dx = end.0 - start.0;
+        let dy = end.1 - start.1;
+        let len2 = (dx * dx + dy * dy).max(1e-4);
+        let mut changed = true;
+        match h {
+            GradientHandle::AxisStart => {
+                g.start = (x, y);
+            }
+            GradientHandle::AxisEnd => {
+                g.end = (x, y);
+            }
+            GradientHandle::Stop(i) => {
+                let t = (((x - start.0) * dx + (y - start.1) * dy) / len2).clamp(0.001, 0.999);
+                if let Some(st) = self.gradient_stops.get_mut(i) {
+                    st.pos = t;
+                }
+                let hx = start.0 + dx * t;
+                let hy = start.1 + dy * t;
+                g.drag_delete = (x - hx).hypot(y - hy) > 36.0 / zoom;
+                if !g.drag_moved {
+                    changed = false;
+                }
+            }
+        }
+        if changed {
+            self.refresh_gradient_preview(ctx);
+        }
+    }
+
+    fn gradient_pointer_up(&mut self, ctx: &egui::Context, _x: f32, _y: f32) {
+        let zoom = self.zoom.max(0.05);
+        let Some(g) = self.gradient.clone() else { return };
+        let mut session = g.clone();
+        let mut apply = false;
+        let mut refresh = false;
+        if let Some(t) = g.drag_add {
+            session.drag_add = None;
+            session.drag = None;
+            if !g.drag_moved {
+                let stops = crate::tools::normalize_stops(&self.gradient_stops);
+                let c = crate::tools::sample_stops(&stops, t);
+                self.gradient_stops.push(crate::tools::GradientStop::new(t.clamp(0.001, 0.999), c));
+                let ni = self.gradient_stops.len() - 1;
+                session.selected = Some(ni);
+                apply = true;
+                refresh = true;
+                self.toast(ctx, "已添加色标 — 在渐变面板里改颜色，或直接拖动色标调整过渡位置");
+            }
+        } else if let Some(h) = g.drag {
+            match h {
+                GradientHandle::AxisEnd if g.drag_new => {
+                    let len = (g.end.0 - g.start.0).hypot(g.end.1 - g.start.1);
+                    if g.drag_moved && len > 4.0 / zoom {
+                        apply = true;
+                        refresh = true;
+                    } else if let Some((ps, pe)) = g.prev_axis {
+                        // plain click on empty canvas: restore the previous axis
+                        session.start = ps;
+                        session.end = pe;
+                        refresh = true;
+                    }
+                }
+                GradientHandle::Stop(i) => {
+                    if g.drag_delete && self.gradient_stops.len() > 2 {
+                        self.gradient_stops.remove(i);
+                        session.selected = None;
+                        apply = true;
+                        refresh = true;
+                    } else if !g.drag_moved {
+                        session.selected = Some(i);
+                    } else if i < self.gradient_stops.len() {
+                        apply = true;
+                        refresh = true;
+                    }
+                }
+                GradientHandle::AxisStart | GradientHandle::AxisEnd => {
+                    if g.drag_moved {
+                        apply = true;
+                        refresh = true;
+                    }
+                }
+            }
+        }
+        session.drag = None;
+        session.drag_moved = false;
+        session.drag_delete = false;
+        session.drag_new = false;
+        session.prev_axis = None;
+        self.gradient = Some(session);
+        if refresh {
+            self.refresh_gradient_preview(ctx);
+        }
+        if apply {
+            self.apply_gradient_session(ctx, true);
+        }
+    }
+
+    /// Called when the Gradient tool is selected: create the default axis & open the editor if needed.
+    pub fn ensure_gradient_session(&mut self, ctx: &egui::Context) {
+        if self.gradient.is_some() {
+            return;
+        }
+        let a = self.doc.active;
+        let Some(base) = self.begin_layer_edit() else { return };
+        let w = self.doc.width as f32;
+        let h = self.doc.height as f32;
+        let len = (w.min(h) * 0.35).max(20.0);
+        self.gradient = Some(GradientSession {
+            layer: a,
+            base,
+            start: (w * 0.5 - len, h * 0.5),
+            end: (w * 0.5 + len, h * 0.5),
+            drag: None,
+            prev_axis: None,
+            drag_add: None,
+            drag_new: false,
+            drag_delete: false,
+            drag_moved: false,
+            applied: false,
+            selected: None,
+        });
+        self.gradient_preview_sig = 0;
+        self.refresh_gradient_preview(ctx);
+        // Paint the default axis straight away so the canvas shows a gradient as soon as the
+        // Gradient tool is selected (one undo step; dragging/editing re-applies from the base).
+        self.apply_gradient_session(ctx, true);
+    }
+
+    // ================= round-12: Move / Transform box =================
+
+    pub fn transform_dragging(&self) -> bool {
+        self.transform.as_ref().map_or(false, |t| t.drag != 0)
+    }
+
+    /// Screen-space handle positions of the transform box: ids 2..5 corners (TL, TR, BR, BL),
+    /// 6..9 edges (T, R, B, L), 10 rotate. (id 1 = interior move, tested separately.)
+    pub fn transform_handle_points(&self, canvas: Rect) -> Vec<(u8, Pos2)> {
+        let Some(t) = self.transform.as_ref() else { return Vec::new() };
+        let c0x = (t.bounds.0 + t.bounds.2) * 0.5 + t.tx;
+        let c0y = (t.bounds.1 + t.bounds.3) * 0.5 + t.ty;
+        let hw = (t.bounds.2 - t.bounds.0) * 0.5 * t.sx.abs();
+        let hh = (t.bounds.3 - t.bounds.1) * 0.5 * t.sy.abs();
+        let (sn, cs) = t.angle.sin_cos();
+        let pt = |lx: f32, ly: f32| -> Pos2 {
+            let dx = lx * cs - ly * sn;
+            let dy = lx * sn + ly * cs;
+            self.doc_to_screen(canvas, c0x + dx, c0y + dy)
+        };
+        let rot_extra = 30.0 / self.zoom.max(0.05);
+        vec![
+            (2, pt(-hw, -hh)),
+            (3, pt(hw, -hh)),
+            (4, pt(hw, hh)),
+            (5, pt(-hw, hh)),
+            (6, pt(0.0, -hh)),
+            (7, pt(hw, 0.0)),
+            (8, pt(0.0, hh)),
+            (9, pt(-hw, 0.0)),
+            (10, pt(0.0, -hh - rot_extra)),
+        ]
+    }
+
+    fn transform_hit(&self, x: f32, y: f32) -> Option<u8> {
+        let t = self.transform.as_ref()?;
+        let canvas = self.last_canvas;
+        let p = self.doc_to_screen(canvas, x, y);
+        for (id, hp) in self.transform_handle_points(canvas) {
+            if p.distance(hp) <= 11.0 {
+                return Some(id);
+            }
+        }
+        let c0x = (t.bounds.0 + t.bounds.2) * 0.5 + t.tx;
+        let c0y = (t.bounds.1 + t.bounds.3) * 0.5 + t.ty;
+        let hw = (t.bounds.2 - t.bounds.0) * 0.5 * t.sx.abs();
+        let hh = (t.bounds.3 - t.bounds.1) * 0.5 * t.sy.abs();
+        let (sn, cs) = t.angle.sin_cos();
+        let dx = x - c0x;
+        let dy = y - c0y;
+        let lx = dx * cs + dy * sn;
+        let ly = -dx * sn + dy * cs;
+        if lx.abs() <= hw && ly.abs() <= hh {
+            return Some(1);
+        }
+        None
+    }
+
+    fn begin_transform_box(&mut self, ctx: &egui::Context, x: f32, y: f32) {
+        if self.transform.is_some() {
+            return;
+        }
+        let a = self.doc.active;
+        let Some(before) = self.begin_layer_edit() else { return };
+        let w = self.doc.width;
+        let h = self.doc.height;
+        let mask = self.selection.as_ref().map(|s| s.mask.clone());
+        let bounds = match &self.selection {
+            Some(s) if s.is_active() && s.bounds.2 > s.bounds.0 && s.bounds.3 > s.bounds.1 => {
+                (s.bounds.0 as f32, s.bounds.1 as f32, s.bounds.2 as f32, s.bounds.3 as f32)
+            }
+            _ => match crate::tools::content_bounds(&self.doc.layers[a].px, w, h, None) {
+                Some(b) => b,
+                None => {
+                    self.toast(ctx, "当前图层是空的 — 请切换到有内容的图层，或先用选区圈定内容");
+                    return;
+                }
+            },
+        };
+        let cx = (bounds.0 + bounds.2) * 0.5;
+        let cy = (bounds.1 + bounds.3) * 0.5;
+        self.transform = Some(TransformState {
+            layer: a,
+            before: before.clone(),
+            src: before,
+            src_mask: mask,
+            bounds,
+            src_cx: cx,
+            src_cy: cy,
+            tx: 0.0,
+            ty: 0.0,
+            sx: 1.0,
+            sy: 1.0,
+            angle: 0.0,
+            drag: 1,
+            drag_start: (x, y),
+            base_tx: 0.0,
+            base_ty: 0.0,
+            base_sx: 1.0,
+            base_sy: 1.0,
+            base_angle: 0.0,
+            dirty: false,
+        });
+        ctx.request_repaint();
+    }
+
+    /// Render the current transform box parameters onto the layer (from the untouched `before` pixels).
+    pub fn apply_transform_preview(&mut self) {
+        let w = self.doc.width;
+        let h = self.doc.height;
+        let (layer_idx, bounds, tx, ty, sx, sy, angle, len_ok) = match &self.transform {
+            Some(t) => (t.layer, t.bounds, t.tx, t.ty, t.sx, t.sy, t.angle, t.before.len() == w * h * 4),
+            None => return,
+        };
+        if !len_ok || layer_idx >= self.doc.layers.len() {
+            self.transform = None;
+            return;
+        }
+        let done = {
+            let t = self.transform.as_ref().unwrap();
+            let layer = &mut self.doc.layers[layer_idx];
+            crate::tools::transform_layer(
+                &mut layer.px,
+                w,
+                h,
+                &t.before,
+                &t.src,
+                t.src_mask.as_deref(),
+                bounds,
+                tx,
+                ty,
+                sx,
+                sy,
+                angle,
+            )
+        };
+        let _ = done;
+        self.mark_full_dirty();
+    }
+
+    fn transform_pointer_down(&mut self, x: f32, y: f32) {
+        let Some(hit) = self.transform_hit(x, y) else { return };
+        if let Some(t) = self.transform.as_mut() {
+            t.drag = hit;
+            t.drag_start = (x, y);
+            t.base_tx = t.tx;
+            t.base_ty = t.ty;
+            t.base_sx = t.sx;
+            t.base_sy = t.sy;
+            t.base_angle = t.angle;
+        }
+    }
+
+    fn transform_pointer_move(&mut self, x: f32, y: f32) {
+        let Some(h) = self.transform.as_ref().map(|t| t.drag) else { return };
+        if h == 0 {
+            return;
+        }
+        {
+            let Some(t) = self.transform.as_mut() else { return };
+            match h {
+                1 => {
+                    t.tx = t.base_tx + (x - t.drag_start.0);
+                    t.ty = t.base_ty + (y - t.drag_start.1);
+                }
+                2..=9 => {
+                    let c0x = (t.bounds.0 + t.bounds.2) * 0.5 + t.tx;
+                    let c0y = (t.bounds.1 + t.bounds.3) * 0.5 + t.ty;
+                    let hw = ((t.bounds.2 - t.bounds.0) * 0.5).max(1.0);
+                    let hh = ((t.bounds.3 - t.bounds.1) * 0.5).max(1.0);
+                    let (sn, cs) = t.angle.sin_cos();
+                    let dx = x - c0x;
+                    let dy = y - c0y;
+                    let lx = dx * cs + dy * sn;
+                    let ly = -dx * sn + dy * cs;
+                    let sign_x = if t.sx < 0.0 { -1.0 } else { 1.0 };
+                    let sign_y = if t.sy < 0.0 { -1.0 } else { 1.0 };
+                    let nx = (lx.abs() / hw).max(0.04) * sign_x;
+                    let ny = (ly.abs() / hh).max(0.04) * sign_y;
+                    match h {
+                        2 | 3 | 4 | 5 => {
+                            t.sx = nx;
+                            t.sy = ny;
+                        }
+                        6 | 8 => t.sy = ny,
+                        7 | 9 => t.sx = nx,
+                        _ => {}
+                    }
+                }
+                10 => {
+                    let c0x = (t.bounds.0 + t.bounds.2) * 0.5 + t.tx;
+                    let c0y = (t.bounds.1 + t.bounds.3) * 0.5 + t.ty;
+                    let a0 = (t.drag_start.1 - c0y).atan2(t.drag_start.0 - c0x);
+                    let a1 = (y - c0y).atan2(x - c0x);
+                    t.angle = t.base_angle + (a1 - a0);
+                }
+                _ => {}
+            }
+            t.dirty = true;
+        }
+        self.apply_transform_preview();
+    }
+
+    fn transform_pointer_up(&mut self) {
+        if let Some(t) = self.transform.as_mut() {
+            t.drag = 0;
+        }
+    }
+
+    /// Commit the transform box (undo step). Called by ✓, Enter or switching tools.
+    pub fn commit_transform(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.transform.take() else { return };
+        if t.layer < self.doc.layers.len() && self.doc.layers[t.layer].px.len() == t.before.len() {
+            let moved = t.tx != 0.0 || t.ty != 0.0 || (t.sx - 1.0).abs() > 1e-4 || (t.sy - 1.0).abs() > 1e-4 || t.angle.abs() > 1e-4;
+            if moved {
+                let before = t.before.clone();
+                self.history.record_layer_change(t.layer, &before, &mut self.doc);
+            }
+        }
+        if self.selection.is_some() {
+            // the mask was transformed with its pixels; rebuilding it is out of scope — drop it
+            self.selection = None;
+        }
+        self.mark_full_dirty();
+        self.toast(ctx, "已应用变换");
+    }
+
+    /// Discard the transform box and restore the layer.
+    pub fn cancel_transform(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.transform.take() else { return };
+        if t.layer < self.doc.layers.len() && self.doc.layers[t.layer].px.len() == t.before.len() {
+            self.doc.layers[t.layer].px.copy_from_slice(&t.before);
+        }
+        self.mark_full_dirty();
+        self.toast(ctx, "已取消变换 — 图层恢复原样");
+    }
+
+    /// Flip the transform box horizontally / vertically.
+    pub fn flip_transform(&mut self, horizontal: bool) {
+        if let Some(t) = self.transform.as_mut() {
+            if horizontal {
+                t.sx = -t.sx;
+            } else {
+                t.sy = -t.sy;
+            }
+            t.dirty = true;
+        }
+        self.apply_transform_preview();
+    }
+
+    /// Open the "new document" dialog prefilled from the current document.
+    pub fn open_new_doc_dialog(&mut self) {
+        let dpi = self.doc.dpi.max(1);
+        self.new_doc = Some(NewDocState {
+            w: self.doc.width.to_string(),
+            h: self.doc.height.to_string(),
+            dpi: dpi.to_string(),
+            unit: 0,
+            transparent: false,
+        });
+    }
+
+    /// Create a document from the dialog fields (custom pixel size + resolution).
+    pub fn create_document_from_dialog(&mut self, ctx: &egui::Context) {
+        let Some(d) = self.new_doc.take() else { return };
+        let Some((w, h)) = d.pixel_size() else {
+            self.toast(ctx, "请输入有效的宽度和高度");
+            return;
+        };
+        let dpi = d.dpi_value().round().clamp(1.0, 2400.0) as u32;
+        self.new_document_with(w, h, dpi, d.transparent);
+        self.toast(ctx, format!("已新建 {} × {}（{} DPI）", w, h, dpi));
+    }
+
 
 
     // ---------- round-8: expanded puck ring, marking menus, guides ----------
@@ -1887,6 +3005,7 @@ impl SketchApp {
                 self.show_color_editor = true;
             }
             MarkAct::OpenBrushLibrary => {
+                self.brush_tab = 1;
                 self.show_brush_library = true;
             }
         }
@@ -1995,9 +3114,8 @@ impl SketchApp {
             }
             1 => self.open_lagoon_ring(1),
             2 => {
-                self.show_brush_library = !self.show_brush_library;
-                let msg = if self.show_brush_library { "画笔库" } else { "画笔库已关闭" };
-                self.toast(ctx, msg);
+                self.brush_tab = 0;
+                self.open_brush_panel();
             }
             3 => {
                 self.show_color_editor = !self.show_color_editor;
@@ -2058,8 +3176,8 @@ impl SketchApp {
                 self.toast(ctx, if self.show_color_editor { "颜色编辑器" } else { "颜色编辑器已关闭" });
             }
             OpenBrushLibrary => {
-                self.show_brush_library = !self.show_brush_library;
-                self.toast(ctx, if self.show_brush_library { "画笔库" } else { "画笔库已关闭" });
+                self.brush_tab = 1;
+                self.show_brush_library = true;
             }
         }
     }
@@ -2284,6 +3402,20 @@ impl SketchApp {
         } else if primary_pressed {
             // A fresh press without pen force is a mouse press: pressure returns to 100%.
             self.pen_pressure = None;
+        }
+        // ---- round-12: pen side-button right click / eraser ----
+        // A pen barrel button (Windows WM_POINTER / Linux evdev) synthesises a right-click; while
+        // the eraser (pen tail / eraser button) is active right-clicks never open menus.
+        let pen_right_held = crate::tablet::pen_right_held();
+        let secondary_pressed = (secondary_pressed || self.pen_right_latch) && !self.pen_eraser_active;
+        let secondary_down = secondary_down || pen_right_held;
+        let extra_pressed = ctx.input(|i| {
+            i.pointer.button_pressed(egui::PointerButton::Extra1) || i.pointer.button_pressed(egui::PointerButton::Extra2)
+        });
+        // Selecting the Gradient tool creates the default axis straight away so the on-canvas
+        // handles and the gradient editor are usable without having to drag first.
+        if self.tool == Tool::Gradient && self.gradient.is_none() && !self.ui_hidden && self.stroke.is_none() {
+            self.ensure_gradient_session(ctx);
         }
         let over_canvas = pointer.map_or(false, |p| canvas.contains(p));
         let over_overlay = pointer.map_or(false, |p| {
@@ -2755,9 +3887,9 @@ impl SketchApp {
             }
             if let Some(d) = self.puck_drag.take() {
                 if !d.moved {
-                    // Clicking the Brush Puck always opens the Brush panel (complete settings +
-                    // compact chooser); it auto-hides like the Color Editor when the canvas is touched.
-                    self.show_brush_library = true;
+                    // Clicking the Brush Puck opens the brush panel (compact picker or the full
+                    // 画笔调制 / 画笔库 window, per preferences); it auto-hides on canvas touch.
+                    self.open_brush_panel();
                 }
             }
             self.status_time = ctx.input(|i| i.time) + 0.9;
@@ -2774,6 +3906,7 @@ impl SketchApp {
                     if !sv.moved && dx.hypot(dy) > 3.5 {
                         sv.moved = true;
                         sv.axis = lock_drag_axis(dx, dy);
+                        self.long_press = None;
                     }
                     if sv.moved {
                         if sv.axis.is_none() {
@@ -2807,8 +3940,8 @@ impl SketchApp {
             return;
         }
 
-        // Right-press on a Puck opens the expanded Puck ring (Lagoon Menu) instead of the canvas radial
-        if secondary_pressed && over_canvas && !want_ui && !self.ui_hidden {
+        // Right-press (or a pen's extra button) on a Puck opens the expanded Puck ring instead of the canvas radial
+        if (secondary_pressed || extra_pressed) && over_canvas && !want_ui && !self.ui_hidden {
             if let Some(p) = pointer {
                 let on_brush = self.show_brush_puck && p.distance(brush_puck) <= 46.0;
                 let on_color = self.show_color_puck && p.distance(color_puck) <= 44.0;
@@ -2826,6 +3959,7 @@ impl SketchApp {
                         anchor: p,
                         sec_armed: true,
                     });
+                    self.long_press = None;
                     ctx.request_repaint();
                     return;
                 }
@@ -2889,6 +4023,7 @@ impl SketchApp {
                 if self.show_brush_puck && p.distance(brush_puck) <= 43.0 {
                     let params = self.active_params();
                     self.puck_drag = Some(PuckDrag { start: p, base_size: params.size, base_opacity: params.opacity, moved: false, axis: None });
+                    self.long_press = Some(LongPress { kind: LongPressKind::BrushPuck, start: p, t0: now, fired: false });
                     return;
                 }
                 // Color Puck: ring drags hue, disc drags saturation / value, click disc opens the Color Editor,
@@ -2921,13 +4056,14 @@ impl SketchApp {
                     }
                     if d < 28.0 {
                         self.sv_drag = Some(SvDrag { start: p, base_sat: self.sat, base_val: self.val, moved: false, axis: None });
+                        self.long_press = Some(LongPress { kind: LongPressKind::ColorPuck, start: p, t0: now, fired: false });
                         return;
                     }
                 }
             }
         }
 
-        if want_ui && self.stroke.is_none() && self.drag_tool.is_none() {
+        if want_ui && self.stroke.is_none() && self.drag_tool.is_none() && !self.transform_dragging() && !self.gradient_dragging() {
             return;
         }
 
@@ -2943,15 +4079,19 @@ impl SketchApp {
                 if self.show_brush_library {
                     self.show_brush_library = false;
                 }
+                if self.show_brush_picker {
+                    self.show_brush_picker = false;
+                }
                 // Hold Alt with a painting tool to sample a colour (like the original's temporary eyedropper)
-                if modifiers.alt && matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Smudge) {
+                if modifiers.alt && self.transform.is_none() && matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Smudge) {
                     self.pick_color_at(ctx, x, y);
                 } else {
                     self.on_pointer_down(ctx, x, y, shift, modifiers.alt);
                 }
             }
         } else if primary_down {
-            if self.stroke.is_some() || self.drag_tool.is_some() {
+            let grad_active = self.tool == Tool::Gradient && self.gradient.is_some();
+            if self.stroke.is_some() || self.drag_tool.is_some() || grad_active || self.transform_dragging() {
                 if !moves.is_empty() {
                     for sp in &moves {
                         let (x, y) = self.screen_to_doc(canvas, *sp);
@@ -2963,7 +4103,8 @@ impl SketchApp {
             }
         }
         if primary_released {
-            if self.stroke.is_some() || self.drag_tool.is_some() {
+            let grad_active = self.tool == Tool::Gradient && self.gradient.is_some();
+            if self.stroke.is_some() || self.drag_tool.is_some() || grad_active || self.transform_dragging() {
                 // Pen/touch release can drop the pointer from `interact_pos()` in the same frame;
                 // fall back to the last known document position instead of jumping to (0, 0).
                 let end = doc_pos
@@ -3015,6 +4156,13 @@ impl SketchApp {
             let sa = self.doc_to_screen(canvas, a.0, a.1);
             let sb = self.doc_to_screen(canvas, b.0, b.1);
             let sc = self.doc_to_screen(canvas, r.cx, r.cy);
+            // Close chip drawn above the ruler centre: click it to turn the ruler off.
+            if p.distance(sc + Vec2::new(0.0, -22.0)) <= 12.0 {
+                self.ruler = None;
+                self.guide_drag = None;
+                self.toast_ctx("已关闭标尺（直线辅助线）");
+                return true;
+            }
             let mk = |part| GuideDrag {
                 ellipse: false,
                 part,
@@ -3279,9 +4427,18 @@ impl SketchApp {
         } else {
             SelectOp::Replace
         };
+        // Ruler / Ellipse guide snapping applies to every freehand painting tool and the line tool.
+        let (x, y) = match self.tool {
+            Tool::Brush | Tool::Eraser | Tool::Smudge | Tool::Line | Tool::LassoFill => self.constrain_point(x, y),
+            _ => (x, y),
+        };
         self.drag_start = Some((x, y));
         self.drag_current = Some((x, y));
         self.stroke_origin = (x, y);
+        self.pointer_speed = 0.0;
+        self.last_move_t = ctx.input(|i| i.time);
+        self.last_move_x = x;
+        self.last_move_y = y;
         match self.tool {
             Tool::Brush | Tool::Eraser | Tool::Smudge => {
                 let before = match self.begin_layer_edit() {
@@ -3340,24 +4497,38 @@ impl SketchApp {
                 let color = [self.fg[0], self.fg[1], self.fg[2], 255];
                 let tol = self.tolerance;
                 let mask_owned = self.selection.as_ref().map(|s| s.mask.clone());
-                let bbox = {
+                let inside_sel = mask_owned
+                    .as_ref()
+                    .map_or(false, |m| m.get(iy * w + ix).map_or(false, |v| *v > 127));
+                let (bbox, filled_sel) = {
                     let layer = &mut self.doc.layers[a];
-                    tools::flood_fill(layer, w, h, ix, iy, color, tol, mask_owned.as_deref())
+                    if let (true, Some(m)) = (inside_sel, &mask_owned) {
+                        // Sketchbook-style "fill selection": a click inside the selection fills the
+                        // whole selection with the foreground colour (no colour-similarity needed).
+                        (tools::fill_selection(layer, w, h, m, color), true)
+                    } else if let Some(m) = &mask_owned {
+                        // Clicking outside the selection floods only the unselected area.
+                        let inv: Vec<u8> = m.iter().map(|v| if *v > 127 { 0 } else { 255 }).collect();
+                        (tools::flood_fill(layer, w, h, ix, iy, color, tol, Some(&inv)), false)
+                    } else {
+                        (tools::flood_fill(layer, w, h, ix, iy, color, tol, None), false)
+                    }
                 };
                 self.history.record_layer_change(a, &before, &mut self.doc);
                 if let Some(b) = bbox {
                     self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
                 }
                 self.push_history_color(self.fg);
+                if filled_sel {
+                    self.toast(ctx, "已用前景色填充整个选区（选区填充）");
+                }
                 self.drag_tool = None;
-                let _ = ctx;
             }
             Tool::Gradient => {
-                self.drag_tool = Some(Tool::Gradient);
-                self.drag_before = self.begin_layer_edit();
-                if self.drag_before.is_none() {
-                    self.drag_tool = None;
-                }
+                // Multi-stop gradient: the axis is edited in-place on the canvas (see
+                // gradient_pointer_down / apply_gradient_session); pixels are written once on release.
+                self.gradient_pointer_down(ctx, x, y);
+                self.drag_tool = None;
             }
             Tool::Line | Tool::Rect | Tool::Ellipse => {
                 self.drag_tool = Some(self.tool);
@@ -3399,13 +4570,19 @@ impl SketchApp {
                 self.drag_tool = None;
             }
             Tool::Move => {
-                self.drag_tool = Some(Tool::Move);
-                self.drag_before = self.begin_layer_edit();
-                self.move_sel_before = self.selection.clone();
-                if self.drag_before.is_none() {
-                    self.drag_tool = None;
-                    self.move_sel_before = None;
+                if self.transform.is_some() {
+                    // Box is already active: grab a handle (move / scale / rotate).
+                    self.transform_pointer_down(x, y);
+                } else {
+                    self.begin_transform_box(ctx, x, y);
                 }
+                self.drag_tool = None;
+            }
+            Tool::LassoFill => {
+                // 柳叶笔 / lasso fill: collect a freehand loop and fill it on release.
+                self.drag_tool = Some(Tool::LassoFill);
+                self.lasso_pts.clear();
+                self.lasso_pts.push((x, y));
             }
             Tool::Text => {
                 let size = self.active_params().size.max(16.0) * 3.0;
@@ -3422,9 +4599,28 @@ impl SketchApp {
     }
 
     fn on_pointer_move(&mut self, ctx: &egui::Context, x: f32, y: f32, shift: bool, alt: bool) {
-        self.drag_current = Some((x, y));
+        // Active transform box / gradient axis drags own the pointer.
+        if self.transform_dragging() {
+            self.transform_pointer_move(x, y);
+            self.drag_current = Some((x, y));
+            return;
+        }
+        if self.tool == Tool::Gradient && self.gradient.is_some() {
+            self.update_gradient_drag(ctx, x, y);
+            self.drag_current = Some((x, y));
+            return;
+        }
+        // Straight line tool also snaps to the active guide.
+        if self.drag_tool == Some(Tool::Line) {
+            let (sx, sy) = self.constrain_point(x, y);
+            self.drag_current = Some((sx, sy));
+        } else {
+            self.drag_current = Some((x, y));
+        }
         let press = self.effective_pressure();
         if self.stroke.is_some() {
+            let speed = self.sample_pointer_speed(ctx, x, y);
+            let (x, y) = self.constrain_point(x, y);
             let w = self.doc.width;
             let h = self.doc.height;
             let mask_owned = self.selection.as_ref().map(|s| s.mask.clone());
@@ -3439,6 +4635,7 @@ impl SketchApp {
                 if let Some(s) = &mut self.stroke {
                     s.bbox = None;
                     s.set_pressure(press);
+                    s.set_speed(speed);
                     s.begin(layer, &ctxd, self.stroke_origin.0, self.stroke_origin.1);
                     s.to(layer, &ctxd, x, y);
                     s.finish(layer, &ctxd);
@@ -3448,6 +4645,7 @@ impl SketchApp {
                 }
             } else if let Some(s) = &mut self.stroke {
                 s.set_pressure(press);
+                s.set_speed(speed);
                 // Weighted-window stabilizer (SAI2/CSP style): the pen follows a weighted average
                 // of the last N raw samples; the tail is caught up smoothly at release.
                 let (tx, ty) = match self.stroke_stab.as_mut() {
@@ -3464,23 +4662,35 @@ impl SketchApp {
                 }
             }
         }
-        // Live preview while dragging with Move or Gradient (recomputed from the drag snapshot).
-        if matches!(self.drag_tool, Some(Tool::Move) | Some(Tool::Gradient)) {
-            self.preview_drag_tool(x, y, alt);
-        }
-        if self.drag_tool == Some(Tool::Lasso) {
+        // Collect freehand loop points for the Lasso / LassoFill tools.
+        if matches!(self.drag_tool, Some(Tool::Lasso) | Some(Tool::LassoFill)) {
+            let (lx0, ly0) = self.constrain_point(x, y);
+            let (lx0, ly0) = if self.drag_tool == Some(Tool::LassoFill) { (lx0, ly0) } else { (x, y) };
             if let Some(&(lx, ly)) = self.lasso_pts.last() {
-                if (lx - x).powi(2) + (ly - y).powi(2) > 4.0 {
-                    self.lasso_pts.push((x, y));
+                if (lx - lx0).powi(2) + (ly - ly0).powi(2) > 4.0 {
+                    self.lasso_pts.push((lx0, ly0));
                 }
             }
         }
         let _ = alt;
-        let _ = ctx;
     }
 
     fn on_pointer_up(&mut self, ctx: &egui::Context, x: f32, y: f32, alt: bool) {
         self.drag_current = Some((x, y));
+        if self.transform_dragging() {
+            self.transform_pointer_up();
+            self.drag_start = None;
+            return;
+        }
+        if self.tool == Tool::Gradient && self.gradient.is_some() {
+            self.gradient_pointer_up(ctx, x, y);
+            self.drag_start = None;
+            return;
+        }
+        if self.stroke.is_some() {
+            let (sx, sy) = self.constrain_point(x, y);
+            let _ = (sx, sy);
+        }
         if let Some(mut stroke) = self.stroke.take() {
             let a = self.stroke_layer;
             // Complete the pending curve half-segment at the release point; stabilized
@@ -3488,6 +4698,7 @@ impl SketchApp {
             if stroke.active && a < self.doc.layers.len() {
                 let w = self.doc.width;
                 let h = self.doc.height;
+                let (x, y) = self.constrain_point(x, y);
                 let bbox = {
                     let mask_owned = self.selection.as_ref().map(|s| s.mask.clone());
                     let ctxd = crate::brush::DabCtx { w, h, selection: mask_owned.as_deref(), symmetry: self.sym_mode != 0 };
@@ -3553,28 +4764,6 @@ impl SketchApp {
                 }
                 self.push_history_color(self.fg);
             }
-            Tool::Gradient => {
-                let before = match self.drag_before.take() {
-                    Some(b) => b,
-                    None => {
-                        self.drag_start = None;
-                        return;
-                    }
-                };
-                // Gradient: foreground → background (hold Alt: foreground → transparent).
-                let (ca, cb) = self.gradient_colors(alt);
-                let mask_owned = self.selection.as_ref().map(|s| s.mask.clone());
-                let bbox = {
-                    let layer = &mut self.doc.layers[a];
-                    layer.px.copy_from_slice(&before);
-                    tools::gradient_fill(layer, w, h, start, (x, y), self.gradient_kind, ca, cb, mask_owned.as_deref())
-                };
-                self.history.record_layer_change(a, &before, &mut self.doc);
-                self.push_history_color(self.fg);
-                if let Some(b) = bbox {
-                    self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
-                }
-            }
             Tool::SelectRect | Tool::SelectEllipse | Tool::Lasso => {
                 let new = match drag_tool {
                     Tool::SelectRect => tools::rect_selection(w, h, start.0, start.1, x, y),
@@ -3609,27 +4798,23 @@ impl SketchApp {
                     self.toast(ctx, "已设置裁剪区域 — 按 Enter 或点击“裁剪”按钮应用");
                 }
             }
-            Tool::Move => {
-                if let Some(before) = self.drag_before.take() {
-                    let dx = (x - start.0).round() as i32;
-                    let dy = (y - start.1).round() as i32;
-                    if dx != 0 || dy != 0 {
-                        let mask = self.move_sel_before.as_ref().map(|s| s.mask.clone());
-                        {
+            Tool::LassoFill => {
+                // 柳叶笔 / 选区填充: fill the closed freehand loop with the foreground colour.
+                let pts = std::mem::take(&mut self.lasso_pts);
+                if pts.len() >= 3 {
+                    if let Some(before) = self.begin_layer_edit() {
+                        let color = [self.fg[0], self.fg[1], self.fg[2], 255];
+                        let mask_owned = self.selection.as_ref().map(|s| s.mask.clone());
+                        let bbox = {
                             let layer = &mut self.doc.layers[a];
-                            layer.px.copy_from_slice(&before);
-                            tools::move_layer_masked(layer, w, h, dx, dy, mask.as_deref());
-                        }
-                        if let Some(mut sel) = self.move_sel_before.take() {
-                            tools::shift_mask(&mut sel.mask, w, h, dx, dy);
-                            sel.recompute_bounds(w, h);
-                            self.selection = if sel.is_active() { Some(sel) } else { None };
-                        }
+                            tools::fill_polygon_aa(layer, w, h, &pts, color, mask_owned.as_deref())
+                        };
                         self.history.record_layer_change(a, &before, &mut self.doc);
-                        self.mark_full_dirty();
-                    } else {
-                        // net movement zero → layer is already restored by the live preview
-                        self.move_sel_before = None;
+                        if let Some(b) = bbox {
+                            self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
+                        }
+                        self.push_history_color(self.fg);
+                        self.toast(ctx, "柳叶笔：已填充闭合轮廓");
                     }
                 }
             }
@@ -3679,7 +4864,10 @@ impl SketchApp {
         match action {
             0 => self.undo(),
             1 => self.redo(),
-            2 => self.show_brush_library = true,
+            2 => {
+                self.brush_tab = 1;
+                self.show_brush_library = true;
+            }
             3 => self.show_color_editor = true,
             4 => self.show_layers = !self.show_layers,
             5 => {
@@ -3814,7 +5002,12 @@ impl SketchApp {
             self.show_about = false;
             self.show_color_editor = false;
             self.show_brush_library = false;
+            self.show_brush_picker = false;
+            self.show_gradient_editor = false;
             self.show_custom_colors = false;
+            if self.transform.is_some() {
+                self.cancel_transform(ctx);
+            }
             if let Some(id) = ctx.memory(|m| m.focused()) {
                 ctx.memory_mut(|m| m.surrender_focus(id));
             }
@@ -3885,7 +5078,7 @@ impl SketchApp {
                 self.redo();
             }
             if ctx.input(|i| i.key_pressed(egui::Key::N)) {
-                self.new_document(1280, 800);
+                self.open_new_doc_dialog();
             }
             if ctx.input(|i| i.key_pressed(egui::Key::O)) {
                 self.dialog = Some(self.make_dialog_now(DialogKind::OpenProject));
@@ -3954,7 +5147,9 @@ impl SketchApp {
                 self.show_guide = true;
             }
             if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
-                if self.crop_rect.is_some() {
+                if self.transform.is_some() {
+                    self.commit_transform(ctx);
+                } else if self.crop_rect.is_some() {
                     self.apply_crop(ctx);
                 }
             }
@@ -3985,6 +5180,7 @@ impl SketchApp {
                             'V' => egui::Key::V,
                             'T' => continue,
                             'C' => egui::Key::C,
+                            'K' => egui::Key::K,
                             _ => continue,
                         },
                         None => continue,
@@ -4018,8 +5214,20 @@ impl SketchApp {
     }
 
     pub fn set_tool(&mut self, t: Tool) {
-        if self.tool != t {
-            // restore nothing; just switch
+        if self.tool == t {
+            return;
+        }
+        if self.tool == Tool::Move && self.transform.is_some() {
+            // leaving the Move tool commits the transform box
+            self.commit_transform_quiet();
+        }
+        if self.tool == Tool::Gradient && t != Tool::Gradient {
+            // the applied gradient pixels stay on the layer; drop the axis session
+            self.end_gradient_session();
+            self.show_gradient_editor = false;
+        }
+        if t == Tool::Gradient {
+            self.show_gradient_editor = true;
         }
         self.tool = t;
         if t != Tool::Crop {
@@ -4029,6 +5237,22 @@ impl SketchApp {
         self.drag_tool = None;
         self.stroke = None;
         self.stroke_before = None;
+    }
+
+    /// Commit the transform box without a toast (used when switching tools).
+    fn commit_transform_quiet(&mut self) {
+        let Some(t) = self.transform.take() else { return };
+        if t.layer < self.doc.layers.len() && self.doc.layers[t.layer].px.len() == t.before.len() {
+            let moved = t.tx != 0.0 || t.ty != 0.0 || (t.sx - 1.0).abs() > 1e-4 || (t.sy - 1.0).abs() > 1e-4 || t.angle.abs() > 1e-4;
+            if moved {
+                let before = t.before.clone();
+                self.history.record_layer_change(t.layer, &before, &mut self.doc);
+            }
+        }
+        if self.selection.is_some() {
+            self.selection = None;
+        }
+        self.mark_full_dirty();
     }
 
     pub fn delete_selection(&mut self, ctx: &egui::Context) {
@@ -4292,6 +5516,19 @@ impl SketchApp {
 
 impl eframe::App for SketchApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Pen side buttons / eraser + long-press detector (round-12)
+        self.begin_frame_tablet(ctx);
+        self.flush_gradient_pending(ctx);
+        #[cfg(windows)]
+        if !self.pen_hook_tried {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(h) = _frame.window_handle() {
+                if let RawWindowHandle::Win32(w) = h.as_raw() {
+                    crate::pen_win::install(w.hwnd.get() as isize);
+                    self.pen_hook_tried = true;
+                }
+            }
+        }
         self.sync_texture(ctx);
         self.handle_shortcuts(ctx);
         self.tick_autosave(ctx);

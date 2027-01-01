@@ -43,6 +43,16 @@ pub struct Settings {
     pub brush_outline_mode: u8,
     pub brush_crosshair: bool,
     pub brush_stamp: bool,
+    // ---- round-12: pen buttons, brush panel mode, long-press ----
+    /// 点击画笔 Puck 打开的面板：0 = 简洁选择（默认），1 = 完整调制。
+    pub brush_panel_mode: u8,
+    /// 笔侧键 1 / 2：0 = 右键（Puck 环 / 菜单），1 = 橡皮擦，2 = 忽略。
+    pub pen_side1: u8,
+    pub pen_side2: u8,
+    /// 笔尾 / 触控板橡皮擦自动切换为橡皮擦工具。
+    pub pen_eraser_auto: bool,
+    /// 长按 0.5 秒作为右键（无侧键时打开 Puck 环 / 图层轮盘）。
+    pub long_press_menu: bool,
 }
 
 impl Default for Settings {
@@ -67,6 +77,11 @@ impl Default for Settings {
             brush_outline_mode: 0,
             brush_crosshair: false,
             brush_stamp: false,
+            brush_panel_mode: 0,
+            pen_side1: 0,
+            pen_side2: 1,
+            pen_eraser_auto: true,
+            long_press_menu: true,
         }
     }
 }
@@ -77,6 +92,9 @@ impl Settings {
         self.pressure_min_size = self.pressure_min_size.clamp(0.05, 1.0);
         self.pressure_min_opacity = self.pressure_min_opacity.clamp(0.05, 1.0);
         self.brush_outline_mode = self.brush_outline_mode.min(2);
+        self.brush_panel_mode = self.brush_panel_mode.min(1);
+        self.pen_side1 = self.pen_side1.min(2);
+        self.pen_side2 = self.pen_side2.min(2);
         self
     }
 

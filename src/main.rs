@@ -10,6 +10,7 @@ mod guide;
 mod history;
 mod io;
 mod brushimport;
+mod pen_win;
 mod skbrushes;
 mod store;
 mod settings;

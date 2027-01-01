@@ -7,13 +7,86 @@
 //!   thread reads `ABS_PRESSURE` events straight from the pen's evdev node (if one exists).
 //! * No tablet attached: [`device_pressure`] returns `None` and the caller uses mouse pressure 1.0.
 
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering};
 
 /// Latest device pressure encoded as `round(p * 10000)`; `-1` = no pen data.
 static PRESSURE: AtomicI32 = AtomicI32::new(-1);
 
 /// True once a tablet / pen source has reported at least one pressure value since launch.
-static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SEEN: AtomicBool = AtomicBool::new(false);
+
+// ---- round-12: pen side buttons / eraser (触控笔侧键、橡皮擦) ----
+/// Behaviour assigned to the pen's two side buttons: 0 = right click (opens puck rings / menus),
+/// 1 = temporary eraser, 2 = ignored. Default: button 1 = right click, button 2 = eraser.
+pub(crate) static SIDE1_MODE: AtomicU8 = AtomicU8::new(0);
+pub(crate) static SIDE2_MODE: AtomicU8 = AtomicU8::new(1);
+/// Whether the eraser tip (笔尾) automatically switches to the eraser tool.
+pub(crate) static ERASER_AUTO: AtomicBool = AtomicBool::new(true);
+/// Live side-button state (set by the platform readers).
+pub(crate) static SIDE1_DOWN: AtomicBool = AtomicBool::new(false);
+pub(crate) static SIDE2_DOWN: AtomicBool = AtomicBool::new(false);
+/// Live eraser-tip state (BTN_TOOL_RUBBER on Linux, PEN_FLAG_INVERTED/ERASER on Windows).
+pub(crate) static ERASER_TIP: AtomicBool = AtomicBool::new(false);
+/// Incremented on every right-click press coming from the pen (consumed by the UI loop).
+pub(crate) static RIGHT_PRESSES: AtomicU32 = AtomicU32::new(0);
+/// Windows WM_POINTER barrel button state.
+pub(crate) static WIN_BARREL: AtomicBool = AtomicBool::new(false);
+/// Windows WM_POINTER eraser (inverted) pen flag.
+pub(crate) static WIN_ERASER: AtomicBool = AtomicBool::new(false);
+/// True once any pen side button / eraser data was observed.
+pub(crate) static PEN_EXTRA_SEEN: AtomicBool = AtomicBool::new(false);
+
+/// Configure how pen side buttons and the eraser tip behave (called from preferences / startup).
+pub fn configure(side1: u8, side2: u8, eraser_auto: bool) {
+    SIDE1_MODE.store(side1.min(2), Ordering::Relaxed);
+    SIDE2_MODE.store(side2.min(2), Ordering::Relaxed);
+    ERASER_AUTO.store(eraser_auto, Ordering::Relaxed);
+}
+
+/// Take a pending synthetic right-click press produced by the pen (one-shot).
+pub fn take_pen_right_press() -> bool {
+    RIGHT_PRESSES.swap(0, Ordering::SeqCst) > 0
+}
+
+/// Whether the pen's right-click button is currently held down.
+pub fn pen_right_held() -> bool {
+    let side = (SIDE1_DOWN.load(Ordering::Relaxed) && SIDE1_MODE.load(Ordering::Relaxed) == 0)
+        || (SIDE2_DOWN.load(Ordering::Relaxed) && SIDE2_MODE.load(Ordering::Relaxed) == 0);
+    side || (WIN_BARREL.load(Ordering::Relaxed) && SIDE1_MODE.load(Ordering::Relaxed) == 0)
+}
+
+/// Whether an eraser (pen tail / side button mapped to eraser / Windows inverted pen) is active.
+pub fn pen_eraser_active() -> bool {
+    let auto = ERASER_AUTO.load(Ordering::Relaxed);
+    (auto && ERASER_TIP.load(Ordering::Relaxed))
+        || (auto && WIN_ERASER.load(Ordering::Relaxed))
+        || (SIDE1_DOWN.load(Ordering::Relaxed) && SIDE1_MODE.load(Ordering::Relaxed) == 1)
+        || (SIDE2_DOWN.load(Ordering::Relaxed) && SIDE2_MODE.load(Ordering::Relaxed) == 1)
+        || (WIN_BARREL.load(Ordering::Relaxed) && SIDE1_MODE.load(Ordering::Relaxed) == 1)
+}
+
+/// Raw side-button state for the preferences read-out.
+pub fn side_buttons_down() -> (bool, bool) {
+    (SIDE1_DOWN.load(Ordering::Relaxed), SIDE2_DOWN.load(Ordering::Relaxed))
+}
+
+/// True when a side button / eraser tip has ever been observed this session.
+pub fn extra_seen() -> bool {
+    PEN_EXTRA_SEEN.load(Ordering::Relaxed)
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn note_button(which: u8, down: bool) {
+    let flag = if which == 0 { &SIDE1_DOWN } else { &SIDE2_DOWN };
+    let was = flag.swap(down, Ordering::SeqCst);
+    if down && !was {
+        let mode = if which == 0 { SIDE1_MODE.load(Ordering::Relaxed) } else { SIDE2_MODE.load(Ordering::Relaxed) };
+        if mode == 0 {
+            RIGHT_PRESSES.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    PEN_EXTRA_SEEN.store(true, Ordering::Relaxed);
+}
 
 pub fn set_device_pressure(p: Option<f32>) {
     match p {
@@ -56,6 +129,10 @@ pub fn start_backend() {
     {
         linux::start();
     }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        // No platform pen reader: nothing to start.
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -91,7 +168,19 @@ mod linux {
                                         super::set_device_pressure(None);
                                     }
                                 }
-                                PenEvent::Lift => super::set_device_pressure(None),
+                                PenEvent::Lift => {
+                                    super::set_device_pressure(None);
+                                    super::note_button(0, false);
+                                    super::note_button(1, false);
+                                    super::ERASER_TIP.store(false, Ordering::Relaxed);
+                                }
+                                PenEvent::Button(i, down) => super::note_button(i, down),
+                                PenEvent::Rubber(on) => {
+                                    super::ERASER_TIP.store(on, Ordering::Relaxed);
+                                    if on {
+                                        super::PEN_EXTRA_SEEN.store(true, Ordering::Relaxed);
+                                    }
+                                }
                                 PenEvent::Ignore => {}
                             }
                         }
@@ -105,6 +194,10 @@ mod linux {
     pub enum PenEvent {
         Pressure(i32),
         Lift,
+        /// Side button `i` (0 = BTN_STYLUS 第一侧键, 1 = BTN_STYLUS2 第二侧键) pressed/released.
+        Button(u8, bool),
+        /// Eraser tip (BTN_TOOL_RUBBER) entered / left proximity.
+        Rubber(bool),
         Ignore,
     }
 
@@ -119,10 +212,16 @@ mod linux {
         const EV_KEY: u16 = 1;
         const ABS_PRESSURE: u16 = 0x18;
         const BTN_TOOL_PEN: u16 = 0x140;
+        const BTN_TOOL_RUBBER: u16 = 0x141;
         const BTN_TOUCH: u16 = 0x14a;
+        const BTN_STYLUS: u16 = 0x14b;
+        const BTN_STYLUS2: u16 = 0x14c;
         match (ty, code) {
             (EV_ABS, ABS_PRESSURE) => Some(PenEvent::Pressure(val)),
             (EV_KEY, BTN_TOOL_PEN) | (EV_KEY, BTN_TOUCH) if val == 0 => Some(PenEvent::Lift),
+            (EV_KEY, BTN_STYLUS) => Some(PenEvent::Button(0, val != 0)),
+            (EV_KEY, BTN_STYLUS2) => Some(PenEvent::Button(1, val != 0)),
+            (EV_KEY, BTN_TOOL_RUBBER) => Some(PenEvent::Rubber(val != 0)),
             _ => Some(PenEvent::Ignore),
         }
     }

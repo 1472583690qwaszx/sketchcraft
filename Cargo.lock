@@ -1991,8 +1991,10 @@ dependencies = [
  "egui",
  "fontdue",
  "image",
+ "raw-window-handle",
  "serde",
  "serde_json",
+ "windows-sys 0.59.0",
  "zip",
 ]
 

@@ -1638,3 +1638,208 @@ fn gbr_import_reads_mask_and_spacing() {
     assert_eq!(st.data[2], 255);
     assert!((list[0].params.spacing - 0.2).abs() < 1e-3);
 }
+
+// ================= round-12: gradient stops / lasso fill / transform / ruler / brush modulation =================
+
+#[test]
+fn gradient_multi_stop_fills_three_colours() {
+    use crate::app::GradientKind;
+    use crate::doc::Layer;
+    use crate::tools::{gradient_fill_stops, GradientStop};
+    let (w, h) = (60usize, 10usize);
+    let mut layer = Layer::new("t", w, h);
+    let stops = [
+        GradientStop::new(0.0, [255, 0, 0, 255]),
+        GradientStop::new(0.5, [0, 255, 0, 255]),
+        GradientStop::new(1.0, [0, 0, 255, 255]),
+    ];
+    let bbox = gradient_fill_stops(&mut layer, w, h, (0.0, 5.0), (60.0, 5.0), GradientKind::Linear, &stops, None);
+    assert!(bbox.is_some());
+    let at = |x: usize| -> [u8; 3] {
+        let i = (5 * w + x) * 4;
+        [layer.px[i], layer.px[i + 1], layer.px[i + 2]]
+    };
+    let left = at(1);
+    let mid = at(30);
+    let right = at(58);
+    assert!(left[0] > 200 && left[1] < 40, "start should be red, got {:?}", left);
+    assert!(mid[1] > 100 && mid[0] < 140 && mid[2] < 140, "middle should be green-ish, got {:?}", mid);
+    assert!(right[2] > 200 && right[0] < 40, "end should be blue, got {:?}", right);
+    // sampling between stops interpolates
+    let s = crate::tools::sample_stops(&stops, 0.25);
+    assert!(s[0] > 100 && s[1] > 100 && s[2] < 20, "quarter point mixes red+green, got {:?}", s);
+}
+
+#[test]
+fn lasso_fill_polygon_aa_fills_inside_only() {
+    use crate::doc::Layer;
+    use crate::tools::fill_polygon_aa;
+    let (w, h) = (80usize, 80usize);
+    let mut layer = Layer::new("t", w, h);
+    let pts = [(20.0, 20.0), (60.0, 22.0), (58.0, 58.0), (22.0, 56.0)];
+    let bbox = fill_polygon_aa(&mut layer, w, h, &pts, [255, 0, 0, 255], None);
+    let b = bbox.expect("polygon should fill");
+    assert!(b.0 >= 18 && b.2 <= 62, "bbox x {:?}", b);
+    let a = |x: usize, y: usize| layer.px[(y * w + x) * 4 + 3];
+    assert_eq!(a(40, 40), 255, "interior fully filled");
+    assert_eq!(a(5, 5), 0, "outside untouched");
+    assert!(a(21, 38) > 60, "left edge covered (AA), got {}", a(21, 38));
+    assert!(a(40, 59) < 40, "below polygon mostly empty, got {}", a(40, 59));
+}
+
+#[test]
+fn bucket_fills_whole_selection_when_clicked_inside() {
+    use crate::doc::Layer;
+    use crate::tools::{fill_selection, flood_fill};
+    let (w, h) = (40usize, 40usize);
+    let mut layer = Layer::new("t", w, h);
+    // selection = 10..30 square
+    let mut mask = vec![0u8; w * h];
+    for y in 10..30 {
+        for x in 10..30 {
+            mask[y * w + x] = 255;
+        }
+    }
+    // put an unrelated dark pixel in the middle: fill_selection must paint over it (no similarity test)
+    let k = (20 * w + 20) * 4;
+    layer.px[k..k + 4].copy_from_slice(&[0, 0, 0, 255]);
+    let b = fill_selection(&mut layer, w, h, &mask, [0, 128, 255, 255]).expect("selection fill");
+    assert_eq!(b, (10, 10, 30, 30));
+    let a = |x: usize, y: usize| -> [u8; 4] {
+        let i = (y * w + x) * 4;
+        [layer.px[i], layer.px[i + 1], layer.px[i + 2], layer.px[i + 3]]
+    };
+    assert_eq!(a(15, 15), [0, 128, 255, 255]);
+    assert_eq!(a(20, 20), [0, 128, 255, 255], "existing pixel replaced (selection fill ignores tolerance)");
+    assert_eq!(a(5, 5), [0, 0, 0, 0], "outside selection untouched");
+    // flood fill still respects the mask
+    let mut layer2 = Layer::new("t", w, h);
+    let b2 = flood_fill(&mut layer2, w, h, 15, 15, [255, 0, 0, 255], 28, Some(&mask));
+    assert!(b2.is_some());
+    assert!(layer2.px[(15 * w + 15) * 4 + 3] == 255);
+    assert_eq!(layer2.px[(5 * w + 5) * 4 + 3], 0);
+}
+
+#[test]
+fn ruler_and_ellipse_guide_constrain_points() {
+    use crate::guide::{EllipseGuide, RulerGuide};
+    let r = RulerGuide { cx: 100.0, cy: 50.0, angle: 0.0, len: 200.0 };
+    let (x, y) = r.constrain(80.0, 10.0, 300, 200);
+    assert!((x - 80.0).abs() < 0.01 && (y - 50.0).abs() < 0.01, "ruler projects onto the line: {:?}", (x, y));
+    let r45 = RulerGuide { cx: 100.0, cy: 100.0, angle: std::f32::consts::FRAC_PI_4, len: 100.0 };
+    let (x2, y2) = r45.constrain(120.0, 0.0, 300, 300);
+    assert!((x2 - y2).abs() < 0.01, "45° ruler keeps x≈y: {:?}", (x2, y2));
+    let e = EllipseGuide { cx: 100.0, cy: 100.0, rx: 80.0, ry: 40.0, angle: 0.0 };
+    let (ex, ey) = e.constrain(180.0, 120.0, 300, 300);
+    let d = ((ex - 100.0) / 80.0).powi(2) + ((ey - 100.0) / 40.0).powi(2);
+    assert!((d - 1.0).abs() < 0.02, "point snapped to ellipse outline, d={}", d);
+}
+
+#[test]
+fn transform_layer_moves_and_scales_pixels() {
+    use crate::tools::transform_layer;
+    let (w, h) = (64usize, 64usize);
+    let mut before = vec![0u8; w * h * 4];
+    for y in 20..30 {
+        for x in 20..30 {
+            let i = (y * w + x) * 4;
+            before[i..i + 4].copy_from_slice(&[255, 0, 0, 255]);
+        }
+    }
+    let src = before.clone();
+    let mut dst = vec![0u8; w * h * 4];
+    // move +20,+10 and scale x2 around the 20..30 box centre
+    let bounds = (20.0, 20.0, 30.0, 30.0);
+    let out = transform_layer(&mut dst, w, h, &before, &src, None, bounds, 20.0, 10.0, 2.0, 1.0, 0.0);
+    assert!(out.is_some());
+    let a = |px: &Vec<u8>, x: usize, y: usize| px[(y * w + x) * 4 + 3];
+    // original spot cut out
+    assert_eq!(a(&dst, 22, 22), 0, "source region is a hole after moving");
+    // moved box: centre (25,25) -> moved (45,35), x half-width 5->10, y stays 5
+    assert_eq!(a(&dst, 45, 35), 255, "moved centre painted");
+    assert_eq!(a(&dst, 36, 35), 255, "scaled x extent painted");
+    assert!(a(&dst, 54, 35) > 120, "scaled x extent painted right (AA edge), got {}", a(&dst, 54, 35));
+    assert_eq!(a(&dst, 45, 42), 0, "outside scaled height stays empty");
+}
+
+#[test]
+fn brush_pressure_min_overrides_and_speed_modulation() {
+    use crate::brush::BrushParams;
+    let base = BrushParams::default();
+    // per-brush minimum overrides the global preference when set
+    let custom = BrushParams { pressure_size_min: 0.5, ..BrushParams::default() };
+    let m_base = base.effective_pressure_size_min(0.2);
+    let m_custom = custom.effective_pressure_size_min(0.2);
+    assert!((m_base - 0.2).abs() < 1e-6, "default uses global min, got {}", m_base);
+    assert!((m_custom - 0.5).abs() < 1e-6, "per-brush min overrides global, got {}", m_custom);
+    // strength 0 ignores pressure entirely
+    let none = BrushParams { pressure_size: 0.0, pressure_size_min: 0.1, ..BrushParams::default() };
+    assert!((none.effective_pressure_size_min(0.2) - 1.0).abs() < 1e-6);
+    // speed → size / opacity params exist and clamp
+    let fast = BrushParams { speed_size: 2.0, speed_opacity: -1.0, angle_follow: 3.0, color_stretch: 5.0, blend_mode: 9, taper_shape: 7, ..BrushParams::default() }.clamped();
+    assert_eq!(fast.speed_size, 1.0);
+    assert_eq!(fast.speed_opacity, 0.0);
+    assert_eq!(fast.angle_follow, 1.0);
+    assert_eq!(fast.color_stretch, 1.0);
+    assert_eq!(fast.blend_mode, 3);
+    assert_eq!(fast.taper_shape, 2);
+}
+
+#[test]
+fn new_document_custom_size_units_and_dpi() {
+    use crate::app::NewDocState;
+    use crate::doc::Document;
+    // cm at 300 DPI -> pixels
+    let mut st = NewDocState { w: "10".into(), h: "10".into(), dpi: "300".into(), unit: 1, transparent: true };
+    let (pw, ph) = st.pixel_size().unwrap();
+    assert_eq!((pw, ph), (1181, 1181), "10cm @300dpi ≈ 1181 px");
+    // switch to pixels keeps physical size
+    st.switch_unit(0);
+    assert_eq!(st.w, "1181");
+    // transparent new document has an empty background layer + 1 layer, custom dpi
+    let d = Document::new_with("t", 640, 480, 150, true);
+    assert_eq!((d.width, d.height, d.dpi), (640, 480, 150));
+    assert_eq!(d.layers[0].px[3], 0, "transparent background");
+    let m = d.snapshot_meta();
+    assert!(m.dpi == 150, "dpi persisted in DocMeta");
+}
+
+#[test]
+fn pen_side_buttons_and_eraser_state_machine() {
+    use std::sync::atomic::Ordering;
+    // side 1 = right click, side 2 = temporary eraser
+    crate::tablet::configure(0, 1, true);
+    crate::tablet::SIDE1_DOWN.store(false, Ordering::SeqCst);
+    crate::tablet::SIDE2_DOWN.store(false, Ordering::SeqCst);
+    crate::tablet::ERASER_TIP.store(false, Ordering::SeqCst);
+    crate::tablet::WIN_ERASER.store(false, Ordering::SeqCst);
+    crate::tablet::WIN_BARREL.store(false, Ordering::SeqCst);
+    crate::tablet::RIGHT_PRESSES.store(0, Ordering::SeqCst);
+    assert!(!crate::tablet::pen_right_held());
+    assert!(!crate::tablet::pen_eraser_active());
+    // side button 1 held → pen right click (opens Puck ring / menus)
+    crate::tablet::SIDE1_DOWN.store(true, Ordering::SeqCst);
+    assert!(crate::tablet::pen_right_held());
+    assert!(!crate::tablet::pen_eraser_active());
+    crate::tablet::SIDE1_DOWN.store(false, Ordering::SeqCst);
+    // side button 2 held → temporary eraser
+    crate::tablet::SIDE2_DOWN.store(true, Ordering::SeqCst);
+    assert!(crate::tablet::pen_eraser_active());
+    crate::tablet::SIDE2_DOWN.store(false, Ordering::SeqCst);
+    // eraser tail (Linux BTN_TOOL_RUBBER) → eraser only while auto-switch is on
+    crate::tablet::ERASER_TIP.store(true, Ordering::SeqCst);
+    assert!(crate::tablet::pen_eraser_active());
+    crate::tablet::configure(0, 1, false);
+    assert!(!crate::tablet::pen_eraser_active());
+    crate::tablet::configure(0, 1, true);
+    crate::tablet::ERASER_TIP.store(false, Ordering::SeqCst);
+    // Windows: barrel mapped to eraser → eraser active; mapped to right click → held
+    crate::tablet::configure(1, 1, true);
+    crate::tablet::WIN_BARREL.store(true, Ordering::SeqCst);
+    assert!(crate::tablet::pen_eraser_active());
+    crate::tablet::configure(0, 1, true);
+    assert!(crate::tablet::pen_right_held());
+    crate::tablet::WIN_BARREL.store(false, Ordering::SeqCst);
+    crate::tablet::RIGHT_PRESSES.store(0, Ordering::SeqCst);
+    assert!(!crate::tablet::pen_right_held());
+}

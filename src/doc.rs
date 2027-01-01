@@ -178,12 +178,21 @@ impl Layer {
 pub struct Document {
     pub width: usize,
     pub height: usize,
+    /// Print resolution in dots per inch (round-12: custom canvas resolution).
+    pub dpi: u32,
     pub layers: Vec<Layer>,
     /// Index into `layers` (0 = bottom).
     pub active: usize,
     pub name: String,
     pub file: Option<std::path::PathBuf>,
     pub modified: bool,
+}
+
+/// Default resolution for new documents (300 DPI, like Sketchbook's "New Sketch" default).
+pub const DEFAULT_DPI: u32 = 300;
+
+pub fn default_dpi() -> u32 {
+    DEFAULT_DPI
 }
 
 impl Document {
@@ -193,12 +202,23 @@ impl Document {
         Self {
             width,
             height,
+            dpi: DEFAULT_DPI,
             layers: vec![bg, layer],
             active: 1,
             name: name.to_string(),
             file: None,
             modified: false,
         }
+    }
+
+    /// New document with custom size, resolution and background (white or transparent).
+    pub fn new_with(name: &str, width: usize, height: usize, dpi: u32, transparent: bool) -> Self {
+        let mut d = Self::new(name, width, height);
+        d.dpi = dpi.clamp(1, 2400);
+        if transparent {
+            d.layers[0] = Layer::new("背景", width, height);
+        }
+        d
     }
 
     #[inline]
@@ -403,6 +423,7 @@ impl Document {
         DocMeta {
             width: self.width,
             height: self.height,
+            dpi: self.dpi,
             active: self.active,
             name: self.name.clone(),
             layers: self.layers.iter().map(|l| l.meta()).collect(),
@@ -414,6 +435,8 @@ impl Document {
 pub struct DocMeta {
     pub width: usize,
     pub height: usize,
+    #[serde(default = "default_dpi")]
+    pub dpi: u32,
     pub active: usize,
     pub name: String,
     pub layers: Vec<LayerMeta>,

@@ -377,6 +377,10 @@ impl SketchApp {
 
         // ---- guide overlays (Ruler / Ellipse snap guides) ----
         self.draw_guides(&painter, canvas);
+        // ---- gradient axis / colour stops (round-12) ----
+        self.draw_gradient_overlay(&painter, canvas);
+        // ---- Move tool transform box (round-12) ----
+        self.draw_transform_box(&painter, canvas);
 
         // ---- symmetry axes (dashed guide lines, follow canvas rotation) ----
         self.draw_symmetry_axes(&painter, canvas);
@@ -820,8 +824,8 @@ impl SketchApp {
 
 
     /// Overlays that must sit above floating windows (expanded Puck ring, marking menus, nav puck).
-    pub fn ui_overlays_foreground(&self, ctx: &egui::Context) {
-        if self.puck_ring.is_none() && self.marking.is_none() && self.nav_puck.is_none() {
+    pub fn ui_overlays_foreground(&mut self, ctx: &egui::Context) {
+        if self.puck_ring.is_none() && self.marking.is_none() && self.nav_puck.is_none() && self.transform.is_none() {
             return;
         }
         let canvas = self.last_canvas;
@@ -833,6 +837,163 @@ impl SketchApp {
         self.draw_nav_puck(&painter, canvas, hover);
         self.draw_puck_ring(&painter, canvas);
         self.draw_marking(&painter, canvas);
+        // ---- transform box actions (✓ apply / ✕ cancel / flip) ----
+        if self.transform.is_some() {
+            let mut commit = false;
+            let mut cancel = false;
+            let mut flip_h = false;
+            let mut flip_v = false;
+            let anchor = self
+                .transform_handle_points(canvas)
+                .into_iter()
+                .find(|(id, _)| *id == 4)
+                .map(|(_, p)| Pos2::new((p.x + 16.0).clamp(canvas.left() + 4.0, canvas.right() - 190.0), (p.y + 14.0).clamp(canvas.top() + 4.0, canvas.bottom() - 40.0)))
+                .unwrap_or_else(|| canvas.center());
+            egui::Area::new(egui::Id::new("transform_actions"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(anchor)
+                .show(ctx, |ui| {
+                    egui::Frame::popup(ui.style()).fill(Color32::from_rgb(0xFA, 0xFA, 0xFB)).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.add(egui::Button::new(egui::RichText::new("✓ 应用").color(Color32::WHITE)).fill(Color32::from_rgb(0x2E, 0x7C, 0xD6))).on_hover_text("应用变换（Enter）").clicked() {
+                                commit = true;
+                            }
+                            if ui.button("✕ 取消").on_hover_text("取消变换并还原图层（Esc）").clicked() {
+                                cancel = true;
+                            }
+                            if ui.button("⇋").on_hover_text("水平翻转").clicked() {
+                                flip_h = true;
+                            }
+                            if ui.button("⇵").on_hover_text("垂直翻转").clicked() {
+                                flip_v = true;
+                            }
+                        });
+                    });
+                });
+            if flip_h {
+                self.flip_transform(true);
+            }
+            if flip_v {
+                self.flip_transform(false);
+            }
+            if commit {
+                self.commit_transform(ctx);
+            } else if cancel {
+                self.cancel_transform(ctx);
+            }
+        }
+    }
+
+    /// On-canvas gradient axis, colour stop handles, delete chip and drag hint.
+    fn draw_gradient_overlay(&self, painter: &egui::Painter, canvas: Rect) {
+        if self.tool != Tool::Gradient {
+            return;
+        }
+        let Some(g) = &self.gradient else { return };
+        // Live preview while dragging the axis / a stop (the layer itself is written on release).
+        if self.gradient_dragging() {
+            if let Some(tex) = &self.gradient_preview_tex {
+                let a = self.doc_to_screen(canvas, 0.0, 0.0);
+                let b = self.doc_to_screen(canvas, self.doc.width as f32, self.doc.height as f32);
+                let r = Rect::from_two_pos(a, b).intersect(canvas);
+                painter.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_rgba_unmultiplied(255, 255, 255, 200));
+            }
+        }
+        let a = self.doc_to_screen(canvas, g.start.0, g.start.1);
+        let b = self.doc_to_screen(canvas, g.end.0, g.end.1);
+        let dark = Color32::from_rgb(40, 40, 46);
+        let accent = Color32::from_rgb(0x2E, 0x7C, 0xD6);
+        painter.line_segment([a, b], Stroke::new(5.0, Color32::from_rgba_unmultiplied(255, 255, 255, 190)));
+        painter.line_segment([a, b], Stroke::new(1.6, dark));
+        // endpoint handles
+        for (pt, label) in [(a, "起"), (b, "止")] {
+            painter.circle_filled(pt + Vec2::new(0.0, 1.0), 8.5, Color32::from_black_alpha(50));
+            painter.circle_filled(pt, 7.0, Color32::WHITE);
+            painter.circle_stroke(pt, 7.0, Stroke::new(2.0, accent));
+            painter.text(pt + Vec2::new(0.0, -16.0), Align2::CENTER_CENTER, label, FontId::proportional(10.0), accent);
+        }
+        let sel = g.selected;
+        for (i, st) in self.gradient_stops.iter().enumerate() {
+            let p = a + (b - a) * st.pos;
+            let col = Color32::from_rgba_unmultiplied(st.color[0], st.color[1], st.color[2], st.color[3]);
+            painter.circle_filled(p + Vec2::new(0.0, 1.0), 9.5, Color32::from_black_alpha(50));
+            painter.circle_filled(p, 8.0, Color32::WHITE);
+            painter.circle_filled(p, 5.8, col);
+            let interior = st.pos > 0.002 && st.pos < 0.998;
+            painter.circle_stroke(p, 8.0, Stroke::new(1.6, if interior { dark } else { accent }));
+            if sel == Some(i) && interior {
+                painter.circle_stroke(p, 11.5, Stroke::new(2.0, accent));
+                // delete chip (top-right)
+                let del = p + Vec2::new(13.0, -13.0);
+                painter.circle_filled(del, 8.5, Color32::WHITE);
+                painter.circle_stroke(del, 8.5, Stroke::new(1.4, Color32::from_rgb(200, 60, 60)));
+                painter.line_segment([del + Vec2::new(-3.4, -3.4), del + Vec2::new(3.4, 3.4)], Stroke::new(1.5, Color32::from_rgb(200, 60, 60)));
+                painter.line_segment([del + Vec2::new(3.4, -3.4), del + Vec2::new(-3.4, 3.4)], Stroke::new(1.5, Color32::from_rgb(200, 60, 60)));
+            }
+        }
+        let mid = a + (b - a) * 0.5 + Vec2::new(0.0, 46.0);
+        let lx = mid.x.clamp(canvas.left() + 210.0, canvas.right() - 210.0);
+        let ly = mid.y.clamp(canvas.top() + 30.0, canvas.bottom() - 26.0);
+        let mode = match self.gradient_kind {
+            crate::app::GradientKind::Linear => "线性",
+            crate::app::GradientKind::Radial => "径向",
+        };
+        draw_pill(
+            painter,
+            Pos2::new(lx, ly),
+            &format!("{}渐变 · 拖动轴线端点改方向/范围 · 点轴线加色标 · 拖出色标删除 · 右侧「渐变设置」改颜色", mode),
+            Align2::CENTER_TOP,
+            10.0,
+        );
+    }
+
+    /// Move tool transform box: outline, 8 scale handles and the rotation handle.
+    fn draw_transform_box(&self, painter: &egui::Painter, canvas: Rect) {
+        let Some(t) = &self.transform else { return };
+        let accent = Color32::from_rgb(0x2E, 0x7C, 0xD6);
+        let c0x = (t.bounds.0 + t.bounds.2) * 0.5 + t.tx;
+        let c0y = (t.bounds.1 + t.bounds.3) * 0.5 + t.ty;
+        let hw = (t.bounds.2 - t.bounds.0) * 0.5 * t.sx.abs();
+        let hh = (t.bounds.3 - t.bounds.1) * 0.5 * t.sy.abs();
+        let (sn, cs) = t.angle.sin_cos();
+        let pt = |lx: f32, ly: f32| -> Pos2 {
+            self.doc_to_screen(canvas, c0x + lx * cs - ly * sn, c0y + lx * sn + ly * cs)
+        };
+        let corners = [pt(-hw, -hh), pt(hw, -hh), pt(hw, hh), pt(-hw, hh)];
+        let mut poly: Vec<Pos2> = corners.to_vec();
+        poly.push(corners[0]);
+        painter.add(egui::Shape::line(poly.clone(), Stroke::new(3.0, Color32::from_rgba_unmultiplied(255, 255, 255, 200))));
+        painter.add(egui::Shape::dashed_line(&poly, Stroke::new(1.4, accent), 6.0, 4.0));
+        // rotate handle stem
+        let rot_pt = self.transform_handle_points(canvas).into_iter().find(|(id, _)| *id == 10).map(|(_, p)| p);
+        if let Some(rp) = rot_pt {
+            let top = pt(0.0, -hh);
+            painter.line_segment([top, rp], Stroke::new(1.4, accent));
+            painter.circle_filled(rp, 8.0, Color32::WHITE);
+            painter.circle_stroke(rp, 8.0, Stroke::new(2.0, accent));
+            painter.circle_filled(rp, 3.0, accent);
+        }
+        // 8 handles: corners bigger circles, edges small squares
+        for (id, hp) in self.transform_handle_points(canvas) {
+            if id == 10 {
+                continue;
+            }
+            let r = if id <= 5 { 7.0 } else { 5.5 };
+            painter.rect_filled(Rect::from_center_size(hp + Vec2::new(0.0, 1.0), Vec2::splat(r * 2.0 + 2.0)), 3.0, Color32::from_black_alpha(40));
+            painter.rect_filled(Rect::from_center_size(hp, Vec2::splat(r * 2.0)), 3.0, Color32::WHITE);
+            painter.rect_stroke(Rect::from_center_size(hp, Vec2::splat(r * 2.0)), 3.0, Stroke::new(1.8, accent), StrokeKind::Inside);
+        }
+        // pill hint below the box
+        let anchor = corners.iter().fold(corners[0], |acc, p| Pos2::new(acc.x.min(p.x), acc.y.max(p.y)));
+        let lx = (anchor.x + 150.0).clamp(canvas.left() + 220.0, canvas.right() - 220.0);
+        let ly = (anchor.y + 22.0).clamp(canvas.top() + 30.0, canvas.bottom() - 26.0);
+        draw_pill(
+            painter,
+            Pos2::new(lx, ly),
+            "移动工具：拖动框内移动 · 拖角/边缩放 · 拖顶部圆点旋转 · Enter / ✓ 应用 · Esc / ✕ 取消",
+            Align2::CENTER_TOP,
+            10.0,
+        );
     }
 
     /// Guide overlays: Ruler (straight edge) and Ellipse snap guides with drag handles.
@@ -906,6 +1067,13 @@ impl SketchApp {
             let c = self.doc_to_screen(canvas, r.cx, r.cy);
             painter.circle_filled(c, 4.5, accent);
             painter.circle_stroke(c, 4.5, Stroke::new(1.2, Color32::WHITE));
+            // close chip above the ruler centre: click to turn the ruler off
+            let chip = c + Vec2::new(0.0, -22.0);
+            painter.circle_filled(chip + Vec2::new(0.0, 1.0), 11.0, Color32::from_black_alpha(45));
+            painter.circle_filled(chip, 10.5, Color32::WHITE);
+            painter.circle_stroke(chip, 10.5, Stroke::new(1.4, accent));
+            painter.line_segment([chip + Vec2::new(-3.8, -3.8), chip + Vec2::new(3.8, 3.8)], Stroke::new(1.6, Color32::from_rgb(70, 70, 78)));
+            painter.line_segment([chip + Vec2::new(3.8, -3.8), chip + Vec2::new(-3.8, 3.8)], Stroke::new(1.6, Color32::from_rgb(70, 70, 78)));
             let dragging = self.guide_drag.map_or(false, |d| !d.ellipse);
             if dragging || self.guide_hover_hint(canvas, c) {
                 let lx = c.x.clamp(canvas.left() + 170.0, canvas.right() - 170.0);

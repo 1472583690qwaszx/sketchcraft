@@ -94,6 +94,7 @@ pub fn load_project(path: &Path) -> Result<Document, String> {
     Ok(Document {
         width: meta.width,
         height: meta.height,
+        dpi: meta.dpi,
         layers,
         active,
         name: meta.name,

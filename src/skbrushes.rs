@@ -153,6 +153,7 @@ pub fn params_from_meta(m: &Meta) -> BrushParams {
         taper_in: 0.0,
         taper_out: 0.0,
         mix: 0.0,
+        ..BrushParams::default()
     };
     if p.blend == DabBlend::Smudge && p.size < 16.0 {
         p.size = 16.0;

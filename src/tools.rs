@@ -20,10 +20,12 @@ pub enum Tool {
     Move,
     Crop,
     Text,
+    /// 柳叶笔 / 选区填充：drag a freehand loop and fill it with the foreground colour.
+    LassoFill,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 16] = [
+    pub const ALL: [Tool; 17] = [
         Tool::Crop,
         Tool::SelectRect,
         Tool::SelectEllipse,
@@ -40,6 +42,7 @@ impl Tool {
         Tool::Rect,
         Tool::Ellipse,
         Tool::Pick,
+        Tool::LassoFill,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -59,6 +62,7 @@ impl Tool {
             Tool::Rect => "矩形",
             Tool::Ellipse => "椭圆",
             Tool::Pick => "吸管",
+            Tool::LassoFill => "柳叶笔（套索填充）",
         }
     }
     pub fn hint(self) -> &'static str {
@@ -75,6 +79,7 @@ impl Tool {
             Tool::Gradient => "从起点拖到终点；颜色从前景色渐变到透明",
             Tool::Line | Tool::Rect | Tool::Ellipse => "拖动以在当前图层上绘制形状",
             Tool::Pick => "点击以拾取画布上的颜色",
+            Tool::LassoFill => "按住拖动画出闭合轮廓，松开即用前景色填充（柳叶笔 / 选区填充）",
         }
     }
     pub fn shortcut(self) -> &'static str {
@@ -95,6 +100,7 @@ impl Tool {
             Tool::MagicWand => "W",
             Tool::Move => "V",
             Tool::Text => "",
+            Tool::LassoFill => "K",
         }
     }
 }
@@ -537,9 +543,61 @@ pub fn clear_mask(layer: &mut Layer, w: usize, h: usize, mask: Option<&[u8]>) ->
     b
 }
 
+/// One colour stop of a custom gradient (position 0..=1 along the gradient axis).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GradientStop {
+    pub pos: f32,
+    pub color: [u8; 4],
+}
+
+impl GradientStop {
+    pub fn new(pos: f32, color: [u8; 4]) -> Self {
+        Self { pos: pos.clamp(0.0, 1.0), color }
+    }
+}
+
+/// Normalise stop positions (clamp, sort, keep the first at 0 and the last at 1 when they exist).
+pub fn normalize_stops(stops: &[GradientStop]) -> Vec<GradientStop> {
+    let mut out: Vec<GradientStop> = stops
+        .iter()
+        .map(|s| GradientStop { pos: s.pos.clamp(0.0, 1.0), color: s.color })
+        .collect();
+    out.sort_by(|a, b| a.pos.partial_cmp(&b.pos).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+
+/// Sample a multi-stop gradient at `t` (0..=1) with linear interpolation between stops.
+pub fn sample_stops(stops: &[GradientStop], t: f32) -> [u8; 4] {
+    if stops.is_empty() {
+        return [0, 0, 0, 0];
+    }
+    let t = t.clamp(0.0, 1.0);
+    let first = stops[0];
+    if t <= first.pos {
+        return first.color;
+    }
+    let last = stops[stops.len() - 1];
+    if t >= last.pos {
+        return last.color;
+    }
+    let mut prev = first;
+    for &s in stops.iter().skip(1) {
+        if t <= s.pos {
+            let span = (s.pos - prev.pos).max(1e-6);
+            let f = ((t - prev.pos) / span).clamp(0.0, 1.0);
+            let mut c = [0u8; 4];
+            for k in 0..4 {
+                c[k] = (prev.color[k] as f32 + (s.color[k] as f32 - prev.color[k] as f32) * f + 0.5) as u8;
+            }
+            return c;
+        }
+        prev = s;
+    }
+    last.color
+}
+
 /// Linear gradient from p0 (colour a) to p1 (colour b), composited over the active layer.
-/// Linear gradient from `p0` (colour `ca`) to `p1` (colour `cb`); every pixel past `p1`
-/// gets the end colour, pixels before `p0` get the start colour (Sketchbook behaviour).
+/// Pixels past `p1` get the end colour, pixels before `p0` get the start colour (Sketchbook behaviour).
 pub fn apply_gradient(
     layer: &mut Layer,
     w: usize,
@@ -566,6 +624,27 @@ pub fn gradient_fill(
     cb: [u8; 4],
     selection: Option<&[u8]>,
 ) -> Option<BBox> {
+    let stops = [GradientStop::new(0.0, ca), GradientStop::new(1.0, cb)];
+    gradient_fill_stops(layer, w, h, p0, p1, kind, &stops, selection)
+}
+
+/// Multi-stop gradient fill (custom colours / transitions, like the original Sketchbook gradient
+/// with several colour stops along its axis). `p0` is the axis start (t = 0), `p1` the axis end
+/// (t = 1, or the radius for the radial style).
+pub fn gradient_fill_stops(
+    layer: &mut Layer,
+    w: usize,
+    h: usize,
+    p0: (f32, f32),
+    p1: (f32, f32),
+    kind: crate::app::GradientKind,
+    stops: &[GradientStop],
+    selection: Option<&[u8]>,
+) -> Option<BBox> {
+    let stops = normalize_stops(stops);
+    if stops.is_empty() {
+        return None;
+    }
     let dx = p1.0 - p0.0;
     let dy = p1.1 - p0.1;
     let len2 = dx * dx + dy * dy;
@@ -573,30 +652,147 @@ pub fn gradient_fill(
         return None;
     }
     let radius = len2.sqrt();
+    let radial = matches!(kind, crate::app::GradientKind::Radial);
+    // Precompute a 256-entry colour LUT: per-pixel work is then one lookup + one alpha blend
+    // instead of scanning the stop list, which keeps big canvases responsive.
+    let mut lut = [[0u8; 4]; 256];
+    for (k, e) in lut.iter_mut().enumerate() {
+        *e = sample_stops(&stops, k as f32 / 255.0);
+    }
     let mut b: Option<BBox> = None;
+    let px_buf = &mut layer.px;
     for y in 0..h {
+        let py = y as f32 + 0.5;
+        let row = y * w;
         for x in 0..w {
-            if !allowed(selection, w, x, y) {
-                continue;
-            }
-            let px = x as f32 + 0.5;
-            let py = y as f32 + 0.5;
-            let t = match kind {
-                crate::app::GradientKind::Linear => (((px - p0.0) * dx + (py - p0.1) * dy) / len2).clamp(0.0, 1.0),
-                crate::app::GradientKind::Radial => {
-                    let d = (px - p0.0).hypot(py - p0.1);
-                    (d / radius).clamp(0.0, 1.0)
+            if let Some(m) = selection {
+                if m.get(row + x).map_or(true, |v| *v <= 127) {
+                    continue;
                 }
+            }
+            let t = if radial {
+                let d = (x as f32 + 0.5 - p0.0).hypot(py - p0.1);
+                (d / radius).clamp(0.0, 1.0)
+            } else {
+                (((x as f32 + 0.5 - p0.0) * dx + (py - p0.1) * dy) / len2).clamp(0.0, 1.0)
             };
-            let r = ca[0] as f32 + (cb[0] as f32 - ca[0] as f32) * t;
-            let g = ca[1] as f32 + (cb[1] as f32 - ca[1] as f32) * t;
-            let bl = ca[2] as f32 + (cb[2] as f32 - ca[2] as f32) * t;
-            let a = (ca[3] as f32 + (cb[3] as f32 - ca[3] as f32) * t) / 255.0;
+            let c = lut[((t * 255.0 + 0.5) as usize).min(255)];
+            let a = c[3] as f32 / 255.0;
             if a <= 0.002 {
                 continue;
             }
+            let i = (row + x) * 4;
+            blend_over(px_buf, i, [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0], a);
+            match &mut b {
+                None => b = Some((x, y, x + 1, y + 1)),
+                Some(o) => {
+                    o.0 = o.0.min(x);
+                    o.1 = o.1.min(y);
+                    o.2 = o.2.max(x + 1);
+                    o.3 = o.3.max(y + 1);
+                }
+            }
+        }
+    }
+    b
+}
+
+/// 柳叶笔 / lasso fill: fill a closed freehand polygon with anti-aliased coverage (4 sub-scanlines
+/// per pixel row, fractional horizontal coverage at the edges). Only pixels allowed by `selection`
+/// are touched. Returns the modified bounding box.
+pub fn fill_polygon_aa(
+    layer: &mut Layer,
+    w: usize,
+    h: usize,
+    pts: &[(f32, f32)],
+    color: [u8; 4],
+    selection: Option<&[u8]>,
+) -> Option<BBox> {
+    if pts.len() < 3 {
+        return None;
+    }
+    let mut minx = f32::MAX;
+    let mut maxx = f32::MIN;
+    let mut miny = f32::MAX;
+    let mut maxy = f32::MIN;
+    for &(x, y) in pts {
+        minx = minx.min(x);
+        maxx = maxx.max(x);
+        miny = miny.min(y);
+        maxy = maxy.max(y);
+    }
+    let ax = minx.floor().clamp(0.0, w as f32) as usize;
+    let ay = miny.floor().clamp(0.0, h as f32) as usize;
+    let bx = (maxx.ceil() as usize).min(w);
+    let by = (maxy.ceil() as usize).min(h);
+    if bx <= ax || by <= ay {
+        return None;
+    }
+    let bw = bx - ax;
+    let bh = by - ay;
+    let mut cov = vec![0f32; bw * bh];
+    let n = pts.len();
+    const SUB: usize = 4;
+    let mut xs: Vec<f32> = Vec::new();
+    for row in 0..bh {
+        for k in 0..SUB {
+            let sy = (ay + row) as f32 + (k as f32 + 0.5) / SUB as f32;
+            xs.clear();
+            for i in 0..n {
+                let (x0, y0) = pts[i];
+                let (x1, y1) = pts[(i + 1) % n];
+                if (y0 <= sy && y1 > sy) || (y1 <= sy && y0 > sy) {
+                    let t = (sy - y0) / (y1 - y0);
+                    xs.push(x0 + t * (x1 - x0));
+                }
+            }
+            xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let mut j = 0;
+            let wgt = 1.0 / SUB as f32;
+            while j + 1 < xs.len() {
+                let s = (xs[j] - ax as f32).max(0.0);
+                let e = (xs[j + 1] - ax as f32).min(bw as f32);
+                if e > s {
+                    let c0 = s.floor() as usize;
+                    let c1 = (e.ceil() as usize).min(bw);
+                    if c0 < c1 {
+                        if c0 == c1 - 1 {
+                            cov[row * bw + c0] += wgt * (e - s);
+                        } else {
+                            cov[row * bw + c0] += wgt * ((c0 as f32 + 1.0) - s).clamp(0.0, 1.0);
+                            for cx in (c0 + 1)..(c1 - 1) {
+                                cov[row * bw + cx] += wgt;
+                            }
+                            let lastc = c1 - 1;
+                            let frac = (e - lastc as f32).clamp(0.0, 1.0);
+                            if frac > 0.0 {
+                                cov[row * bw + lastc] += wgt * frac;
+                            }
+                        }
+                    }
+                }
+                j += 2;
+            }
+        }
+    }
+    let alpha = color[3] as f32 / 255.0;
+    let rgb = [color[0] as f32 / 255.0, color[1] as f32 / 255.0, color[2] as f32 / 255.0];
+    let mut b: Option<BBox> = None;
+    for row in 0..bh {
+        for col in 0..bw {
+            let c = cov[row * bw + col];
+            if c <= 0.002 {
+                continue;
+            }
+            let x = ax + col;
+            let y = ay + row;
+            if let Some(m) = selection {
+                if m.get(y * w + x).map_or(true, |v| *v <= 127) {
+                    continue;
+                }
+            }
             let i = (y * w + x) * 4;
-            blend_over(&mut layer.px, i, [r / 255.0, g / 255.0, bl / 255.0], a);
+            blend_over(&mut layer.px, i, rgb, (c * alpha).clamp(0.0, 1.0));
             match &mut b {
                 None => b = Some((x, y, x + 1, y + 1)),
                 Some(o) => {
@@ -1097,4 +1293,192 @@ pub fn adjust_pixel(kind: u8, px: [u8; 4], p0: f32, p1: f32, p2: f32) -> [u8; 4]
         _ => [255 - r, 255 - g, 255 - b],
     };
     [out[0], out[1], out[2], a]
+}
+
+/// Bounding box of the pixels that would be moved: the selection bounds when a mask is given,
+/// otherwise the tight bounds of the non-transparent pixels. `None` when nothing is there.
+pub fn content_bounds(px: &[u8], w: usize, h: usize, mask: Option<&[u8]>) -> Option<(f32, f32, f32, f32)> {
+    if px.len() < w * h * 4 || w == 0 || h == 0 {
+        return None;
+    }
+    let mut minx = usize::MAX;
+    let mut miny = usize::MAX;
+    let mut maxx = 0usize;
+    let mut maxy = 0usize;
+    let mut any = false;
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let solid = if let Some(m) = mask {
+                m.get(i).map_or(false, |v| *v > 127)
+            } else {
+                px[i * 4 + 3] > 0
+            };
+            if solid {
+                any = true;
+                minx = minx.min(x);
+                miny = miny.min(y);
+                maxx = maxx.max(x + 1);
+                maxy = maxy.max(y + 1);
+            }
+        }
+    }
+    if any {
+        Some((minx as f32, miny as f32, maxx as f32, maxy as f32))
+    } else {
+        None
+    }
+}
+
+/// Render a transformed copy of the layer contents (the Move tool's transform box).
+///
+/// `before` is the untouched layer, `src` the pixels that are being moved, `mask` an optional
+/// selection restricting which source pixels participate, and `bounds` the source rectangle that
+/// is mapped (its centre is the anchor). The mapping is translate `(tx, ty)` → scale `(sx, sy)`
+/// → rotate `angle` around that centre; destination pixels are inverse-mapped with bilinear
+/// premultiplied sampling. The moved region is cut out of `before` first, so the layer ends up
+/// showing the transformed pixels in their new place with a clean hole where they came from.
+pub fn transform_layer(
+    dst: &mut [u8],
+    w: usize,
+    h: usize,
+    before: &[u8],
+    src: &[u8],
+    mask: Option<&[u8]>,
+    bounds: (f32, f32, f32, f32),
+    tx: f32,
+    ty: f32,
+    sx: f32,
+    sy: f32,
+    angle: f32,
+) -> Option<BBox> {
+    if dst.len() != w * h * 4 || before.len() != dst.len() || src.len() != dst.len() {
+        return None;
+    }
+    dst.copy_from_slice(before);
+    // 1) cut the moving pixels out of the base layer
+    if let Some(m) = mask {
+        for i in 0..w * h {
+            if m.get(i).map_or(false, |v| *v > 127) {
+                let k = i * 4;
+                dst[k..k + 4].copy_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    } else {
+        dst.fill(0);
+    }
+    let (x0, y0, x1, y1) = bounds;
+    let bw = x1 - x0;
+    let bh = y1 - y0;
+    if bw <= 0.5 || bh <= 0.5 {
+        return None;
+    }
+    let hw = bw * 0.5;
+    let hh = bh * 0.5;
+    let c0x = (x0 + x1) * 0.5;
+    let c0y = (y0 + y1) * 0.5;
+    let cx = c0x + tx;
+    let cy = c0y + ty;
+    let sxv = if sx.abs() < 0.02 { 0.02 } else { sx };
+    let syv = if sy.abs() < 0.02 { 0.02 } else { sy };
+    let (sn, cs) = angle.sin_cos();
+    // destination AABB from the four mapped corners
+    let mut minx = f32::MAX;
+    let mut miny = f32::MAX;
+    let mut maxx = f32::MIN;
+    let mut maxy = f32::MIN;
+    for (lx, ly) in [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)] {
+        let px = cx + lx * sxv * cs - ly * syv * sn;
+        let py = cy + lx * sxv * sn + ly * syv * cs;
+        minx = minx.min(px);
+        maxx = maxx.max(px);
+        miny = miny.min(py);
+        maxy = maxy.max(py);
+    }
+    let bx0 = ((minx.floor() - 1.0).max(0.0) as usize).min(w);
+    let by0 = ((miny.floor() - 1.0).max(0.0) as usize).min(h);
+    let bx1 = ((maxx.ceil() + 1.0).max(0.0) as usize).min(w);
+    let by1 = ((maxy.ceil() + 1.0).max(0.0) as usize).min(h);
+    if bx0 >= bx1 || by0 >= by1 {
+        return None;
+    }
+    let mut changed: Option<BBox> = None;
+    for y in by0..by1 {
+        let py = y as f32 + 0.5 - cy;
+        for x in bx0..bx1 {
+            let px = x as f32 + 0.5 - cx;
+            // inverse rotate, then inverse scale
+            let rx = px * cs + py * sn;
+            let ry = -px * sn + py * cs;
+            let u = c0x + rx / sxv;
+            let v = c0y + ry / syv;
+            let fx = u - 0.5;
+            let fy = v - 0.5;
+            if fx < -1.0 || fy < -1.0 || fx > w as f32 || fy > h as f32 {
+                continue;
+            }
+            let ix0 = fx.floor();
+            let iy0 = fy.floor();
+            let wx = fx - ix0;
+            let wy = fy - iy0;
+            let ix0 = ix0 as i32;
+            let iy0 = iy0 as i32;
+            let mut acc = [0f32; 3];
+            let mut cov = 0f32;
+            for (ix, iy, wgt) in [
+                (ix0, iy0, (1.0 - wx) * (1.0 - wy)),
+                (ix0 + 1, iy0, wx * (1.0 - wy)),
+                (ix0, iy0 + 1, (1.0 - wx) * wy),
+                (ix0 + 1, iy0 + 1, wx * wy),
+            ] {
+                if wgt <= 0.0001 || ix < 0 || iy < 0 || ix >= w as i32 || iy >= h as i32 {
+                    continue;
+                }
+                let si = iy as usize * w + ix as usize;
+                if let Some(m) = mask {
+                    let mv = m.get(si).copied().unwrap_or(0) as f32 / 255.0;
+                    if mv <= 0.002 {
+                        continue;
+                    }
+                    let wgt = wgt * mv;
+                    let k = si * 4;
+                    let a = src[k + 3] as f32 / 255.0;
+                    if a <= 0.001 {
+                        continue;
+                    }
+                    acc[0] += src[k] as f32 / 255.0 * a * wgt;
+                    acc[1] += src[k + 1] as f32 / 255.0 * a * wgt;
+                    acc[2] += src[k + 2] as f32 / 255.0 * a * wgt;
+                    cov += a * wgt;
+                } else {
+                    let k = si * 4;
+                    let a = src[k + 3] as f32 / 255.0;
+                    if a <= 0.001 {
+                        continue;
+                    }
+                    acc[0] += src[k] as f32 / 255.0 * a * wgt;
+                    acc[1] += src[k + 1] as f32 / 255.0 * a * wgt;
+                    acc[2] += src[k + 2] as f32 / 255.0 * a * wgt;
+                    cov += a * wgt;
+                }
+            }
+            if cov <= 0.002 {
+                continue;
+            }
+            let a = cov.min(1.0);
+            let rgb = [(acc[0] / cov).clamp(0.0, 1.0), (acc[1] / cov).clamp(0.0, 1.0), (acc[2] / cov).clamp(0.0, 1.0)];
+            let di = (y * w + x) * 4;
+            blend_over(dst, di, rgb, a);
+            match &mut changed {
+                None => changed = Some((x, y, x + 1, y + 1)),
+                Some(o) => {
+                    o.0 = o.0.min(x);
+                    o.1 = o.1.min(y);
+                    o.2 = o.2.max(x + 1);
+                    o.3 = o.3.max(y + 1);
+                }
+            }
+        }
+    }
+    Some(changed.unwrap_or((bx0, by0, bx0, by0)))
 }
