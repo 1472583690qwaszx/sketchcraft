@@ -652,6 +652,29 @@ fn stamp_coverage_auto_detects_encodings() {
 }
 
 #[test]
+fn skbrushes_stamp_native_keeps_source_intensity() {
+    // A Sketchbook stamp whose tip tops out at 43 % (like Heavy Flat Brush 2.tif) must stay at
+    // 43 %: the contrast stretch used by the other importers would turn it into a solid dab.
+    let mut bg = vec![0u8; 4 * 4 * 4];
+    for p in bg.chunks_exact_mut(4) {
+        p[3] = 255;
+    }
+    let i = (4 + 1) * 4;
+    bg[i..i + 4].copy_from_slice(&[111, 111, 111, 255]);
+    let native = crate::brush::StampTex::from_rgba_stamp_native(&bg, 4, 4);
+    assert_eq!(native.data[5], 111, "native keeps the pack's own coverage");
+    assert_eq!(native.data[0], 0);
+    let stretched = crate::brush::StampTex::from_rgba_stamp(&bg, 4, 4);
+    assert_eq!(stretched.data[5], 255, "other importers still stretch");
+
+    // Transparent black RGB + alpha shape: native uses alpha unchanged, even when max < 255.
+    let mut rgba = vec![0u8; 4 * 4 * 4];
+    rgba[(1 * 4 + 1) * 4 + 3] = 218;
+    let st = crate::brush::StampTex::from_rgba_stamp_native(&rgba, 4, 4);
+    assert_eq!(st.data[5], 218);
+}
+
+#[test]
 fn brush_params_clamp_stabilizer_and_preview_with_stamp() {
     let p = BrushParams { stabilizer: 5.0, ..Default::default() }.clamped();
     assert!(p.stabilizer <= 0.95);
@@ -706,10 +729,12 @@ fn skbrushes_xml_parsing_maps_params_and_stamp_refs() {
     assert!((p.hardness - 0.75).abs() < 1e-4);
     assert!((p.roundness - 0.8).abs() < 1e-4);
     assert!((p.angle - 15.0).abs() < 1e-4);
-    assert!((p.size_jitter - 0.2).abs() < 1e-4);
-    assert!((p.flow_jitter - 0.1).abs() < 1e-4);
-    assert!((p.grain - 0.18).abs() < 1e-4);
-    assert!((p.spacing - 0.4).abs() < 1e-4);
+    // Randomness values are percentages (0.2 -> 0.2 %, 0.1 -> 0.1 %).
+    assert!((p.size_jitter - 0.002).abs() < 1e-5);
+    assert!((p.flow_jitter - 0.001).abs() < 1e-5);
+    assert!((p.grain - 0.10).abs() < 1e-4);
+    // Sketchbook spacing is radius-based: 0.4 -> 7 % of the dab diameter.
+    assert!((p.spacing - 0.4 * 0.175).abs() < 1e-4);
     assert_eq!(p.blend, DabBlend::Paint);
 
     let e = crate::skbrushes::params_from_meta(&metas[1]);
@@ -788,7 +813,7 @@ fn skbrushes_maps_rotation_tilt_and_media_like_sketchbook_user_pack() {
         assert_eq!(m.group, "基本", "group should come from <group displayName>");
     }
 
-    // Airbrush with tilt dynamics: radius 15..25 -> size 50, 60% min size, opacityJitter 2.5 -> clamped jitter,
+    // Airbrush with tilt dynamics: radius 15..25 -> size 50, 60% min size, opacityJitter 2.5 -> 2.5 % flow jitter,
     // tiltType 2 -> rotation_motion = 2 (follow pen tilt), tiltFactor 4, profile airbrush -> soft tip + airbrush hardness.
     let m = &metas[0];
     assert_eq!(m.name, "Custom 10011");
@@ -796,13 +821,13 @@ fn skbrushes_maps_rotation_tilt_and_media_like_sketchbook_user_pack() {
     let p = crate::skbrushes::params_from_meta(m);
     assert!((p.size - 50.0).abs() < 0.01, "size={}", p.size);
     assert!((p.pressure_size_min - 0.6).abs() < 0.01, "pmin={}", p.pressure_size_min);
-    assert!((p.flow_jitter - 1.0).abs() < 1e-4);
+    assert!((p.flow_jitter - 0.025).abs() < 1e-5, "flow_jitter={}", p.flow_jitter);
     assert_eq!(p.rotation_motion, 2);
     assert!((p.tilt_factor - 4.0).abs() < 1e-4);
     assert_eq!(p.tip_shape, 3);
     assert!(p.hardness <= 0.35);
     assert!((p.roundness - 0.66).abs() < 1e-4);
-    assert!((p.spacing - 0.5).abs() < 1e-4);
+    assert!((p.spacing - 0.5 * 0.175).abs() < 1e-4, "spacing={}", p.spacing);
     assert!((p.opacity - 1.0).abs() < 1e-4);
     assert!((p.flow - 1.0).abs() < 1e-4);
     assert!((p.pressure_alpha_min - 0.1).abs() < 0.01, "amin={}", p.pressure_alpha_min);
@@ -827,7 +852,7 @@ fn skbrushes_maps_rotation_tilt_and_media_like_sketchbook_user_pack() {
     assert!((p.roundness - 0.43).abs() < 1e-4);
     assert!((p.size - 18.26).abs() < 0.01, "size={}", p.size);
     assert!((p.pressure_size_min - 8.24 / 9.13).abs() < 0.01);
-    assert!((p.grain - 0.18).abs() < 1e-4);
+    assert!((p.grain - 0.10).abs() < 1e-4);
     assert_eq!(p.rotation_motion, 1);
 
     // Smudge media with strength/blending, jitter clamps, continuous airbrush timer and tip taper.
@@ -836,8 +861,10 @@ fn skbrushes_maps_rotation_tilt_and_media_like_sketchbook_user_pack() {
     assert_eq!(p.blend, DabBlend::Smudge);
     assert!((p.smear - 0.29).abs() < 1e-3, "smear={}", p.smear);
     assert!((p.mix - 0.8).abs() < 1e-4, "mix={}", p.mix);
-    assert!((p.spacing - 1.6).abs() < 1e-4, "spacing={}", p.spacing);
-    assert!((p.size_jitter - 1.0).abs() < 1e-4);
+    // 1.6 -> 28 % of the diameter (0.28 × 29.02 px = 8.13 px, matching Sketchbook's dab step).
+    assert!((p.spacing - 1.6 * 0.175).abs() < 1e-4, "spacing={}", p.spacing);
+    // radiusJitter 3.2 is 3.2 %, not a full-range jitter.
+    assert!((p.size_jitter - 0.032).abs() < 1e-5, "size_jitter={}", p.size_jitter);
     assert!((p.angle_jitter - 12.86 / 90.0).abs() < 1e-4, "aj={}", p.angle_jitter);
     assert!((p.size - 140.0).abs() < 0.01);
     // "stampBlendStyle=smudge" marks a smudge preset even though mediaType stays custom;

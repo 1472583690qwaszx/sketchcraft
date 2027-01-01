@@ -269,6 +269,8 @@ pub fn params_from_meta(m: &Meta) -> BrushParams {
     // Sketchbook "Size" is shown as maxRadius; our `size` is the dab diameter in pixels.
     let max_r = m.max_radius.max(0.25);
     let min_r = m.min_radius.clamp(0.0, max_r);
+    let profile_l = m.profile.to_lowercase();
+    let is_airbrush = profile_l == "airbrush";
     let size = (max_r * 2.0).clamp(2.0, 500.0);
 
     // Pressure response ranges (Size / Opacity with Light ↔ Heavy pressure).
@@ -307,9 +309,8 @@ pub fn params_from_meta(m: &Meta) -> BrushParams {
         0
     };
 
-    let profile_l = m.profile.to_lowercase();
-    let tip_shape = if profile_l == "airbrush" { 3 } else { 0 };
-    let hardness = if profile_l == "airbrush" { m.hardness.clamp(0.0, 0.35) } else { m.hardness.clamp(0.0, 1.0) };
+    let tip_shape = if is_airbrush { 3 } else { 0 };
+    let hardness = if is_airbrush { m.hardness.clamp(0.0, 0.35) } else { m.hardness.clamp(0.0, 1.0) };
 
     // Media mapping. Sketchbook's Blur / Sharpen are tool presets that filter the paint under
     // the brush; the engine has matching `Blur` / `Sharpen` dab modes (round-17). Smudge presets
@@ -345,7 +346,13 @@ pub fn params_from_meta(m: &Meta) -> BrushParams {
         opacity: max_op.clamp(0.05, 1.0),
         flow: max_flow.clamp(0.01, 1.0),
         hardness,
-        spacing: m.spacing_bias.clamp(0.02, 2.0),
+        // Sketchbook's Spacing (0.1 = "10 %") is measured against the brush *radius*, and its
+        // on-canvas dab step is much tighter than spacingBias × diameter: a hard round brush
+        // with spacingBias 1.6 (maxRadius 14.512) leaves a scalloped edge every 8.15 px in
+        // Sketchbook, i.e. step = 0.175 × spacingBias × diameter. Our `spacing` is a fraction of
+        // the diameter, so the ratio maps directly (round-16 used spacingBias itself, which made
+        // 1.6-spacing brushes break up into dots and texture brushes look like square chains).
+        spacing: (m.spacing_bias * 0.175).clamp(0.02, 1.0),
         roundness: if m.squish > 0.02 { m.squish.clamp(0.08, 1.0) } else { 1.0 },
         // Rotation in degrees (Sketchbook stores 0..360; 196° is a real value in user sets).
         // Normalised to [-180, 180) which is equivalent for an ellipse and fits our UI range.
@@ -353,11 +360,16 @@ pub fn params_from_meta(m: &Meta) -> BrushParams {
             let a = m.angle.rem_euclid(360.0);
             if a > 180.0 { a - 360.0 } else { a }
         },
-        size_jitter: m.radius_jitter.clamp(0.0, 1.0),
-        flow_jitter: m.opacity_jitter.clamp(0.0, 1.0),
+        // Size / Flow Randomness are percentages in Sketchbook's XML (radiusJitter 3.2 = 3.2 %,
+        // opacityJitter 2.5 = 2.5 %); our jitters are 0..1 fractions (round-16 clamped them to
+        // 1.0, which randomised the dab size by up to 85 % and the flow by up to 80 %).
+        size_jitter: (m.radius_jitter / 100.0).clamp(0.0, 1.0),
+        flow_jitter: (m.opacity_jitter / 100.0).clamp(0.0, 1.0),
         // Our angle jitter spans ±90° × j, so j = degrees / 90 reproduces Sketchbook's ±deg.
         angle_jitter: (m.rotation_jitter / 90.0).clamp(0.0, 1.0),
-        grain: if m.paper { 0.18 } else { 0.0 },
+        // Sketchbook's paper texture overlays a fine tooth on every dab; approximated by the
+        // procedural grain (kept light — the imported brush is nearly solid in Sketchbook).
+        grain: if m.paper { 0.10 } else { 0.0 },
         grain_scale: 1.6,
         scatter: 0.0,
         blend,
@@ -421,15 +433,17 @@ fn load_stamp(zip: &mut zip::ZipArchive<std::fs::File>, names: &[String], want: 
     if w == 0 || h == 0 {
         return None;
     }
-    // Stamps larger than 512 px are downscaled (box/triangle) to keep dab sampling fast.
+    // Keep the source's intensity scale: Sketchbook stamps are calibrated coverage maps and a
+    // contrast stretch would brighten brushes whose tip never reaches full white (see
+    // `StampTex::from_rgba_stamp_native`).
     let tex = if w.max(h) > 512 {
         let scale = 512.0 / w.max(h) as f32;
         let nw = ((w as f32 * scale).round() as u32).max(1);
         let nh = ((h as f32 * scale).round() as u32).max(1);
         let small = image::imageops::resize(&rgba, nw, nh, image::imageops::FilterType::Triangle);
-        StampTex::from_rgba_stamp(small.as_raw(), nw as usize, nh as usize)
+        StampTex::from_rgba_stamp_native(small.as_raw(), nw as usize, nh as usize)
     } else {
-        StampTex::from_rgba_stamp(rgba.as_raw(), w, h)
+        StampTex::from_rgba_stamp_native(rgba.as_raw(), w, h)
     };
     Some(Arc::new(tex))
 }

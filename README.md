@@ -464,3 +464,46 @@ cargo test --release                          # 108 项内核测试
 - 单测 **113 passed**（新增 5 项）：`blur_brush_gaussian_softens_hard_edges`、`blur_brush_respects_selection_and_strength`、`sharpen_brush_raises_edge_contrast`、`sharpen_brush_hardens_soft_alpha_edges`、`filter_brushes_are_builtin_and_preview_rendered`；`skbrushes` 映射测试更新 Blur/Sharpen 断言。
 - 实机走查（`checks/round-17/` 12 张）：滤镜组与参数（模糊 2.00）、波浪底稿 → 模糊横扫（交叉处出现柔化带）→ 锐化横扫（沿笔画带 2,620 像素变化）、导入基本包（无近似提示、Blur 滤镜强度 4.00 / Sharpen 2.50）、导入 Blur 在画布上实画、重启后「基本」21 支仍在。
 - 构建：Linux **16,012,856 B** / Windows **18,603,520 B**；契约 Linux 1280×860 / 2948 色，Wine 1280×860 / 2920 色。
+
+## round-18：导入还原度修正（spacing 步长 · 随机量百分比 · 笔尖亮度 · 原版实测对照）
+
+用户反馈「导入后还是无法完全复现原版调好的笔刷」。本轮把 21 支 `基本.skbrushes` 在 **原版 Sketchbook Pro 9.4.7（Wine 12）逐支实画测量**，定位到 4 个系统性映射错误并修正，剩余差异记录在案。
+
+### 原版实测（同屏同鼠标脚本划线，像素级测量）
+
+| 笔刷（原版参数） | 原版实测 | round-16 映射的问题 |
+|---|---|---|
+| 无压感硬圆 `spacingBias 1.6`、`maxRadius 14.512` | 线宽 27 px 连续；边缘扇贝周期 **8.15 px** = 0.28 × 直径 = `0.175 × spacingBias × 直径` | 把 `spacingBias` 当直径比例 → 步长 46 px（> 直径）→ 断成点线 |
+| Custom 10011 `spacingBias 0.5`、`maxRadius 25`、斜方块笔尖 `designer 13.tif` | 线宽 **26 px** 密实、带纸纹 | 步长 25 px → 斜方块串成珠链（见 `checks/round-16/10`） |
+| Hard Airbrush `flow 0.19..0.26`、`opacity 0.33..0.507`、`spacing 1.0` | 单 dab 中心 α = **0.136**（= flow × opacity）；整线中心 α = **0.38** | 单 dab 乘积正确，但步长错误改变了重叠次数 |
+| Wash `radiusJitter 3.203125`、Custom 10011 `opacityJitter 2.5` | 半径随机 ±3.2 %、流量随机 2.5 % | 数值被当 0..1 比例并 clamp 到 1.0 → 半径随机缩 85 %、流量抖 80 %，笔触破碎 |
+| Heavy Flat Brush 2.tif（峰值 111/255）、Scrathes.tif（199/255） | 笔尖覆盖率保留原值（43 % / 78 %） | `from_rgba_stamp` 对比度拉伸到 0..255 → 变浓 2.3 倍 |
+
+### 修复
+
+- **`skbrushes::params_from_meta`**
+  - `spacing = spacing_bias × 0.175`（clamp 0.02..1）：原版 Spacing 以半径为单位且远小于直径——无压感硬圆 1.6 → 28 % 直径（8.13 px 步长），Custom 10011 0.5 → 8.75 %，Hard Airbrush 1.0 → 17.5 %。
+  - `size_jitter = radius_jitter / 100`、`flow_jitter = opacity_jitter / 100`（原版 XML 是百分数）。
+  - 纸纹启用时 `grain = 0.10`（原版 Custom 10011 单 dab 中心 α ≈ 0.2 的纸纹起伏，整线近实心）。
+- **`brush.rs`**：新增 `StampTex::from_rgba_stamp_native`（同透明度/亮度判定，但**不做对比度拉伸**），`skbrushes::load_stamp` 改用它；`.abr / .sut / .gbr` 等其它导入仍用原函数（保持既有行为）。
+- **`tests.rs`**：更新 `skbrushes` 映射断言（spacing、jitter、grain），新增 `skbrushes_stamp_native_keeps_source_intensity`（111 保持 111、α 218 保持 218、对比函数仍拉伸到 255）。
+
+### 验证
+
+- `cargo test --release`：**114 passed / 0 failed**。
+- 实机对照（`checks/round-18/`，原版 Xvfb :97 / Sketchcraft Xvfb :96，同鼠标脚本）：
+  - `00-compare-original-vs-sketchcraft.png`：三行对比（Custom 10011 / Hard Airbrush / 无压感硬圆）；
+  - `01`–`06` 原版与 Sketchcraft 各自裁剪；
+  - `07` 导入后「基本」21 支（Hard Airbrush 30 px）；`08` 画布上的全部试画；`09` 导入 toast。
+- 修复前后（Sketchcraft）：
+  - Custom 10011 线宽 48 px 实心方块链 → **25 px 连续**（原版 26 px）；
+  - 无压感硬圆 点线 → **26 px 连续**（原版 27 px）；
+  - Hard Airbrush 线中心 α 0.40（原版 0.38）；
+  - Design Pencil 笔触高 8 px（`squish 0.43 × 18.27`）。
+- 构建：Linux **16,012,952 B**；`app/src` 共 **24,176 行**。
+
+### 仍存在的差异（如实记录）
+
+- **纸张纹理**：原版 `paperTexture`（`1ba7….tif`，每 dab + 偏移抖动）用程序 grain 0.10 近似，原版线中的细小白色空隙不会逐像素一致。
+- **界面「大小」数值**：Sketchcraft 显示直径（=2 × maxRadius），原版「Size」显示 maxRadius 本身（如 Hard Airbrush 原版 14.8 / 我们 30 px）；画布下线宽一致，仅显示约定不同。
+- 涂抹（Wash / Blending / Hair）为拖拽色素模型，与原版涂抹的 `strength/blending` 逐参数语义仍有差距；Blur/Sharpen 强度为 0..4 夹取映射。

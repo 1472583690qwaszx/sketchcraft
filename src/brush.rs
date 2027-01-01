@@ -263,6 +263,18 @@ impl StampTex {
     /// transparent images use the alpha channel; opaque images use luminance, inverted when
     /// the background (border) is bright. The result is contrast-stretched to the full 0..=255 range.
     pub fn from_rgba_stamp(rgba: &[u8], w: usize, h: usize) -> Self {
+        Self::from_rgba_stamp_impl(rgba, w, h, true)
+    }
+
+    /// Like [`Self::from_rgba_stamp`] but keeps the source's own intensity scale instead of
+    /// stretching it to 0..=255. Sketchbook `.skbrushes` packs store calibrated coverage maps
+    /// (e.g. `Heavy Flat Brush 2.tif` peaks at 43 % and `Scrathes.tif` at 78 %); stretching them
+    /// would make the imported brush lay down far more paint than it does in Sketchbook itself.
+    pub fn from_rgba_stamp_native(rgba: &[u8], w: usize, h: usize) -> Self {
+        Self::from_rgba_stamp_impl(rgba, w, h, false)
+    }
+
+    fn from_rgba_stamp_impl(rgba: &[u8], w: usize, h: usize, stretch: bool) -> Self {
         let n = w * h;
         if n == 0 || rgba.len() < n * 4 {
             return Self { w, h, data: vec![0; n] };
@@ -306,12 +318,14 @@ impl StampTex {
             };
             data.push(v as u8);
         }
-        // Contrast stretch so faint textures still read as a stamp.
-        let mn = *data.iter().min().unwrap_or(&0) as f32;
-        let mx = *data.iter().max().unwrap_or(&255) as f32;
-        if mx > mn {
-            for v in data.iter_mut() {
-                *v = (((*v as f32 - mn) * 255.0 / (mx - mn)).round()).clamp(0.0, 255.0) as u8;
+        // Contrast stretch so faint textures still read as a stamp (other importers only).
+        if stretch {
+            let mn = *data.iter().min().unwrap_or(&0) as f32;
+            let mx = *data.iter().max().unwrap_or(&255) as f32;
+            if mx > mn {
+                for v in data.iter_mut() {
+                    *v = (((*v as f32 - mn) * 255.0 / (mx - mn)).round()).clamp(0.0, 255.0) as u8;
+                }
             }
         }
         Self { w, h, data }
