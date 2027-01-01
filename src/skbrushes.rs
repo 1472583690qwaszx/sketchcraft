@@ -25,7 +25,8 @@
 //! | `rotationJitter` | Rotation Randomness | `angle_jitter` (degrees → ±90°×j) |
 //! | `useStrokeTimer` | Continuous airbrush | `continuous` |
 //! | `customBrush` | Brush tip shape/texture | `stamp` image from the pack |
-//! | `mediaType` | Eraser / Smudge / Blur / Sharpen | `blend` (blur & sharpen are approximated) |
+//! | `mediaType` | Eraser / Smudge / Blur / Sharpen | `blend` (`DabBlend::Erase / Smudge / Blur / Sharpen`) |
+//! | `brushParameters.strength` (Blur / Sharpen) | Filter strength | `filter_strength` |
 
 use crate::brush::{BrushParams, DabBlend, StampTex};
 use std::collections::HashMap;
@@ -38,7 +39,8 @@ pub struct ImportedBrush {
     pub group: String,
     pub params: BrushParams,
     pub stamp: Option<Arc<StampTex>>,
-    /// True when the source tool type has no exact equivalent here (Sketchbook Blur / Sharpen).
+    /// True when the source tool type has no exact equivalent here (all Sketchbook media types
+    /// now have a dedicated implementation, so this is kept at `false` for forward compatibility).
     pub approximated: bool,
 }
 
@@ -309,19 +311,33 @@ pub fn params_from_meta(m: &Meta) -> BrushParams {
     let tip_shape = if profile_l == "airbrush" { 3 } else { 0 };
     let hardness = if profile_l == "airbrush" { m.hardness.clamp(0.0, 0.35) } else { m.hardness.clamp(0.0, 1.0) };
 
+    // Media mapping. Sketchbook's Blur / Sharpen are tool presets that filter the paint under
+    // the brush; the engine has matching `Blur` / `Sharpen` dab modes (round-17). Smudge presets
+    // keep the pigment-dragging model, with `strength` as the carry amount.
     let blend = if is_eraser {
         DabBlend::Erase
-    } else if is_smudge || is_blur {
-        // Sketchbook's Blur / Sharpen brushes are tool presets; without dedicated blur/sharpen
-        // tools we import Blur as a soft smudge (marked as approximated) and Sharpen as a hard brush.
+    } else if is_blur {
+        DabBlend::Blur
+    } else if is_sharpen {
+        DabBlend::Sharpen
+    } else if is_smudge {
         DabBlend::Smudge
     } else {
         DabBlend::Paint
     };
-    let smear = if is_smudge || is_blur {
+    let smear = if is_smudge && !is_blur {
         if m.strength > 0.005 { m.strength.clamp(0.15, 1.0) } else { 0.5 }
     } else {
         0.0
+    };
+    // Filter strength for Blur / Sharpen: the pack stores raw tool strengths (Blur 14.3,
+    // Sharpen 2.5); map them onto our 0.25..4 strength scale.
+    let filter_strength = if is_blur {
+        m.strength.clamp(0.5, 4.0)
+    } else if is_sharpen {
+        m.strength.clamp(0.2, 4.0)
+    } else {
+        1.0
     };
 
     let mut p = BrushParams {
@@ -346,10 +362,11 @@ pub fn params_from_meta(m: &Meta) -> BrushParams {
         scatter: 0.0,
         blend,
         smear,
+        filter_strength,
         stabilizer: 0.0,
         taper_in: 0.0,
         taper_out: if m.auto_clean_tip { 0.45 } else { 0.0 },
-        mix: if is_smudge || is_blur { m.blending.clamp(0.0, 0.95) } else { 0.0 },
+        mix: if is_smudge && !is_blur { m.blending.clamp(0.0, 0.95) } else { 0.0 },
         pressure_size_min,
         pressure_alpha_min,
         tip_shape,
@@ -363,16 +380,18 @@ pub fn params_from_meta(m: &Meta) -> BrushParams {
     if p.blend == DabBlend::Smudge && p.size < 16.0 {
         p.size = 16.0;
     }
-    // Keep the approximated flag derivable from the media type on the caller side as well.
-    let _ = (is_sharpen, m.scale_saturation, m.use_marker_blend, m.stroke_opacity_jitter, m.spacing_noise, m.dilution);
+    // Keep the remaining un-mapped Sketchbook fields referenced for clarity (this pack keeps them
+    // at their defaults; documented in CHECK_REPORT ch. 20/21).
+    let _ = (m.scale_saturation, m.use_marker_blend, m.stroke_opacity_jitter, m.spacing_noise, m.dilution);
     p = p.clamped();
     p
 }
 
-/// True when the source brush is a Sketchbook tool preset without a 1:1 equivalent (Blur / Sharpen).
-pub fn is_approximated_media(m: &Meta) -> bool {
-    let l = m.media.to_lowercase();
-    l == "blur" || l == "sharpen"
+/// True when the source brush is a Sketchbook tool preset without a 1:1 equivalent.
+/// Blur / Sharpen gained dedicated `DabBlend::Blur` / `DabBlend::Sharpen` implementations in
+/// round-17, so no media type is approximated any more; the hook stays for future tool types.
+pub fn is_approximated_media(_m: &Meta) -> bool {
+    false
 }
 
 fn find_entry(names: &[String], want: &str) -> Option<String> {

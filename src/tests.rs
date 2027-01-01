@@ -848,17 +848,20 @@ fn skbrushes_maps_rotation_tilt_and_media_like_sketchbook_user_pack() {
     assert!(p.continuous);
     assert!((p.taper_out - 0.45).abs() < 1e-4);
 
-    // Blur approximates to a soft smudge and is flagged; Sharpen is flagged and stays a paint brush.
+    // Blur / Sharpen are real filter brushes now (round-17): dedicated dab modes, strength mapped
+    // onto our 0.25..4 filter scale, no longer flagged as approximated.
     let m = &metas[4];
     let p = crate::skbrushes::params_from_meta(m);
-    assert_eq!(p.blend, DabBlend::Smudge);
-    assert!(crate::skbrushes::is_approximated_media(m));
+    assert_eq!(p.blend, DabBlend::Blur);
+    assert!(!crate::skbrushes::is_approximated_media(m));
     assert!((p.angle - 20.0).abs() < 1e-4);
-    assert!((p.smear - 1.0).abs() < 1e-4, "strength 14.3 clamps to 1: {}", p.smear);
+    assert!((p.filter_strength - 4.0).abs() < 1e-4, "strength 14.3 clamps to 4: {}", p.filter_strength);
+    assert!((p.smear - 0.0).abs() < 1e-4, "blur must not drag pigment like a smudge");
     let m = &metas[5];
     let p = crate::skbrushes::params_from_meta(m);
-    assert_eq!(p.blend, DabBlend::Paint);
-    assert!(crate::skbrushes::is_approximated_media(m));
+    assert_eq!(p.blend, DabBlend::Sharpen);
+    assert!(!crate::skbrushes::is_approximated_media(m));
+    assert!((p.filter_strength - 2.5).abs() < 1e-4, "sharpen strength: {}", p.filter_strength);
     assert!((p.angle - 2.5).abs() < 1e-4);
 
     // Eraser media.
@@ -1688,6 +1691,187 @@ fn rotation_motion_follows_pen_tilt_with_tilt_factor() {
     // Pen upright (tilt = 1) means no tilt direction at all -> identical to the fixed nib.
     let (_, _, upright) = draw(2, 1.0, std::f32::consts::FRAC_PI_2, 4.0);
     assert_eq!(upright.px, flat_layer.px, "upright pen has no tilt azimuth");
+}
+
+#[test]
+fn blur_brush_gaussian_softens_hard_edges() {
+    let (w, h) = (64usize, 64usize);
+    let mut layer = Layer::new("L", w, h);
+    // Opaque white (left) against opaque black (right): a hard vertical edge at x = 32.
+    for y in 0..h {
+        for x in 0..w {
+            let v: u8 = if x < 32 { 255 } else { 0 };
+            tools::write_pixel(&mut layer.px, w, x, y, [v, v, v, 255]);
+        }
+    }
+    let params = BrushParams {
+        blend: DabBlend::Blur,
+        size: 26.0,
+        flow: 0.9,
+        opacity: 1.0,
+        hardness: 0.6,
+        spacing: 0.25,
+        filter_strength: 2.0,
+        ..Default::default()
+    };
+    let ctx = crate::brush::DabCtx { w, h, selection: None, symmetry: false };
+    let mut st = Stroke::new(&params, [0, 0, 0], 1.0, 7, false);
+    st.begin(&mut layer, &ctx, 22.0, 32.0);
+    st.to(&mut layer, &ctx, 42.0, 32.0);
+    st.finish(&mut layer, &ctx);
+    let g = |x: usize, y: usize| layer.px[(y * w + x) * 4];
+    let edge = [g(30, 32), g(31, 32), g(32, 32), g(33, 32)];
+    assert!(
+        edge.iter().any(|&v| v > 20 && v < 235),
+        "edge pixels should turn into intermediate greys after blurring: {edge:?}"
+    );
+    // Outside the stroke's reach the pixels are untouched, and alpha stays fully opaque.
+    assert_eq!(g(2, 2), 255, "far bright pixel untouched");
+    assert_eq!(g(62, 2), 0, "far dark pixel untouched");
+    assert_eq!(layer.px[(32 * w + 32) * 4 + 3], 255, "blur keeps the layer opaque");
+}
+
+#[test]
+fn blur_brush_respects_selection_and_strength() {
+    let (w, h) = (64usize, 64usize);
+    let mut mask = vec![0u8; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            if x >= 32 {
+                mask[y * w + x] = 255;
+            }
+        }
+    }
+    let make = || {
+        let mut layer = Layer::new("L", w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let v: u8 = if x < 32 { 255 } else { 0 };
+                tools::write_pixel(&mut layer.px, w, x, y, [v, v, v, 255]);
+            }
+        }
+        layer
+    };
+    let ctx = crate::brush::DabCtx { w, h, selection: Some(&mask), symmetry: false };
+    // Strong blur inside the right half only.
+    let mut strong = make();
+    let p = BrushParams { blend: DabBlend::Blur, size: 26.0, flow: 0.9, opacity: 1.0, hardness: 0.8, spacing: 0.25, filter_strength: 3.5, ..Default::default() };
+    let mut st = Stroke::new(&p, [0, 0, 0], 1.0, 7, false);
+    st.begin(&mut strong, &ctx, 26.0, 32.0);
+    st.to(&mut strong, &ctx, 44.0, 32.0);
+    st.finish(&mut strong, &ctx);
+    // Left of the selection mask remains a hard edge.
+    assert_eq!(strong.px[(32 * w + 31) * 4], 255, "masked-out side untouched");
+    // A weak strength changes the edge less than a strong one.
+    let mut weak = make();
+    let pw = BrushParams { filter_strength: 0.4, ..p };
+    let mut st = Stroke::new(&pw, [0, 0, 0], 1.0, 7, false);
+    st.begin(&mut weak, &ctx, 26.0, 32.0);
+    st.to(&mut weak, &ctx, 44.0, 32.0);
+    st.finish(&mut weak, &ctx);
+    let edge_delta = |l: &Layer| -> i32 {
+        let mut sum = 0i32;
+        for x in 28..36 {
+            sum += (l.px[(32 * w + x) * 4] as i32 - if x < 32 { 255 } else { 0 }).abs();
+        }
+        sum
+    };
+    assert!(edge_delta(&strong) > edge_delta(&weak), "strong blur should move edge pixels further: strong={} weak={}", edge_delta(&strong), edge_delta(&weak));
+}
+
+#[test]
+fn sharpen_brush_raises_edge_contrast() {
+    let (w, h) = (64usize, 64usize);
+    let mut layer = Layer::new("L", w, h);
+    // Soft horizontal gradient between 100 and 200 around x = 24..40.
+    let orig = |x: usize| -> u8 {
+        let t = ((x as f32 - 24.0) / 16.0).clamp(0.0, 1.0);
+        let s = t * t * (3.0 - 2.0 * t);
+        (100.0 + 100.0 * s) as u8
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let v = orig(x);
+            tools::write_pixel(&mut layer.px, w, x, y, [v, v, v, 255]);
+        }
+    }
+    let before_l = orig(27) as i32;
+    let before_r = orig(37) as i32;
+    let params = BrushParams {
+        blend: DabBlend::Sharpen,
+        size: 26.0,
+        flow: 0.9,
+        opacity: 1.0,
+        hardness: 0.7,
+        spacing: 0.2,
+        filter_strength: 2.5,
+        ..Default::default()
+    };
+    let ctx = crate::brush::DabCtx { w, h, selection: None, symmetry: false };
+    let mut st = Stroke::new(&params, [0, 0, 0], 1.0, 7, false);
+    st.begin(&mut layer, &ctx, 14.0, 32.0);
+    st.to(&mut layer, &ctx, 50.0, 32.0);
+    st.finish(&mut layer, &ctx);
+    let g = |x: usize, y: usize| layer.px[(y * w + x) * 4] as i32;
+    let after_l = g(27, 32);
+    let after_r = g(37, 32);
+    assert!(after_l < before_l, "darker side of the edge deepens: {before_l} -> {after_l}");
+    assert!(after_r > before_r, "lighter side of the edge brightens: {before_r} -> {after_r}");
+    // Away from the stroke nothing changes.
+    assert_eq!(g(2, 2), orig(2) as i32);
+    // Alpha stays opaque (sharpen only touches RGB).
+    assert_eq!(layer.px[(32 * w + 27) * 4 + 3], 255);
+}
+
+#[test]
+fn sharpen_brush_hardens_soft_alpha_edges() {
+    let (w, h) = (64usize, 64usize);
+    let mut layer = Layer::new("L", w, h);
+    let paint = BrushParams { size: 16.0, flow: 1.0, opacity: 1.0, hardness: 0.15, spacing: 0.1, ..Default::default() };
+    let ctx = crate::brush::DabCtx { w, h, selection: None, symmetry: false };
+    let mut st = Stroke::new(&paint, [0, 0, 0], 1.0, 5, false);
+    st.begin(&mut layer, &ctx, 10.0, 32.0);
+    st.to(&mut layer, &ctx, 54.0, 32.0);
+    st.finish(&mut layer, &ctx);
+    let alpha_row = |l: &Layer| -> Vec<u8> { (0..w).map(|x| l.px[(32 * w + x) * 4 + 3]).collect() };
+    // A monotonic ramp sums to the same total variation, so measure how many pixels sit in the
+    // half-transparent transition band instead: a sharper edge has fewer of them.
+    let soft_px = |a: &[u8]| -> usize { a.iter().filter(|&&v| v > 15 && v < 240).count() };
+    let before = alpha_row(&layer);
+    let sharp = BrushParams {
+        blend: DabBlend::Sharpen,
+        size: 20.0,
+        flow: 0.9,
+        opacity: 1.0,
+        hardness: 0.8,
+        spacing: 0.2,
+        filter_strength: 2.0,
+        ..Default::default()
+    };
+    let mut st = Stroke::new(&sharp, [0, 0, 0], 1.0, 5, false);
+    st.begin(&mut layer, &ctx, 10.0, 32.0);
+    st.to(&mut layer, &ctx, 54.0, 32.0);
+    st.finish(&mut layer, &ctx);
+    let after = alpha_row(&layer);
+    assert!(soft_px(&after) < soft_px(&before), "alpha edge should get harder: {} -> {}", soft_px(&before), soft_px(&after));
+    assert!(after[32] >= 250, "stroke centre stays opaque: {}", after[32]);
+    assert_eq!(layer.px[(32 * w + 32) * 4], 0, "black paint stays black");
+}
+
+#[test]
+fn filter_brushes_are_builtin_and_preview_rendered() {
+    let ps = crate::brush::default_presets();
+    let blur = ps.iter().find(|p| p.name == "模糊").expect("模糊 preset");
+    let sharp = ps.iter().find(|p| p.name == "锐化").expect("锐化 preset");
+    assert_eq!(blur.group, "滤镜");
+    assert_eq!(blur.params.blend, DabBlend::Blur);
+    assert_eq!(sharp.params.blend, DabBlend::Sharpen);
+    assert!(crate::brush::preset_groups().contains(&"滤镜"));
+    let pb = crate::brush::preview_stroke(72, 58, &blur.params, [40, 40, 40]);
+    let ps2 = crate::brush::preview_stroke(72, 58, &sharp.params, [40, 40, 40]);
+    // Checkerboard backdrop is opaque and the two filter previews differ from each other.
+    assert_eq!(pb[3], 255);
+    assert_ne!(pb, ps2);
 }
 
 #[test]

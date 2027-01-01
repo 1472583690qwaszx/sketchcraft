@@ -10,6 +10,10 @@ pub enum DabBlend {
     Paint,
     Erase,
     Smudge,
+    /// 模糊笔刷：Gaussian-blurs the pixels under the dab.
+    Blur,
+    /// 锐化笔刷：unsharp-mask sharpening of the pixels under the dab.
+    Sharpen,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -37,6 +41,8 @@ pub struct BrushParams {
     pub blend: DabBlend,
     /// Smudge carry strength for the Smudge tool.
     pub smear: f32,
+    /// Filter strength for Blur / Sharpen brushes (1 = normal, up to 4).
+    pub filter_strength: f32,
     /// Input smoothing (0 = draw exactly under the cursor, 0.95 = heavy lag).
     pub stabilizer: f32,
     /// Taper-in: the stroke starts narrow and reaches full width over this fraction (0 = off).
@@ -128,6 +134,7 @@ impl Default for BrushParams {
             scatter: 0.0,
             blend: DabBlend::Paint,
             smear: 0.0,
+            filter_strength: 1.0,
             stabilizer: 0.0,
             taper_in: 0.0,
             taper_out: 0.0,
@@ -178,6 +185,7 @@ impl BrushParams {
         self.grain_scale = self.grain_scale.clamp(0.4, 8.0);
         self.scatter = self.scatter.clamp(0.0, 1.0);
         self.smear = self.smear.clamp(0.0, 1.0);
+        self.filter_strength = self.filter_strength.clamp(0.0, 4.0);
         self.stabilizer = self.stabilizer.clamp(0.0, 0.95);
         self.taper_in = self.taper_in.clamp(0.0, 1.0);
         self.taper_out = self.taper_out.clamp(0.0, 1.0);
@@ -402,6 +410,9 @@ pub fn default_presets() -> Vec<BrushPreset> {
         // Smudge
         p("涂抹", "涂抹", BrushParams { size: 30.0, flow: 0.65, hardness: 0.35, spacing: 0.06, blend: DabBlend::Smudge, smear: 0.7, ..d() }),
         p("调和笔", "涂抹", BrushParams { size: 40.0, flow: 0.4, hardness: 0.15, spacing: 0.06, blend: DabBlend::Smudge, smear: 0.5, ..d() }),
+        // Filters (Sketchbook-style Blur / Sharpen brushes)
+        p("模糊", "滤镜", BrushParams { size: 50.0, flow: 0.9, hardness: 0.5, spacing: 0.3, blend: DabBlend::Blur, filter_strength: 2.0, ..d() }),
+        p("锐化", "滤镜", BrushParams { size: 40.0, flow: 0.9, hardness: 0.5, spacing: 0.25, blend: DabBlend::Sharpen, filter_strength: 1.8, ..d() }),
     ]
 }
 
@@ -409,7 +420,7 @@ pub fn default_presets() -> Vec<BrushPreset> {
 pub const IMPORTED_GROUP: &str = "导入";
 
 pub fn preset_groups() -> Vec<&'static str> {
-    vec!["铅笔", "马克笔", "墨水", "颜料", "干媒介", "橡皮擦", "涂抹", IMPORTED_GROUP]
+    vec!["铅笔", "马克笔", "墨水", "颜料", "干媒介", "橡皮擦", "涂抹", "滤镜", IMPORTED_GROUP]
 }
 
 /// All visible groups: the built-in ones followed by any extra group names carried by the
@@ -838,6 +849,268 @@ fn smudge_single(
                 px[i + 1] = ng;
                 px[i + 2] = nb;
                 px[i + 3] = na;
+                union(&mut touched, (x, y, x + 1, y + 1));
+            }
+        }
+    }
+    touched
+}
+
+/// Separable Gaussian blur of the layer pixels inside the window `[x0,x1) × [y0,y1)` (expanded by
+/// the kernel margin, clamped to the layer). Returns `(kernel_radius, cols, blurred)` where each
+/// `blurred` entry is premultiplied RGBA in 0..1 and column `j` maps to layer x `x0 + j - k`.
+fn gaussian_window(
+    px: &[u8],
+    w: usize,
+    h: usize,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    sigma: f32,
+) -> (usize, usize, Vec<[f32; 4]>) {
+    let k = ((sigma * 2.5).ceil() as i64).clamp(1, 32);
+    let sigma = sigma.max(0.3);
+    let weights: Vec<f32> = (-k..=k)
+        .map(|i| {
+            let t = i as f32 / sigma;
+            (-0.5 * t * t).exp()
+        })
+        .collect();
+    let sum: f32 = weights.iter().sum::<f32>().max(1e-6);
+    let cols = (x1 - x0) + 2 * k as usize;
+    let rows = y1 - y0;
+    let at = |x: i64, y: i64| -> [f32; 4] {
+        let xx = x.clamp(0, w as i64 - 1) as usize;
+        let yy = y.clamp(0, h as i64 - 1) as usize;
+        let i = (yy * w + xx) * 4;
+        let a = px[i + 3] as f32 / 255.0;
+        [
+            px[i] as f32 / 255.0 * a,
+            px[i + 1] as f32 / 255.0 * a,
+            px[i + 2] as f32 / 255.0 * a,
+            a,
+        ]
+    };
+    // Horizontal pass.
+    let mut hbuf = vec![[0.0f32; 4]; cols * rows];
+    for (ry, y) in (y0..y1).enumerate() {
+        for j in 0..cols {
+            let lx = x0 as i64 + j as i64 - k;
+            let mut acc = [0.0f32; 4];
+            for t in -k..=k {
+                let wt = weights[(t + k) as usize];
+                let c = at(lx + t, y as i64);
+                acc[0] += c[0] * wt;
+                acc[1] += c[1] * wt;
+                acc[2] += c[2] * wt;
+                acc[3] += c[3] * wt;
+            }
+            hbuf[ry * cols + j] = acc;
+        }
+    }
+    // Vertical pass.
+    let mut out = vec![[0.0f32; 4]; cols * rows];
+    let norm = sum * sum;
+    for ry in 0..rows {
+        for j in 0..cols {
+            let mut acc = [0.0f32; 4];
+            for t in -k..=k {
+                let wt = weights[(t + k) as usize];
+                let sy = (ry as i64 + t).clamp(0, rows as i64 - 1) as usize;
+                let c = hbuf[sy * cols + j];
+                acc[0] += c[0] * wt;
+                acc[1] += c[1] * wt;
+                acc[2] += c[2] * wt;
+                acc[3] += c[3] * wt;
+            }
+            out[ry * cols + j] = [acc[0] / norm, acc[1] / norm, acc[2] / norm, acc[3] / norm];
+        }
+    }
+    (k as usize, cols, out)
+}
+
+/// One 模糊 dab: blurs the pixels under the stamp with a Gaussian kernel whose radius scales
+/// with the brush size and 滤镜强度 (`filter_strength`). The blurred pixels are blended back by
+/// the dab's soft coverage × alpha, so the stroke accumulates a real Gaussian blur.
+fn blur_single(
+    layer: &mut Layer,
+    ctx: &DabCtx,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    params: &BrushParams,
+    alpha: f32,
+    angle_rad: f32,
+) -> Option<BBox> {
+    let w = ctx.w;
+    let h = ctx.h;
+    let strength = params.filter_strength.clamp(0.0, 4.0);
+    if strength <= 0.001 || alpha <= 0.0005 {
+        return None;
+    }
+    let r = radius.max(1.0);
+    let aspect = params.roundness.max(0.05);
+    let reach = r + 1.0;
+    let x0 = ((cx - reach).floor() as i64).max(0) as usize;
+    let y0 = ((cy - reach).floor() as i64).max(0) as usize;
+    let x1 = ((cx + reach).ceil() as i64).min(w as i64).max(0) as usize;
+    let y1 = ((cy + reach).ceil() as i64).min(h as i64).max(0) as usize;
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+    let sigma = (r * 0.22 * strength.sqrt()).clamp(0.8, 16.0);
+    let (k, cols, blurred) = gaussian_window(&layer.px, w, h, x0, y0, x1, y1, sigma);
+    let (sin_a, cos_a) = angle_rad.sin_cos();
+    let hd = params.hardness.clamp(0.0, 0.98);
+    let grain = params.grain;
+    let gscale = params.grain_scale;
+    let px = &mut layer.px;
+    let mut touched: Option<BBox> = None;
+    for y in y0..y1 {
+        let ry_idx = y - y0;
+        for x in x0..x1 {
+            if !ctx.allowed(x, y) {
+                continue;
+            }
+            let dx = x as f32 + 0.5 - cx;
+            let dy = y as f32 + 0.5 - cy;
+            let rx = dx * cos_a + dy * sin_a;
+            let ry = -dx * sin_a + dy * cos_a;
+            let d = ((rx * rx + (ry / aspect) * (ry / aspect)) / (r * r)).sqrt();
+            if d > 1.0 {
+                continue;
+            }
+            let t = ((1.0 - d) / (1.0 - hd)).clamp(0.0, 1.0);
+            let mut cov = t * t * (3.0 - 2.0 * t);
+            if grain > 0.0 {
+                cov *= 1.0 - grain * grain_at(x as i32, y as i32, gscale);
+            }
+            let a = (cov * alpha).clamp(0.0, 1.0);
+            if a <= 0.0008 {
+                continue;
+            }
+            let b = blurred[ry_idx * cols + (x - x0) + k];
+            let i = (y * w + x) * 4;
+            let da = px[i + 3] as f32 / 255.0;
+            let dpr = px[i] as f32 / 255.0 * da;
+            let dpg = px[i + 1] as f32 / 255.0 * da;
+            let dpb = px[i + 2] as f32 / 255.0 * da;
+            let oa = b[3] * a + da * (1.0 - a);
+            if oa <= 0.001 {
+                continue;
+            }
+            let or = (b[0] * a + dpr * (1.0 - a)) / oa;
+            let og = (b[1] * a + dpg * (1.0 - a)) / oa;
+            let ob = (b[2] * a + dpb * (1.0 - a)) / oa;
+            let nr = (or.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let ng = (og.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let nb = (ob.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let na = (oa.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            if px[i] != nr || px[i + 1] != ng || px[i + 2] != nb || px[i + 3] != na {
+                px[i] = nr;
+                px[i + 1] = ng;
+                px[i + 2] = nb;
+                px[i + 3] = na;
+                union(&mut touched, (x, y, x + 1, y + 1));
+            }
+        }
+    }
+    touched
+}
+
+/// One 锐化 dab: unsharp-mask sharpening (`dst + amount × (dst − blurred)`) on the
+/// premultiplied RGBA of the pixels under the stamp (alpha included, so antialiased edges of
+/// soft strokes sharpen as well), blended back by the dab coverage.
+fn sharpen_single(
+    layer: &mut Layer,
+    ctx: &DabCtx,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    params: &BrushParams,
+    alpha: f32,
+    angle_rad: f32,
+) -> Option<BBox> {
+    let w = ctx.w;
+    let h = ctx.h;
+    let strength = params.filter_strength.clamp(0.0, 4.0);
+    if strength <= 0.001 || alpha <= 0.0005 {
+        return None;
+    }
+    let r = radius.max(1.0);
+    let aspect = params.roundness.max(0.05);
+    let reach = r + 1.0;
+    let x0 = ((cx - reach).floor() as i64).max(0) as usize;
+    let y0 = ((cy - reach).floor() as i64).max(0) as usize;
+    let x1 = ((cx + reach).ceil() as i64).min(w as i64).max(0) as usize;
+    let y1 = ((cy + reach).ceil() as i64).min(h as i64).max(0) as usize;
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+    let sigma = (r * 0.10 * strength.sqrt()).clamp(0.6, 4.0);
+    let (k, cols, blurred) = gaussian_window(&layer.px, w, h, x0, y0, x1, y1, sigma);
+    let amount = (0.45 + 0.55 * strength).min(2.6);
+    let (sin_a, cos_a) = angle_rad.sin_cos();
+    let hd = params.hardness.clamp(0.0, 0.98);
+    let px = &mut layer.px;
+    let mut touched: Option<BBox> = None;
+    for y in y0..y1 {
+        let ry_idx = y - y0;
+        for x in x0..x1 {
+            if !ctx.allowed(x, y) {
+                continue;
+            }
+            let dx = x as f32 + 0.5 - cx;
+            let dy = y as f32 + 0.5 - cy;
+            let rx = dx * cos_a + dy * sin_a;
+            let ry = -dx * sin_a + dy * cos_a;
+            let d = ((rx * rx + (ry / aspect) * (ry / aspect)) / (r * r)).sqrt();
+            if d > 1.0 {
+                continue;
+            }
+            let t = ((1.0 - d) / (1.0 - hd)).clamp(0.0, 1.0);
+            let cov = t * t * (3.0 - 2.0 * t);
+            let a = (cov * alpha).clamp(0.0, 1.0);
+            if a <= 0.0008 {
+                continue;
+            }
+            let i = (y * w + x) * 4;
+            // Work in premultiplied RGBA: soft brush edges on transparent layers live in the
+            // alpha channel (e.g. black paint has RGB 0 everywhere), so the alpha edge must be
+            // sharpened too or the unsharp mask would be a no-op on antialiased strokes.
+            let da = px[i + 3] as f32 / 255.0;
+            let dpr = px[i] as f32 / 255.0 * da;
+            let dpg = px[i + 1] as f32 / 255.0 * da;
+            let dpb = px[i + 2] as f32 / 255.0 * da;
+            if da <= 0.002 && dpr <= 0.002 && dpg <= 0.002 && dpb <= 0.002 {
+                continue;
+            }
+            let b = blurred[ry_idx * cols + (x - x0) + k];
+            let spr = (dpr + amount * (dpr - b[0])).clamp(0.0, 1.0);
+            let spg = (dpg + amount * (dpg - b[1])).clamp(0.0, 1.0);
+            let spb = (dpb + amount * (dpb - b[2])).clamp(0.0, 1.0);
+            let sa = (da + amount * (da - b[3])).clamp(0.0, 1.0);
+            // Blend the sharpened result back by the dab coverage × alpha.
+            let npr = dpr + (spr - dpr) * a;
+            let npg = dpg + (spg - dpg) * a;
+            let npb = dpb + (spb - dpb) * a;
+            let na = da + (sa - da) * a;
+            let (nr, ng, nb, na8) = if na <= 0.002 {
+                (0u8, 0u8, 0u8, 0u8)
+            } else {
+                (
+                    ((npr / na).clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+                    ((npg / na).clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+                    ((npb / na).clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+                    (na.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+                )
+            };
+            if px[i] != nr || px[i + 1] != ng || px[i + 2] != nb || px[i + 3] != na8 {
+                px[i] = nr;
+                px[i + 1] = ng;
+                px[i + 2] = nb;
+                px[i + 3] = na8;
                 union(&mut touched, (x, y, x + 1, y + 1));
             }
         }
@@ -1499,6 +1772,8 @@ impl Stroke {
                         Some(s) => smudge_single(layer, ctx, cx, cy, r, params, s, angle),
                         None => None,
                     },
+                    DabBlend::Blur => blur_single(layer, ctx, cx, cy, r, params, alpha, angle),
+                    DabBlend::Sharpen => sharpen_single(layer, ctx, cx, cy, r, params, alpha, angle),
                 }
             };
             if let Some(b) = paint(px, py, shift) {
@@ -1613,6 +1888,23 @@ pub fn preview_brush(w: usize, h: usize, params: &BrushParams, rgb: [u8; 3], sta
         }
         s.finish(&mut layer, &ctx);
         return layer.px;
+    }
+
+    if matches!(blend, DabBlend::Blur | DabBlend::Sharpen) {
+        // Light checkerboard so the blur / sharpen effect is visible in the thumbnail.
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                let tile = ((x / 7) + (y / 7)) % 2 == 0;
+                let v = if tile { 226 } else { 250 };
+                layer.px[i] = v;
+                layer.px[i + 1] = v;
+                layer.px[i + 2] = v;
+                layer.px[i + 3] = 255;
+            }
+        }
+        pr.opacity = 1.0;
+        pr.flow = 0.95;
     }
 
     let mut s = Stroke::new(&pr, rgb, 1.0, 7, false);

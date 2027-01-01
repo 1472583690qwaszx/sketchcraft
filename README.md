@@ -439,3 +439,28 @@ cargo test --release                          # 108 项内核测试
   - `dynamics.rs`：CSP 式控制源曲线（6 通道 × 笔压/倾斜/速度/随机），控制源设置对话框。
   - `skbrushes.rs`（round-16 重写）：Sketchbook `.skbrushes` 参数完整导入——动态分组、Rotation（角度 / 随笔画 / 随倾斜）、tiltFactor、Flow/Opacity 双范围、opacity/radius/rotation jitter、squish、hardness/profile、涂抹/橡皮/Blur/Sharpen 近似标记、continuous 与自动收笔。
   - `brush.rs`：新增 `rotation_motion`、`tilt_factor` 与倾斜旋转落点逻辑；`preset_groups_with` 动态分组。
+
+## round-17：真实模糊 / 锐化滤镜笔刷（Sketchbook Blur / Sharpen 不再近似）
+
+### 引擎（`brush.rs`）
+- `DabBlend` 新增 `Blur`、`Sharpen`；`BrushParams` 新增 `filter_strength`（0..4，默认 1.0，`brushes.json` 向后兼容）。
+- **`blur_single`**：对落点区域做可分离高斯模糊（`gaussian_window`，σ 随笔刷直径与滤镜强度变化，上限 16 px；核半径 2.5σ 上限 32 px；边界按画布边缘钳制；预乘 RGBA 计算），再按「笔尖覆盖度 × 流量/不透明度/压力」混回画布，多次落点可累积成真正的模糊笔触。
+- **`sharpen_single`**：反锐化掩模 `dst + amount × (dst − blurred)`（amount = 0.45 + 0.55 × 强度），在**预乘 RGBA（含 alpha）**上计算后解预乘写回，所以：
+  - 不透明彩稿上提高边缘对比；
+  - 透明图层上柔边笔迹的 alpha 边缘也会变硬（纯黑笔迹 RGB 全 0 不会锐化无效）。
+- 选区 `ctx.allowed`、旋转/椭圆笔尖、对称、颗粒与压力流量等管线同涂抹/绘制一致。
+
+### 界面与预设
+- 内置预设新增 **「滤镜」** 分组：**模糊**（50 px / 间距 0.3 / 强度 2.0）、**锐化**（40 px / 间距 0.25 / 强度 1.8）；画笔库/左栏缩略图对滤镜笔刷以浅色棋盘格为底显示模糊/锐化效果。
+- 画笔调制 ▸ 基本页 ▸「笔触」在 Blur / Sharpen 时显示 **滤镜强度** 滑条（0.2..4.0）。
+- 画笔库选择 Blur / Sharpen 预设时工具切到画笔（由落点模式过滤像素，不改动当前颜色）。
+
+### Sketchbook 导入（`skbrushes.rs`）
+- `mediaType=blur` → `DabBlend::Blur`、`mediaType=sharpen` → `DabBlend::Sharpen`（不再是涂抹/硬画笔近似）。
+- `brushParameters.strength` → `filter_strength`：Blur 14.3 → 4.0（夹取），Sharpen 2.5 → 2.5。
+- `is_approximated_media` 恒为 `false`：导入 `基本.skbrushes` 的 toast 只提示 21 支 / 11 支带笔尖图案，不再提示「模糊/锐化为近似实现」。
+
+### 验证
+- 单测 **113 passed**（新增 5 项）：`blur_brush_gaussian_softens_hard_edges`、`blur_brush_respects_selection_and_strength`、`sharpen_brush_raises_edge_contrast`、`sharpen_brush_hardens_soft_alpha_edges`、`filter_brushes_are_builtin_and_preview_rendered`；`skbrushes` 映射测试更新 Blur/Sharpen 断言。
+- 实机走查（`checks/round-17/` 12 张）：滤镜组与参数（模糊 2.00）、波浪底稿 → 模糊横扫（交叉处出现柔化带）→ 锐化横扫（沿笔画带 2,620 像素变化）、导入基本包（无近似提示、Blur 滤镜强度 4.00 / Sharpen 2.50）、导入 Blur 在画布上实画、重启后「基本」21 支仍在。
+- 构建：Linux **16,012,856 B** / Windows **18,603,520 B**；契约 Linux 1280×860 / 2948 色，Wine 1280×860 / 2920 色。

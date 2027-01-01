@@ -513,7 +513,8 @@ impl SketchApp {
         self.tool = match self.presets[i].params.blend {
             crate::brush::DabBlend::Erase => Tool::Eraser,
             crate::brush::DabBlend::Smudge => Tool::Smudge,
-            crate::brush::DabBlend::Paint => Tool::Brush,
+            // Blur / Sharpen brushes are applied with the Brush tool (the dab mode filters pixels).
+            crate::brush::DabBlend::Paint | crate::brush::DabBlend::Blur | crate::brush::DabBlend::Sharpen => Tool::Brush,
         };
         self.crop_rect = None;
         let g = self.presets[i].group.clone();
@@ -873,6 +874,9 @@ impl SketchApp {
                                     slider_row(ui, "颜料浓度", "CSP 颜料浓度：在空白处保持半透明、在已有颜色上正常覆盖", &mut params.mix_density, 0.0..=1.0, false, &mut changed);
                                     if params.blend == crate::brush::DabBlend::Smudge {
                                         slider_row(ui, "涂抹强度", "拖动颜料的力度", &mut params.smear, 0.05..=1.0, false, &mut changed);
+                                    }
+                                    if matches!(params.blend, crate::brush::DabBlend::Blur | crate::brush::DabBlend::Sharpen) {
+                                        slider_row(ui, "滤镜强度", "模糊 / 锐化笔刷的作用强度", &mut params.filter_strength, 0.2..=4.0, false, &mut changed);
                                     }
                                 });
                                 ui.horizontal(|ui| {
