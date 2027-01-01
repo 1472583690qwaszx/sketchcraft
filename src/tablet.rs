@@ -12,6 +12,10 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering};
 /// Latest device pressure encoded as `round(p * 10000)`; `-1` = no pen data.
 static PRESSURE: AtomicI32 = AtomicI32::new(-1);
 
+/// Latest pen tilt in degrees ×100 (x = left/right, y = front/back); `i32::MIN` = no tilt data.
+static TILT_X: AtomicI32 = AtomicI32::new(i32::MIN);
+static TILT_Y: AtomicI32 = AtomicI32::new(i32::MIN);
+
 /// True once a tablet / pen source has reported at least one pressure value since launch.
 static SEEN: AtomicBool = AtomicBool::new(false);
 
@@ -113,6 +117,35 @@ pub fn device_pressure() -> Option<f32> {
     }
 }
 
+/// Record the pen tilt in degrees (Linux: ABS_TILT_X/Y, Windows: POINTER_PEN_INFO tiltX/tiltY).
+pub fn set_device_tilt(x_deg: f32, y_deg: f32) {
+    TILT_X.store((x_deg.clamp(-90.0, 90.0) * 100.0) as i32, Ordering::Relaxed);
+    TILT_Y.store((y_deg.clamp(-90.0, 90.0) * 100.0) as i32, Ordering::Relaxed);
+    SEEN.store(true, Ordering::Relaxed);
+}
+
+/// Forget the current tilt (pen lifted / left proximity).
+pub fn clear_device_tilt() {
+    TILT_X.store(i32::MIN, Ordering::Relaxed);
+    TILT_Y.store(i32::MIN, Ordering::Relaxed);
+}
+
+/// Latest pen tilt in degrees `(x, y)` if the device reports one (uses `set_device_tilt`).
+pub fn device_tilt() -> Option<(f32, f32)> {
+    let x = TILT_X.load(Ordering::Relaxed);
+    let y = TILT_Y.load(Ordering::Relaxed);
+    if x == i32::MIN && y == i32::MIN {
+        None
+    } else {
+        Some((x as f32 / 100.0, y as f32 / 100.0))
+    }
+}
+
+/// Whether the device has reported tilt during this session.
+pub fn tilt_seen() -> bool {
+    TILT_X.load(Ordering::Relaxed) != i32::MIN || TILT_Y.load(Ordering::Relaxed) != i32::MIN
+}
+
 /// Record that a pen event was observed (called by the egui Touch-force path on Windows).
 pub fn note_seen() {
     SEEN.store(true, Ordering::Relaxed);
@@ -153,6 +186,9 @@ mod linux {
             .spawn(|| {
                 if let Some((mut file, max)) = open_pen_device() {
                     let mut buf = [0u8; 24];
+                    let mut tilt_x = 0.0f32;
+                    let mut tilt_y = 0.0f32;
+                    let mut tilt_known = false;
                     loop {
                         // read_exact handles partial reads; on device unplug it errors and we stop.
                         if file.read_exact(&mut buf).is_err() {
@@ -168,11 +204,26 @@ mod linux {
                                         super::set_device_pressure(None);
                                     }
                                 }
+                                PenEvent::TiltX(v) => {
+                                    tilt_x = v as f32;
+                                    tilt_known = true;
+                                    super::set_device_tilt(tilt_x, tilt_y);
+                                }
+                                PenEvent::TiltY(v) => {
+                                    tilt_y = v as f32;
+                                    tilt_known = true;
+                                    super::set_device_tilt(tilt_x, tilt_y);
+                                }
                                 PenEvent::Lift => {
                                     super::set_device_pressure(None);
                                     super::note_button(0, false);
                                     super::note_button(1, false);
                                     super::ERASER_TIP.store(false, Ordering::Relaxed);
+                                    if tilt_known {
+                                        tilt_x = 0.0;
+                                        tilt_y = 0.0;
+                                        super::set_device_tilt(0.0, 0.0);
+                                    }
                                 }
                                 PenEvent::Button(i, down) => super::note_button(i, down),
                                 PenEvent::Rubber(on) => {
@@ -193,6 +244,9 @@ mod linux {
     /// Decode one 64-bit little-endian `struct input_event` record.
     pub enum PenEvent {
         Pressure(i32),
+        /// ABS_TILT_X / ABS_TILT_Y value in degrees (wacom: -64..63).
+        TiltX(i32),
+        TiltY(i32),
         Lift,
         /// Side button `i` (0 = BTN_STYLUS 第一侧键, 1 = BTN_STYLUS2 第二侧键) pressed/released.
         Button(u8, bool),
@@ -211,6 +265,8 @@ mod linux {
         const EV_ABS: u16 = 3;
         const EV_KEY: u16 = 1;
         const ABS_PRESSURE: u16 = 0x18;
+        const ABS_TILT_X: u16 = 0x1a;
+        const ABS_TILT_Y: u16 = 0x1b;
         const BTN_TOOL_PEN: u16 = 0x140;
         const BTN_TOOL_RUBBER: u16 = 0x141;
         const BTN_TOUCH: u16 = 0x14a;
@@ -218,6 +274,8 @@ mod linux {
         const BTN_STYLUS2: u16 = 0x14c;
         match (ty, code) {
             (EV_ABS, ABS_PRESSURE) => Some(PenEvent::Pressure(val)),
+            (EV_ABS, ABS_TILT_X) => Some(PenEvent::TiltX(val)),
+            (EV_ABS, ABS_TILT_Y) => Some(PenEvent::TiltY(val)),
             (EV_KEY, BTN_TOOL_PEN) | (EV_KEY, BTN_TOUCH) if val == 0 => Some(PenEvent::Lift),
             (EV_KEY, BTN_STYLUS) => Some(PenEvent::Button(0, val != 0)),
             (EV_KEY, BTN_STYLUS2) => Some(PenEvent::Button(1, val != 0)),
@@ -319,4 +377,18 @@ mod linux {
 #[cfg(target_os = "linux")]
 pub fn linux_pick_pen_device(proc_text: &str) -> Option<String> {
     linux::pick_pen_device(proc_text)
+}
+
+/// Test hook: decode one evdev `input_event` record and tag the parsed variant.
+#[cfg(target_os = "linux")]
+pub fn linux_parse_event_for_test(b: &[u8]) -> Option<&'static str> {
+    match linux::parse_input_event(b)? {
+        linux::PenEvent::Pressure(_) => Some("pressure"),
+        linux::PenEvent::TiltX(_) => Some("tilt_x"),
+        linux::PenEvent::TiltY(_) => Some("tilt_y"),
+        linux::PenEvent::Lift => Some("lift"),
+        linux::PenEvent::Button(_, _) => Some("button"),
+        linux::PenEvent::Rubber(_) => Some("rubber"),
+        linux::PenEvent::Ignore => Some("ignore"),
+    }
 }

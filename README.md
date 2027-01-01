@@ -3,13 +3,15 @@
 纯 Rust 桌面绘画软件（clean-room 重建，灵感来自 Sketchbook Pro 的工作流，不包含其任何代码或素材）。
 渲染与界面：`eframe/egui 0.32`（glow + x11）；图像：`image 0.25`（PNG/JPEG/TIFF）；文字：`fontdue 0.9`；压缩包：`zip 2`（deflate）。
 
+> 开源说明：本项目为 **MIT** 许可（见 `LICENSE`），采用 clean-room 方式编写，不包含 Sketchbook Pro / Clip Studio Paint 的任何代码、图标或笔刷素材。字体 `DejaVuSans*.ttf`（DejaVu Fonts License）与 `DroidSansFallbackFull.ttf`（Apache 2.0）因体积较大不纳入仓库：首次 `cargo build` 时 `build.rs` 会从系统字体目录拷贝或自动下载到 `assets/`（也可手动下载，见 `build.rs` 中的地址）。
+
 ## 构建与运行
 
 ```bash
 cargo build --release
 ./target/release/sketchcraft                 # 正常启动（默认 1280×860 窗口）
 ./target/release/sketchcraft --screenshot out.png   # 约 120 帧后保存窗口 PNG 并退出，不抢焦点
-cargo test --release                          # 78 项内核测试
+cargo test --release                          # 108 项内核测试
 ```
 
 ## 架构（`src/`）
@@ -23,6 +25,9 @@ cargo test --release                          # 78 项内核测试
 | `history.rs` | 撤销/重做栈（32 步）：局部像素矩形差异 + 结构快照 |
 | `fonts.rs` | DejaVu Sans 文本光栅化 + UI 字体回退 |
 | `io.rs` | PNG/TIFF 导出、PNG/JPEG/TIFF 导入、`.skcraft` 工程（`SKCRAFT1` 魔数 + JSON 头 + 每层 PNG） |
+| `dynamics.rs` | CSP 式「影响源 / 动态设置」：6 通道 × 4 来源（笔压/倾斜/速度/随机）各 16 点单调样条曲线、多源乘积，旧参数到曲线的等价换算 |
+| `ring.rs` | 首选项 ▸ 环形菜单：38 个图标 + 49 条命令 + 8 槽自定义绑定 |
+| `brushstore.rs` | 用户画笔库持久化（`brushes.json`）：导入/新建画笔、位图笔尖 Base64、内置预设覆盖与删除、原子写与损坏容错 |
 | `store.rs` | 本地数据目录（`SKETCHCRAFT_DATA_DIR` / `$XDG_DATA_HOME/sketchcraft` / `~/.local/share/sketchcraft`，Windows 为 `%APPDATA%\Sketchcraft`）：自动保存快照与最近文件列表 |
 | `skbrushes.rs` | `.skbrushes` 笔刷包导入：ZIP 读取、XML 清单解析（名称/参数/印章引用）、PNG/TIFF 印章解码与覆盖图生成 |
 | `brushimport.rs` | 其他绘画软件笔刷导入：Photoshop `.abr`（v6/v7 的 `samp` 采样笔尖，raw / PackBits 行压缩，8/16 位）、Clip Studio Paint `.sut`（SQLite 包内嵌 PNG 笔尖提取）、GIMP `.gbr`（灰度掩码 + 间距）、SAI2/CSP 通用笔尖位图（`.bmp/.png/.jpg/.tif`，按覆盖度采样）、以及统一分派 `import_file()`（`.skbrushes`/`.skbrush` 交给 `skbrushes.rs`），超大笔尖自动缩到 512 px |
@@ -276,3 +281,161 @@ cargo test --release                          # 78 项内核测试
 - `cargo build --release`：Linux 15,534,968 B；Windows x86_64-pc-windows-gnu 18,210,816 B，0 错误。
 - `--screenshot` 契约：Linux 退出码 0 / 1280×860 / **2957 色**；Wine 运行 Windows exe 退出码 0 / 1280×860 / **2950 色**。
 - Xvfb :97 + xdotool 走查 24 张证据：`checks/round-12/01…22 + contract-linux.png + windows-wine.png`。
+
+## round-13：触控笔轮盘修复 · 柳叶笔实时轨迹 · 稳定器收尾 · CSP 笔刷引擎扩充 · 透视/自定义变形与性能 · 环形菜单自定义
+
+### 触控笔右键轮盘：闪烁 / 卡死 / 无法点击修复
+- 根因：`pen_right_latch`（触控笔侧键合成的右键）只置位、从未清零 —— 每帧 `secondary_pressed` 都为真，环形菜单「每帧被关闭 → 下一帧又被重新打开」，整幅画布逐帧重绘造成闪烁与假死；同时 `sticky` 分支每帧 `request_repaint()` 也让轮盘开启期间持续满帧重绘。
+- 修复：`handle_canvas` 用 `std::mem::take` **一次性消费**右键边沿；`sec_armed` 状态新增「笔尖/左键直接点击槽位」；悬停变化时才请求重绘（`hover_changed`），sticky 轮盘与标记轮盘不再空转重绘；触控笔在轮盘内点击槽位即可执行（`02-ring-rightclick.png`、`03-ring-slot-action.png`，开启期间进程 CPU 0%）。
+
+### 柳叶笔：实时轨迹预览
+- 拖动画轮廓时在画布叠加层实时绘制 **闭合描边 + 半透明填充预览 + 起点圆点 + 橡皮筋回连线 + 「柳叶笔 · N 个点 · 松开填充」提示**（`09-lasso-live.png`），松开后调用同一 `fill_polygon_aa` 抗锯齿填充，结果与预览一致（`10-lasso-filled.png`）。
+- 新增 `tools::triangulate_polygon`（耳切三角化，≤96 顶点降采样）供预览填充；柳叶笔/套索不再被标尺/椭圆辅助线吸附，保证所见即所得。
+
+### 稳定器：快速曲线「尾巴拉成直线」修复
+- 重写 `gesture::Stabilizer::catch_up`：松手时不再把终点反复压入窗口做加权平均（那等价于从滞后笔尖向终点拉一条**直线弦**），而是沿 **仍队列中的真实原始采样折线** 从滞后笔尖走到释放点，按 0.75–2.5 px 步距补点；曲线尾部因此贴合手绘弧线。
+- 新增单测 `stabilizer_fast_curve_tail_follows_arc_not_straight_chord`（8 段快速 1/4 圆弧，尾部偏离弧线 < 22% 半径；直线弦会偏 29%）与 `stabilizer_plus_taper_tail_stays_on_curve_in_pixels`（开稳定器 + 收笔收尖的真实落墨像素全部落在弧线 ±24 px 内，直线尾会偏 ~46 px）。
+
+### 画笔引擎与设置：全面向 CSP 靠拢（依据 CSP 官方/教程参数语义）
+- 资料要点：CSP 的「底子混色」包含 **颜料量**（与已有颜色的 RGB 混合）、**颜料浓度**（与已有透明度的混合，空白处保持透明）、**色延伸**；「笔刷浓度」= 单个笔尖的颜料量（其他软件叫流量），可「**依间距调整笔刷浓度**」避免重叠处越描越浓；还有 **笔压曲线**、**消除锯齿**（固定像素羽化，与硬度按尺寸缩放不同）、**笔尖形状/笔刷前端**、**速度动态**、**抖动修正**。
+- `BrushParams` 新增：`tip_shape`（0 圆 / 1 方 / 2 毛刷粗糙边 / 3 喷枪柔边）、`antialias`（消除锯齿）、`pressure_curve`（笔压曲线指数 0.25–4.0）、`mix_density`（颜料浓度）、`density_by_spacing`（依间距调整笔刷浓度，用 `1-(1-a)^(1/n)` 反推单落点 alpha 使叠加后收敛到设定浓度）；`blend_mode` 新增 4 = 加算。
+- 画笔调制窗口（「画笔」完整窗）：基本页新增 笔尖形状 / 消除锯齿 / 混色（颜料量）/ 颜料浓度，原「流量」更名「笔刷浓度」；高级页新增 **可拖拽的笔压曲线图**（横轴输入笔压、纵轴输出强度，实时显示指数）+ 依间距调整笔刷浓度 + 加算混合（`07-brush-basic.png`、`08-brush-adv-curve.png`）。
+- 单测 `brush_csp_additions_tip_shape_density_curve_blend`、`triangulate_concave_polygon_matches_shoelace_area`。
+
+### 移动变形工具：透视变形 + 自定义变形 + 性能
+- **三种变形模式**（浮动操作条「变形模式：自由 / 透视 / 自定义」）：`自由` 仿射（移动/缩放/旋转/翻转）；`透视` 四角独立 + **投影单应（homography）** 逆映射；`自定义` 四角独立 + **双线性（inverse bilinear）** 任意扭曲；模式间切换保持当前形状（四角↔仿射互推），四角模式支持拖角、整体平移、绕质心旋转、翻转（`11-transform-free.png`、`12-transform-perspective.png`、`13-transform-custom.png`、`14-transform-applied.png`）。
+- **性能**：预览只重算目标 AABB、逐行增量逆映射（无逐像素除法）、只恢复上一帧脏矩形（不再整层拷贝/清零）、只标脏新旧矩形并集；`sync_texture` 改为 **`set_partial` 局部上传**（不再每帧整幅 matte + 全纹理上传）。2400×1600 文档、800×600 内容块实测：仿射 **20.2 ms/帧**、透视 **16.8 ms/帧**（单测 `transform_preview_frame_is_fast_on_large_document` 输出）。
+- 新增 `tools::blit_affine / blit_quad / restore_layer_rect`，单测 `perspective_and_custom_quad_transforms_warp_correctly`、`incremental_preview_restores_previous_frame_only`。
+
+### 环形菜单自定义（首选项 ▸ 环形菜单）
+- 新模块 `ring.rs`：38 个图标 + 49 条命令（文件/编辑/视图/工具/窗口 五组）与出厂 8 槽布局；`RingSlot { cmd, icon }` 存入 `settings.json`（`Settings.ring_slots`，8 槽规范化、未知命令/图标回退）。
+- 首选项窗口改为标签页「常规 / 环形菜单」；环形菜单页 = **8 位置环形选择器**（点击选中，带图标与序号）+ 当前槽信息（清除 / 执行测试）+ **图标调色板** + **分组命令列表**（点击绑定，自动采用该命令默认图标，除非已自定义）+ 重置 / 确定 / 取消（`04-prefs-ring-tab.png`、`05-prefs-ring-bound.png`、`06-prefs-ring-test.png`）。
+- 画布上的展开环渲染与执行改为读取绑定（`run_ring_action → run_ring_cmd`）：槽位显示自定义图标，悬停显示「命令（快捷键）」。
+- 单测：`ring.rs` 内 3 项（出厂 8 槽合法、规范化修复、设置往返）；`cargo test` 共 **88 passed / 0 failed**。
+- 构建：Linux 15,647,936 B；Windows 18,384,896 B。契约：Linux 2954 色 / Wine 2950 色。证据：`checks/round-13/` 15 张。
+
+## round-14：CSP「影响源 / 动态设置」曲线系统 · 倾斜/速度/随机控制源 · 画面尺寸/连续喷绘/散布方向/颜色变化/水彩边界
+
+### 资料研究：CSP「影响源（动态设置）」原理
+- CSP 每个可被动态控制的参数（笔刷尺寸、不透明度、笔刷浓度、散布、角度、混色等）都有自己的 **影响源**（官方中文版叫「影响源」，繁体/旧版叫「动态设置」）。每个通道可勾选最多 4 种输入源：
+  - **笔压**：横轴 0%→100% 笔压；只有「最小值」（最大值恒 100%）。
+  - **倾斜**：横轴 左=水平 0 → 右=垂直 1；有最小值 + 最大值（上限可到 **200%**，所以垂直握笔可比设定尺寸更粗）。
+  - **速度**：横轴 静止 0 → 高速 1；有最小值 + 最大值（同样可超过 100%）；曲线从左上到右下 = 越快越细，左下到右上 = 越快越粗。
+  - **随机**：每次落点重新取 0..1 随机值，只有最小值。
+- 曲线图是 0..1 → 0..1 的折线/样条，**最多 16 个控制点**：点空白加控制点、拖动移动、拖出图外删除；多个源同时启用时，通道输出按 **乘积** 叠加：`factor = Π (min + (max − min) · curve(input))`。
+- 只要某通道勾选了任一来源，该通道就由控制源接管，旧的「单字段」压感/速度公式不再参与；未勾选的通道沿用旧公式。这正是 CSP 的实际行为（动态开启后，基础滑条成为曲线的最小值）。
+
+### 数据模型与数学（`dynamics.rs`，768 行，含 6 项单测）
+- `Curve`：`[CurvePoint; 16] + n`（可 `Copy`，避免每落点分配）；求值用 **单调三次 Hermite（Fritsch–Carlson 限幅）**，无过冲，随输入单调变化；`from_power(e)` 把 round-13 的压感曲线指数等价转成采样曲线；`line(y0,y1)` 生成正/反斜线（速度变细 / 变粗）。
+- `DynChannel { on: [bool;4], min: [f32;4], max: [f32;4], curve: [Curve;4] }`：`source_value = min + (max − min)·curve(input)`；`factor_with` 对启用的源逐个相乘，随机源以闭包惰性抽取。
+- `BrushDynamics { size, opacity, density, scatter, angle, mix }`（6 通道）：`from_legacy(...)` 把 round-12/13 的旧参数等价展开（笔压 → `min=压感下限` + `x^pressure_curve`；速度 → `min=1−0.6·speed_size` + 反斜线），让对话框一打开就反映当前笔刷行为，也作为兼容性测试的基准。
+- `BrushParams.dyns` 纳入 `clamped()` 规范化，随画笔预设持久化（`serde` 用 `[[x,y],…]` 表示曲线点，未知/越界值自动修复）。
+
+### 引擎接管与像素级兼容（`brush.rs`）
+- `one_dab` 中每个受控通道：`any_on()` 为真则用 `dyns.<ch>.factor_with(...)`，否则沿用旧公式；`speed_scale`（速度补偿 0.25–4.0 倍）先缩放速度输入；倾斜输入来自 `Stroke.tilt`（垂直度 0..1）与 `tilt_dir`。
+- 压力仍先经 `pressure_curve` 整形再喂给笔压源（横轴）；`random` 只在启用时调用 `rng.f32()`，**不改变未启用时的随机数序列** → 旧笔刷落墨逐像素不变（单测 `dynamics_from_legacy_matches_legacy_rendering` 四组参数误差 < 6%）。
+- 角度通道：`angle += (factor − 0.5)·2π`（即 0.5 为不转、1.0 转半圈）；散布通道：`scatter × factor`；混色通道：`mix × factor`。
+
+### 倾斜输入（Linux evdev / Windows WM_POINTER / 模拟）
+- `tablet.rs`：新增 `ABS_TILT_X(0x1a)/ABS_TILT_Y(0x1b)` 解析（度，±90），静态 `device_tilt()` 状态；笔离开（Lift）归零。
+- `pen_win.rs`：`POINTER_PEN_INFO.penMask` 位 `0x10/0x20` 时读取 `tilt_x/tilt_y` 写入同一静态状态。
+- `app.rs`：`effective_tilt()` 把倾斜向量换算成 `(垂直度 = 1 − min(‖tilt‖,89)/90, 方位角 = atan2(y,x))`；鼠标或未上报 = `(1.0, 0)`（水平，与 CSP 一致：无倾斜时按水平处理）。
+- 首选项 ▸ 触控笔：显示设备实时倾斜，另加「测试倾斜（垂直度）」滑条模拟，用于无板环境验证（`05-prefs-tilt-sim.png`）。
+- 单测 `tilt_device_roundtrip_and_evdev_parse`。
+
+### 控制源设置对话框（`win_dyn_editor`，仿 CSP 布局）
+- 从画笔调制窗口点击参数标签右侧的 26×18 **曲线图标按钮**打开（对应 CSP 的「影响源」按钮）；标题「〈参数名〉控制源设置」，副标题给出该通道说明。
+- 上部 4 行源：勾选框 + 图标（笔/倾/速/随）+ 名称 + 最小值%（倾斜/速度还有最大值%，上限 200%）；
+- 下部 3 张 **可交互曲线图**（笔压 / 倾斜 / 速度）：4×4 网格、轴标注（「0% / 笔压 / 100%」「水平 / 倾斜 / 垂直」「静止 / 速度 / 高速」、纵轴「输出 100% / 0%」）；点击空白加点（最多 16 点，靠近已有点 2% 内则选中）、拖动移动（内点不能越过邻点，端点横坐标固定）、拖出图外删除（端点不可删）；当前选中的点画框；未启用的源灰显不可编辑。
+- 预设按钮：「还原直线」；速度图另有「左上→右下（越快越细）」；倾斜图另有「水平→粗」（反斜线 + min 100% / max 200%）。底部：确定（强调色）/ 取消 / 全部还原为初始值；确定写回当前预设并 toast「已应用控制源设置」，取消 toast「已取消控制源设置」。
+
+### 画笔调制窗口接入（`windows.rs`）
+- 基本页：大小（重压）、不透明度（重压）、笔刷浓度、混色（颜料量）、角度、散布 六行均改为带控制源按钮的滑条——点标签右侧按钮打开对应通道对话框；笔压被接管后隐藏旧的「轻压」滑条，改为提示「由控制源设置接管」；「压力」小节下新增复选框 **以画面尺寸指定**、**最低 1 像素**（默认开：半径下限 0.5 px；关掉后允许 0.12 px 超细线）。
+- 高级页：旧的「压力→大小 / 压力→∞不透明度 / 压力大小下限 / 压力浓度下限 / 速度→大小 / 速度→不透明度」滑条在对应通道被接管后 **灰显并注明「已由控制源接管」**（值仍可编辑，作为 `from_legacy` 初始值）；锁定「压力曲线」图；新增 **速度补偿** 滑条（0.25–4.0×）；新增「连续喷绘」复选框与「散布方向」下拉（随机（圆形）/ 水平 / 垂直 / 沿笔画方向）；新增「颜色变化」小节（色相 / 饱和度 / 亮度 抖动）与「水彩边界」小节（强度 0–1）。
+- 预设持久化：`dyns` 与新增标量字段全部进入 `BrushParams`，随 `settings.json` 保存。
+
+### 第二批 CSP 笔刷功能
+| 功能 | 字段 | 行为 |
+|---|---|---|
+| 以画面尺寸指定 | `screen_size` | 实际直径 = 设置值 ÷ 视图缩放，`Stroke.set_zoom` 每笔记录当前缩放 |
+| 最低 1 像素 | `min_one_px` | 开启时半径下限 0.5 px（细笔不会消失），关闭后 0.12 px |
+| 连续喷绘 | `continuous` | 笔按住不动时 `Stroke.tick` 每帧在当前点补落点（停 0.05 s 后开始，16 ms 节拍，`tick_continuous_stroke`） |
+| 散布方向 | `scatter_dir` | 0 随机（圆）/ 1 水平 / 2 垂直 / 3 沿笔画切线方向（每落点仍取 2 个随机数，保持序列） |
+| 颜色变化（抖动） | `hue_jitter / sat_jitter / bright_jitter` | 每落点在 HSV 上抖动再转回 RGB（`app::rgb_to_hsv/hsv_to_rgb`） |
+| 水彩边界 | `watercolor_edge` | 在落点覆盖率过渡带 `4·cov·(1−cov)` 上提高不透明度（最多 +55%）并压暗 RGB（最多 35%），形成水彩干边 |
+| 速度补偿 | `speed_scale` | 速度输入乘以 0.25–4.0 的倍率，适配不同手速/笔刷 |
+
+### 验证
+- `cargo test`：**102 passed / 0 failed**（round-13 的 88 项 + `dynamics.rs` 内 6 项 + `tests.rs` 8 项：`dynamics_from_legacy_matches_legacy_rendering`、`dynamics_speed_curve_thins_fast_strokes`、`dynamics_tilt_curve_can_enlarge_brush_above_set_size`、`dynamics_pressure_curve_points_shape_light_touch`、`dynamics_random_channel_varies_size_within_range`、`csp_round14_scatter_direction_watercolor_edge_and_continuous_spray`、`csp_round14_screen_size_zoom_speed_scale_and_colour_jitter`、`tilt_device_roundtrip_and_evdev_parse`）。
+- `cargo build --release`：Linux **15,743,920 B**；Windows x86_64-pc-windows-gnu **18,477,568 B**，0 错误；`app/src` 共 **22,594 行**。
+- `--screenshot` 契约：Linux 退出码 0 / 1280×860 / **2946 色**；Wine 运行 Windows exe 退出码 0 / 1280×860 / **2947 色**。
+- Xvfb :98 + xdotool 走查 10 张证据：`checks/round-14/01…08 + contract-linux.png + windows-wine.png`（详见 `checks/CHECK_REPORT.md` 第 18 章）。
+
+## round-15：用户笔刷库持久化（brushes.json）· 曲线控制点拖动修复
+
+### 导入 / 新建笔刷退出后丢失 → `brushstore.rs`（299 行）
+- 新增 `store::BRUSHES_NAME = "brushes.json"` 与 `store::brushes_path()`（`SKETCHCRAFT_DATA_DIR` 优先，其次 `$XDG_DATA_HOME/sketchcraft`、`~/.local/share/sketchcraft`；Windows 为 `%APPDATA%\Sketchcraft`）。
+- `BrushStore { version: 1, user: [StoredPreset], overrides: [Override], deleted: [String] }`：
+  - `StoredPreset { name, group, params: BrushParams（含 dyns 控制源、本轮新增字段）, stamp: Option<StoredStamp> }`；`StoredStamp` 用自写 Base64 存笔尖位图 `w/h/data`（覆盖率字节），**导入的位图笔尖也能跨重启保留**。
+  - 内置预设按名称比对：参数被改 → `overrides`；被删除 → `deleted`；非内置（导入/新建/重命名内置）→ `user`，最多保留 250 支。
+  - `apply()` 幂等：每次先移除旧的用户预设再重建，不会重复叠加；损坏或字段缺失的 JSON 安全忽略（serde 默认值兜底）。
+  - 原子写入（临时文件 + rename），`autosave_brushes` 每 0.8 s 比较 `snapshot_json`，有变化才落盘；正常退出在 `eframe::App::on_exit` 再存一次。
+- 启动时 `SketchApp::new` 载入 `brushes.json` 并恢复，非 headless 下若有恢复则 toast「已恢复 N 支自定义 / 导入画笔」。
+
+### 曲线图拖动导致整个窗口跟着鼠标跑
+- 根因：`egui::Window` 默认可拖动；`dyn_curve_graph` 用 `allocate_exact_size(size, Sense::hover())` 不捕获指针，在图上按下拖动被窗口当作标题栏拖动。
+- 修复：`win_dyn_editor` 加 `.movable(false)`；曲线图在可编辑时用 `Sense::click_and_drag()`（禁用时仍为 hover）。实机验证拖动曲线点后窗口标题栏保持原位。
+- 单测 3 项：`brush_store_roundtrip_restores_imported_preset_with_stamp`（含覆盖/删除/位图/幂等 apply）、`brush_store_base64_and_corrupt_files_are_safe`、`brush_params_serde_tolerates_missing_fields`；`cargo test` 共 **105 passed**。
+- 实机走查 10 张（`checks/round-15/`）：恢复预设、导入笔刷位图、新建画笔自动保存、曲线加点拖动窗口不动、曲线参数确定写回、重启后仍在（含曲线）。
+
+## round-16：Sketchbook `.skbrushes` 参数完整导入（以原版实测与 SQLite 存储为准）
+
+### 原版实测（Sketchbook Pro 9.4.7.0 on Wine 12）
+- 在 `/opt/wine12/bin/wine` 下启动原版（系统 wine 9.0 启动即崩；启动时依次关闭 mono 提示与「上次未正常退出 → 不恢复」对话框）。
+- 把用户的 `基本.skbrushes`（ZIP：1 个 XML + 21 组 PNG 图标 + 27 个 TIFF 笔尖）作为命令行参数打开 → 原版自动安装，Brush Library 底部出现新分组 **「基本」21 支**（证据 `checks/round-16/01-original-brush-library-basic.png`）。
+- 打开原版 Brush Properties（`02`–`04`）：**Basic** 页 = Pressure（Size/Opacity/Flow with Light/Heavy Pressure 5 项）+ Stamp（Spacing 等）；**Advanced** 页 = Rotation（角度 0..360）、**Rotation Dynamics**（Off/随笔画/随倾斜）、Scaling Percentage、**Nib**（Edge Soft↔Sharp、Shape、Texture）、**Randomness**（Size/Opacity/Flow/Rotation/Spacing）。
+- 原版把导入结果写入 `%APPDATA%\Sketchbook, Inc\Sketchbook Pro\9.0\UserBrushes_v103.sqlite3` 的 `CustomBrush` 表（21 行、59 列）；作为映射对照的「标准答案」：
+  - `maximumRadius / minimumRadius`（= XML maxRadius/minRadius）、`maximumFlow / minimumFlow`（= XML brushParameters maxOpacity/minOpacity，即 **Flow**）、`maximumStrokeOpacity / minimumStrokeOpacity`（= XML strokeParameters，即 **Opacity**）、`flowJitter`（= XML opacityJitter）、`rotationJitter`、`radiusJitter`、`strokeOpacityJitter`、`spacingBias`、`squish`、`angle`、`hardness`、`tiltFactor`、`rotateToStroke`（0 固定 / 1 随笔画 / 2 随倾斜）、`textureType`/`texture`（textureType=1 时存文件名去扩展名小写）、`extraParams={"strength":…}`、`mediaType`（2147483647 custom、20 Smudge、12 Blur、13 Sharpen、6 Eraser）、`stampBlendType`（0 normal、2 smudge、3 eraser）。
+
+### `skbrushes.rs` 重写（469 行）：XML → SketchCraft 模型
+| XML / 原版字段 | SketchCraft 字段 | 说明 |
+|---|---|---|
+| `group displayName`（空则 group name） | `BrushPreset.group` | 导入后画笔库出现「基本」等动态分组（`brush::preset_groups_with`） |
+| `personalized name`（空则 brush name） | 预设名 | 与原版一致 |
+| `customBrush type/name` | `stamp` | 支持 shape/texture；type=off 无位图 |
+| `maxRadius` / `minRadius` | `size = 2×maxRadius`、`pressure_size_min = min/max` | 差 ≤2% 视为无压感（=1.0）；size 夹 2..500 |
+| `maxStrokeOpacity` / `minStrokeOpacity` | `opacity`、参与 `pressure_alpha_min` | 原版 Opacity 组 |
+| `brushParameters maxOpacity/minOpacity` | `flow`、参与 `pressure_alpha_min` | 原版 Flow 组；轻压 alpha = minFlow·minStroke / (maxFlow·maxStroke) |
+| `opacityJitter` | `flow_jitter`（夹 0..1） | 原版 Flow Randomness |
+| `radiusJitter` | `size_jitter` | Size Randomness |
+| `rotationJitter`（度） | `angle_jitter = 度/90` | 本引擎角度抖动为 ±90°×j |
+| `angle`（0..360） | `angle`（规范到 [-180,180)） | 例：Paintbrush 2 的 196° → -164° |
+| `squish` | `roundness` | |
+| `hardness` + `profile` | `hardness` + `tip_shape` | `profile=airbrush` → `tip_shape=3`（柔边）且硬度夹 ≤0.35 |
+| `rotateToStroke=true` | `rotation_motion=1`（随笔画） | 新字段 |
+| `tiltType=1/2` | `rotation_motion=1/2`（随笔画/随倾斜） | 新字段 |
+| `tiltFactor` | `tilt_factor`（0.25..4） | 新字段；随倾斜时笔尖按倾斜方位偏转 `(1-tilt)·tiltFactor` |
+| `useStrokeTimer` | `continuous` | 连续喷绘 |
+| `autoCleanStrokeTip` | `taper_out = 0.45` | 收笔自动收尖 |
+| `wetness > 0.2` | `watercolor_edge = wetness×0.5` | |
+| `stampBlendStyle` / `mediaType` | `blend`、`smear`、`mix` | smudge/eraser 由 stampBlendStyle 或 mediaType 判定；`strength→smear`、`blending→mix` |
+| Blur / Sharpen | Smudge 近似 / Paint 近似，`approximated=true` | toast 与 CSV 提示「其中 2 支为近似实现」 |
+- UI 适配：角度滑块改为 -180..180；间距滑块上限放宽到 2.0（`无压感硬圆` 1.6 / `压感圆` 1.1）；基本页「笔锋与形状」新增 **旋转动态** 下拉与 **倾斜灵敏度** 滑条；分组标签/下拉/画笔库全部改为动态读取 `preset_groups_with`；导入 toast 显示带位图数量与近似数量，并自动切到导入的分组。
+- 逐项核对：真实 `基本.skbrushes` 解析 21 支，与原版 SQLite 的 radius/flow/opacity/hardness/spacing/squish/angle/jitter/rotateToStroke/tiltFactor/blend 等字段 **21/21 一致**（仅两支持同名「自定义画笔」对照时顺序互换）。
+- 本轮新增单测 3 项：`skbrushes_maps_rotation_tilt_and_media_like_sketchbook_user_pack`（7 支合成样本覆盖 tilt/angle>180/rotateToStroke/smudge-via-stampBlendStyle/Blur/Sharpen/Eraser）、`rotation_motion_follows_stroke_direction`、`rotation_motion_follows_pen_tilt_with_tilt_factor`；`cargo test` 共 **108 passed / 0 failed**。
+- 实机走查（`checks/round-16/05`–`14`）：导入 → 出现「基本」21 支与 toast；`brushes.json` 3.56 MB 自动写入（21 user、11 位图笔尖）；重启恢复 toast 与分组；Custom 10011 基本页（大小 50 / 轻压 30、流量 1、硬度 0、笔尖喷枪、圆度 0.66、旋转动态=随笔杆倾斜、倾斜灵敏度 4、流量抖动 1）；无压感硬圆 间距 1.60；试画 Custom 10011 纹理笔触、Wash 涂抹笔触；Windows exe 在 Wine 中原生 `%APPDATA%\Sketchcraft\brushes.json` 恢复「基本」21 支。
+- 构建：Linux **15,996,752 B**；Windows **18,754,048 B**；`app/src` 共 **23,622 行**；契约 Linux 2949 色 / Wine 2921 色。
+- 仍为近似/未映射的原版参数：Blur/Sharpen 滤镜笔触、纸张纹理逐项参数（scale/depth/contrast/invert/jitter 仅启用时给 grain 0.18）、spacingNoise、strokeOpacityJitter、useMarkerBlend、scaleSaturation、subImageOpacity、strokeBlendMode、dilution、metaParams（尺寸滑条元数据）——本包中这些值均为默认值（0/false/1.0），不影响该包 21 支的表现；详见 `checks/CHECK_REPORT.md` 第 20 章。
+
+
+## 开源、许可与标注
+
+- **代码许可**：MIT（`LICENSE`）。可自由使用、修改、分发与商用，请保留版权与许可声明。
+- **clean-room 声明**：Sketchcraft 参考 Sketchbook Pro 的工作流与操作习惯独立实现；不包含 Autodesk Sketchbook、Clip Studio Paint 的代码、二进制、图标或专有笔刷/纸张素材。
+- **字体许可**：`DejaVuSans.ttf` / `DejaVuSans-Bold.ttf` 为 DejaVu Fonts License；`DroidSansFallbackFull.ttf` 为 Apache License 2.0（AOSP）。首次构建由 `build.rs` 自动获取，未随源码提交。
+- **用户数据**：画笔库保存在数据目录 `brushes.json`（Linux `~/.local/share/sketchcraft/`，Windows `%APPDATA%\Sketchcraft\`）；导入的第三方笔刷包（`.skbrushes` / `.abr` / `.sut` 等）归各自版权方所有，不随本仓库分发。
+- **本轮功能标注（round-15 / round-16）**
+  - `brushstore.rs`：用户/导入画笔（含位图笔尖）持久化、内置覆盖与删除、重启恢复。
+  - `dynamics.rs`：CSP 式控制源曲线（6 通道 × 笔压/倾斜/速度/随机），控制源设置对话框。
+  - `skbrushes.rs`（round-16 重写）：Sketchbook `.skbrushes` 参数完整导入——动态分组、Rotation（角度 / 随笔画 / 随倾斜）、tiltFactor、Flow/Opacity 双范围、opacity/radius/rotation jitter、squish、hardness/profile、涂抹/橡皮/Blur/Sharpen 近似标记、continuous 与自动收笔。
+  - `brush.rs`：新增 `rotation_motion`、`tilt_factor` 与倾斜旋转落点逻辑；`preset_groups_with` 动态分组。

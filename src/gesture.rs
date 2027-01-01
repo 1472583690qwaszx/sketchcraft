@@ -304,37 +304,81 @@ impl Stabilizer {
         self.avg()
     }
 
-    /// End of stroke: slide the window toward the release point and return the remaining
-    /// pen positions (including the final point). The emitted points trace the shape of the
-    /// stored tail, never a straight jump.
+    /// End of stroke: catch up to the release point **along the real path** of the still-queued
+    /// raw samples, then return the pen positions to paint (the tip is already painted up to
+    /// `avg()`; the returned points continue from there).
+    ///
+    /// A naive "feed copies of the end point into the window" approach makes every remaining
+    /// position a weighted blend of the old window and the end point, which is a straight chord:
+    /// on fast curved strokes that chord cuts the corner and the tail visibly snaps into a
+    /// straight line. Walking the stored polyline instead keeps the tail on the curve the hand
+    /// actually drew, and only the very last few pixels blend into the release point.
     pub fn catch_up(&mut self, x: f32, y: f32) -> Vec<(f32, f32)> {
-        if self.cap <= 1 {
-            return vec![(x, y)];
-        }
-        let mut out = Vec::with_capacity(self.cap + 1);
-        // Feed progressively the real remaining samples first, then copies of the end point.
-        let mut guard = 0;
         let end = (x, y);
-        let mut cur = self.avg();
-        if cur.0 == 0.0 && cur.1 == 0.0 && self.tail.is_empty() {
+        if self.cap <= 1 || self.tail.len() < 2 {
+            self.tail.clear();
+            self.last_raw = Some(end);
             return vec![end];
         }
-        loop {
-            self.tail.push_back(end);
-            while self.tail.len() > self.cap {
-                self.tail.pop_front();
-            }
-            let next = self.avg();
-            out.push(next);
-            cur = next;
-            guard += 1;
-            if (cur.0 - end.0).hypot(cur.1 - end.1) < 0.35 || guard > self.cap + 4 {
-                break;
+        let tip = self.avg();
+        // Path the hand travelled after the lagging tip: start from the queued sample nearest to
+        // the tip, then follow every stored sample in order, and finish at the release point.
+        let mut k = 0usize;
+        let mut best = f32::MAX;
+        for (i, p) in self.tail.iter().enumerate() {
+            let d = (p.0 - tip.0).powi(2) + (p.1 - tip.1).powi(2);
+            if d < best {
+                best = d;
+                k = i;
             }
         }
-        if (cur.0 - end.0).hypot(cur.1 - end.1) >= 0.05 {
+        let mut path: Vec<(f32, f32)> = Vec::with_capacity(self.tail.len() - k + 2);
+        path.push(tip);
+        for p in self.tail.iter().skip(k) {
+            let last = *path.last().unwrap();
+            if (p.0 - last.0).hypot(p.1 - last.1) > 0.05 {
+                path.push(*p);
+            }
+        }
+        let last = *path.last().unwrap();
+        if (end.0 - last.0).hypot(end.1 - last.1) > 0.05 {
+            path.push(end);
+        } else {
+            // snap the final point to the exact release position
+            if let Some(l) = path.last_mut() {
+                *l = end;
+            }
+        }
+        // Walk the polyline emitting points at a steady spacing so the tail is painted as a
+        // continuous curve instead of a few long straight segments.
+        let total: f32 = path.windows(2).map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1)).sum();
+        let step = (total / 240.0).clamp(0.75, 2.5);
+        let mut out: Vec<(f32, f32)> = Vec::new();
+        let mut carry = 0.0f32;
+        for w in path.windows(2) {
+            let (ax, ay) = w[0];
+            let (bx, by) = w[1];
+            let seg = (bx - ax).hypot(by - ay);
+            if seg <= 1e-5 {
+                continue;
+            }
+            let mut d = step - carry;
+            while d <= seg {
+                let t = d / seg;
+                out.push((ax + (bx - ax) * t, ay + (by - ay) * t));
+                d += step;
+            }
+            carry = seg - (d - step);
+        }
+        // Always finish exactly on the release point.
+        let tail_end = *out.last().unwrap_or(&tip);
+        if (tail_end.0 - end.0).hypot(tail_end.1 - end.1) > 0.05 {
             out.push(end);
         }
+        // Reset the window so a following stroke starts clean.
+        self.tail.clear();
+        self.tail.push_back(end);
+        self.last_raw = Some(end);
         out
     }
 

@@ -1,7 +1,31 @@
-//! Importer for `.skbrushes` brush packs: ZIP archives holding an XML manifest
-//! (names, brush/stroke parameters, stamp references) and PNG/TIFF stamp images.
+//! Importer for `.skbrushes` brush packs (Sketchbook Pro / Sketchbook brush sets): ZIP archives
+//! holding an XML manifest (groups, names, brush/stroke parameters, stamp references) and
+//! PNG/TIFF stamp images.
 //!
 //! Only data files chosen by the user are read; nothing is bundled with the app.
+//!
+//! Parameter mapping is based on the attributes produced by Sketchbook itself and on the values
+//! Sketchbook stores back into its `UserBrushes` database after importing a set (with its Brush
+//! Properties panel in mind):
+//!
+//! | Sketchbook XML | Brush Properties | Our model |
+//! |---|---|---|
+//! | `brushParameters.maxRadius` | Size | `size = 2 * maxRadius` (px diameter) |
+//! | `minRadius` / `maxRadius` | Size with Light / Heavy Pressure | `pressure_size_min = min / max` |
+//! | `strokeParameters.maxStrokeOpacity` | Opacity | `opacity` |
+//! | `minStrokeOpacity` / `maxStrokeOpacity` | Opacity with Light / Heavy Pressure | `pressure_alpha_min` |
+//! | `strokeParameters.spacingBias` | Spacing (0.1 = 10%) | `spacing` |
+//! | `brushParameters.squish` | Roundness | `roundness` |
+//! | `brushParameters.angle` | Rotation (degrees) | `angle` |
+//! | `strokeParameters.hardness` + `profile` | Nib Edge / profile | `hardness`, `tip_shape` |
+//! | `rotateToStroke` / `tiltType` | Rotation Dynamics (stroke / tilt) | `rotation_motion` |
+//! | `tiltFactor` | Tilt sensitivity | `tilt_factor` |
+//! | `radiusJitter` | Size Randomness | `size_jitter` |
+//! | `opacityJitter` | Flow Randomness | `flow_jitter` |
+//! | `rotationJitter` | Rotation Randomness | `angle_jitter` (degrees → ±90°×j) |
+//! | `useStrokeTimer` | Continuous airbrush | `continuous` |
+//! | `customBrush` | Brush tip shape/texture | `stamp` image from the pack |
+//! | `mediaType` | Eraser / Smudge / Blur / Sharpen | `blend` (blur & sharpen are approximated) |
 
 use crate::brush::{BrushParams, DabBlend, StampTex};
 use std::collections::HashMap;
@@ -11,30 +35,53 @@ use std::sync::Arc;
 
 pub struct ImportedBrush {
     pub name: String,
+    pub group: String,
     pub params: BrushParams,
     pub stamp: Option<Arc<StampTex>>,
+    /// True when the source tool type has no exact equivalent here (Sketchbook Blur / Sharpen).
+    pub approximated: bool,
 }
 
 #[derive(Default, Debug, Clone)]
 pub struct Meta {
     pub name: String,
+    pub group: String,
+    pub media: String,
+    /// `strokeParameters stampBlendStyle` — "normal", "smudge" or "eraser". This is what marks
+    /// Sketchbook's smudge-tool presets (Wash / Blending / Hair) whose mediaType stays "custom".
+    pub stamp_blend: String,
     pub stamp_name: String,
     pub stamp_enabled: bool,
-    pub paper: bool,
     pub erase: bool,
+    pub smear: bool,
     pub min_radius: f32,
     pub max_radius: f32,
-    #[allow(dead_code)]
     pub min_opacity: f32,
     pub max_opacity: f32,
+    pub min_stroke_opacity: f32,
+    pub max_stroke_opacity: f32,
     pub hardness: f32,
+    pub profile: String,
     pub spacing_bias: f32,
+    pub spacing_noise: f32,
     pub radius_jitter: f32,
     pub opacity_jitter: f32,
+    pub stroke_opacity_jitter: f32,
     pub rotation_jitter: f32,
     pub squish: f32,
     pub angle: f32,
-    pub smear: bool,
+    pub tilt_type: u8,
+    pub tilt_factor: f32,
+    pub rotate_to_stroke: bool,
+    pub use_stroke_timer: bool,
+    pub scale_saturation: bool,
+    pub use_marker_blend: bool,
+    pub wetness: f32,
+    pub strength: f32,
+    pub blending: f32,
+    pub dilution: f32,
+    pub paper: bool,
+    pub auto_clean_tip: bool,
 }
 
 fn unescape(s: &str) -> String {
@@ -61,104 +108,271 @@ fn attr(tag: &str, key: &str) -> Option<String> {
 }
 
 fn find_tag<'a>(block: &'a str, name: &str) -> Option<&'a str> {
-    let start = block.find(&format!("<{}", name))?;
-    // must be followed by whitespace or '>' or '/'
-    let after = block.as_bytes().get(start + 1 + name.len()).copied()?;
-    if !(after.is_ascii_whitespace() || after == b'>' || after == b'/' || after == b'?') {
-        return None;
+    let mut from = 0usize;
+    while let Some(rel) = block[from..].find(&format!("<{}", name)) {
+        let start = from + rel;
+        // must be followed by whitespace or '>' or '/'
+        let after = block.as_bytes().get(start + 1 + name.len()).copied()?;
+        if !(after.is_ascii_whitespace() || after == b'>' || after == b'/' || after == b'?') {
+            from = start + 1 + name.len();
+            continue;
+        }
+        let end = block[start..].find('>')? + start + 1;
+        return Some(&block[start..end]);
     }
-    let end = block[start..].find('>')? + start + 1;
-    Some(&block[start..end])
+    None
 }
 
 fn fnum(tag: Option<&str>, key: &str, fallback: f32) -> f32 {
     tag.and_then(|t| attr(t, key)).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(fallback)
 }
 
-/// Parse the pack manifest into one `Meta` per `<brush>` entry.
+fn bval(tag: Option<&str>, key: &str, fallback: bool) -> bool {
+    tag.and_then(|t| attr(t, key)).map(|v| v.trim() == "true").unwrap_or(fallback)
+}
+
+fn parse_brush(block: &str, group: &str) -> Meta {
+    let open = &block[..block.find('>').map(|i| i + 1).unwrap_or(block.len())];
+    let raw_name = attr(open, "name").unwrap_or_default();
+
+    let pers = find_tag(block, "personalized");
+    let pname = pers.and_then(|t| attr(t, "name")).unwrap_or_default();
+    let name = if pname.trim().is_empty() { raw_name.trim().to_string() } else { pname.trim().to_string() };
+
+    let media = find_tag(block, "mediaType").and_then(|t| attr(t, "value")).unwrap_or_default();
+    let media_l = media.to_lowercase();
+    let erase = media_l.contains("eraser");
+
+    let cb = find_tag(block, "customBrush");
+    let cb_type = cb.and_then(|t| attr(t, "type")).unwrap_or_else(|| "off".to_string());
+    let stamp_name = cb.and_then(|t| attr(t, "name")).unwrap_or_default();
+    let stamp_enabled = cb_type.to_lowercase() != "off" && !stamp_name.is_empty();
+
+    let pt = find_tag(block, "paperTexture");
+    let paper = bval(pt, "paperTextureEnabled", false);
+
+    let bp = find_tag(block, "brushParameters");
+    let sp = find_tag(block, "strokeParameters");
+
+    let smear = bval(bp, "smear", false) || media_l.contains("smudge");
+    let stamp_blend = sp.and_then(|t| attr(t, "stampBlendStyle")).unwrap_or_default().to_lowercase();
+    let profile = sp.and_then(|t| attr(t, "profile")).unwrap_or_else(|| "sharp".to_string());
+    let tilt_type = sp
+        .and_then(|t| attr(t, "tiltType"))
+        .and_then(|v| v.trim().parse::<u8>().ok())
+        .unwrap_or(0)
+        .min(2);
+
+    Meta {
+        name,
+        group: group.to_string(),
+        media,
+        stamp_blend,
+        stamp_name,
+        stamp_enabled,
+        erase,
+        smear,
+        min_radius: fnum(bp, "minRadius", 2.0),
+        max_radius: fnum(bp, "maxRadius", 4.0),
+        min_opacity: fnum(bp, "minOpacity", 1.0),
+        max_opacity: fnum(bp, "maxOpacity", 1.0),
+        min_stroke_opacity: fnum(sp, "minStrokeOpacity", 0.0),
+        max_stroke_opacity: fnum(sp, "maxStrokeOpacity", 0.0),
+        hardness: fnum(sp, "hardness", 0.8),
+        profile,
+        spacing_bias: fnum(sp, "spacingBias", 0.1),
+        spacing_noise: fnum(sp, "spacingNoise", 0.0),
+        radius_jitter: fnum(sp, "radiusJitter", 0.0),
+        opacity_jitter: fnum(sp, "opacityJitter", 0.0),
+        stroke_opacity_jitter: fnum(sp, "strokeOpacityJitter", 0.0),
+        rotation_jitter: fnum(sp, "rotationJitter", 0.0),
+        squish: fnum(bp, "squish", 1.0),
+        angle: fnum(bp, "angle", 0.0),
+        tilt_type,
+        tilt_factor: fnum(sp, "tiltFactor", 1.0),
+        rotate_to_stroke: bval(sp, "rotateToStroke", false),
+        use_stroke_timer: bval(sp, "useStrokeTimer", false),
+        scale_saturation: bval(sp, "scaleSaturation", false),
+        use_marker_blend: bval(sp, "useMarkerBlend", false),
+        wetness: fnum(bp, "wetness", 0.01),
+        strength: fnum(bp, "strength", 0.0),
+        blending: fnum(bp, "blending", 0.0),
+        dilution: fnum(bp, "dilution", 0.0),
+        paper,
+        auto_clean_tip: bval(sp, "autoCleanStrokeTip", false),
+    }
+}
+
+/// Parse the pack manifest into one `Meta` per `<brush>` entry, keeping each `<group>`'s
+/// display name (Sketchbook stores e.g. `name="Basic" displayName="基本"`).
 pub fn parse_pack_xml(xml: &str) -> Vec<Meta> {
     let mut out = Vec::new();
+    // Collect (start, end, group_name) spans of groups; brushes outside any group use "".
+    let mut spans: Vec<(usize, usize, String)> = Vec::new();
     let mut from = 0usize;
-    while let Some(rel) = xml[from..].find("<brush ") {
+    while let Some(rel) = xml[from..].find("<group ") {
         let start = from + rel;
-        let Some(rel_end) = xml[start..].find("</brush>") else { break };
-        let end = start + rel_end + "</brush>".len();
-        let block = &xml[start..end];
-        from = end;
-        let open = &block[..block.find('>').map(|i| i + 1).unwrap_or(block.len())];
-        let raw_name = attr(open, "name").unwrap_or_default();
-
-        let pers = find_tag(block, "personalized");
-        let pname = pers.and_then(|t| attr(t, "name")).unwrap_or_default();
-        let name = if pname.trim().is_empty() { raw_name.trim().to_string() } else { pname.trim().to_string() };
-
-        let media = find_tag(block, "mediaType").and_then(|t| attr(t, "value")).unwrap_or_default();
-        let erase = media.to_lowercase().contains("eraser");
-
-        let cb = find_tag(block, "customBrush");
-        let cb_type = cb.and_then(|t| attr(t, "type")).unwrap_or_else(|| "off".to_string());
-        let stamp_name = cb.and_then(|t| attr(t, "name")).unwrap_or_default();
-        let stamp_enabled = cb_type.to_lowercase() != "off" && !stamp_name.is_empty();
-
-        let paper = find_tag(block, "paperTexture")
-            .map(|t| attr(t, "paperTextureEnabled").map(|v| v == "true").unwrap_or(false))
-            .unwrap_or(false);
-
-        let bp = find_tag(block, "brushParameters");
-        let sp = find_tag(block, "strokeParameters");
-
-        out.push(Meta {
-            name,
-            stamp_name,
-            stamp_enabled,
-            paper,
-            erase,
-            min_radius: fnum(bp, "minRadius", 2.0),
-            max_radius: fnum(bp, "maxRadius", 4.0),
-            min_opacity: fnum(bp, "minOpacity", 0.3),
-            max_opacity: fnum(bp, "maxOpacity", 0.9),
-            hardness: fnum(sp, "hardness", 0.8),
-            spacing_bias: fnum(sp, "spacingBias", 0.3),
-            radius_jitter: fnum(sp, "radiusJitter", 0.0),
-            opacity_jitter: fnum(sp, "opacityJitter", 0.0),
-            rotation_jitter: fnum(sp, "rotationJitter", 0.0),
-            squish: fnum(bp, "squish", 1.0),
-            angle: fnum(bp, "angle", 0.0),
-            smear: bp.and_then(|t| attr(t, "smear")).map(|v| v == "true").unwrap_or(false),
-        });
+        let tag_end = xml[start..].find('>').map(|i| start + i + 1).unwrap_or(xml.len());
+        let head = &xml[start..tag_end];
+        let gname = {
+            let d = attr(head, "displayName").unwrap_or_default();
+            if d.trim().is_empty() { attr(head, "name").unwrap_or_default() } else { d }
+        };
+        let end = match xml[tag_end..].find("</group>") {
+            Some(i) => tag_end + i,
+            None => xml.len(),
+        };
+        spans.push((tag_end, end, gname.trim().to_string()));
+        from = (end + "</group>".len()).min(xml.len());
+        if from >= xml.len() {
+            break;
+        }
+    }
+    if spans.is_empty() {
+        spans.push((0, xml.len(), String::new()));
+    }
+    for (s, e, gname) in spans {
+        let mut p = s;
+        while let Some(rel) = xml[p..e].find("<brush ") {
+            let bs = p + rel;
+            let be = match xml[bs..e].find("</brush>") {
+                Some(i) => bs + i + "</brush>".len(),
+                None => e,
+            };
+            let block = &xml[bs..be];
+            let mut m = parse_brush(block, &gname);
+            if m.name.is_empty() && m.stamp_name.is_empty() {
+                // not a real brush entry
+            } else {
+                if m.name.is_empty() {
+                    m.name = "Imported Brush".to_string();
+                }
+                out.push(m);
+            }
+            p = be;
+        }
     }
     out
 }
 
-/// Map pack metadata onto the app's brush model.
+/// Map Sketchbook brush metadata onto the app's brush model.
 pub fn params_from_meta(m: &Meta) -> BrushParams {
-    let radius = ((m.min_radius + m.max_radius) * 0.5).max(1.0);
+    let media_l = m.media.to_lowercase();
+    let is_blur = media_l == "blur";
+    let is_sharpen = media_l == "sharpen";
+    let is_pen_eraser = media_l.contains("eraser") || m.stamp_blend == "eraser";
+    let is_smudge = m.smear || media_l == "smudge" || m.stamp_blend == "smudge";
+    let is_eraser = m.erase || is_pen_eraser;
+
+    // Sketchbook "Size" is shown as maxRadius; our `size` is the dab diameter in pixels.
+    let max_r = m.max_radius.max(0.25);
+    let min_r = m.min_radius.clamp(0.0, max_r);
+    let size = (max_r * 2.0).clamp(2.0, 500.0);
+
+    // Pressure response ranges (Size / Opacity with Light ↔ Heavy pressure).
+    let has_size_range = (max_r - min_r) > (max_r * 0.02).max(0.01);
+    let pressure_size_min = if has_size_range { (min_r / max_r).clamp(0.02, 1.0) } else { 1.0 };
+
+    // Sketchbook's Brush Properties distinguish two opacity-like ranges:
+    //   * Opacity with Light/Heavy Pressure  -> strokeParameters min/maxStrokeOpacity
+    //   * Flow with Light/Heavy Pressure     -> brushParameters min/maxOpacity
+    // (The SQLite store confirms this: minimumFlow/maximumFlow hold the latter pair.)
+    let (max_op, min_op) = if m.max_stroke_opacity > 0.005 {
+        (m.max_stroke_opacity, m.min_stroke_opacity.clamp(0.0, m.max_stroke_opacity))
+    } else {
+        (1.0, 1.0)
+    };
+    let (max_flow, min_flow) = if m.max_opacity > 0.005 {
+        (m.max_opacity.clamp(0.0, 1.0), m.min_opacity.clamp(0.0, m.max_opacity).clamp(0.0, 1.0))
+    } else {
+        (1.0, 1.0)
+    };
+    // In this engine a dab's alpha = flow * opacity * pressure response, so fold both the
+    // flow range and the stroke-opacity range into a single light-pressure ratio:
+    //   heavy = max_flow * max_op, light = min_flow * min_op.
+    let pressure_alpha_min = {
+        let heavy = max_flow * max_op;
+        let light = min_flow * min_op;
+        if (heavy - light) > 0.01 && heavy > 0.001 { (light / heavy).clamp(0.02, 1.0) } else { 1.0 }
+    };
+
+    // Rotation dynamics: follow stroke (1) or follow pen tilt (2).
+    let rotation_motion = if m.rotate_to_stroke {
+        1
+    } else if m.tilt_type > 0 {
+        m.tilt_type.min(2)
+    } else {
+        0
+    };
+
+    let profile_l = m.profile.to_lowercase();
+    let tip_shape = if profile_l == "airbrush" { 3 } else { 0 };
+    let hardness = if profile_l == "airbrush" { m.hardness.clamp(0.0, 0.35) } else { m.hardness.clamp(0.0, 1.0) };
+
+    let blend = if is_eraser {
+        DabBlend::Erase
+    } else if is_smudge || is_blur {
+        // Sketchbook's Blur / Sharpen brushes are tool presets; without dedicated blur/sharpen
+        // tools we import Blur as a soft smudge (marked as approximated) and Sharpen as a hard brush.
+        DabBlend::Smudge
+    } else {
+        DabBlend::Paint
+    };
+    let smear = if is_smudge || is_blur {
+        if m.strength > 0.005 { m.strength.clamp(0.15, 1.0) } else { 0.5 }
+    } else {
+        0.0
+    };
+
     let mut p = BrushParams {
-        size: (radius * 2.0 + 8.0).clamp(8.0, 160.0),
-        opacity: if m.max_opacity > 0.01 { m.max_opacity.clamp(0.05, 1.0) } else { 0.9 },
-        flow: 0.85,
-        hardness: m.hardness.clamp(0.0, 1.0),
-        spacing: if m.spacing_bias > 0.001 { (m.spacing_bias * 0.35).clamp(0.04, 0.5) } else { 0.12 },
-        roundness: if m.squish > 0.0 { m.squish.clamp(0.1, 1.0) } else { 1.0 },
-        angle: m.angle.clamp(-90.0, 90.0),
+        size,
+        opacity: max_op.clamp(0.05, 1.0),
+        flow: max_flow.clamp(0.01, 1.0),
+        hardness,
+        spacing: m.spacing_bias.clamp(0.02, 2.0),
+        roundness: if m.squish > 0.02 { m.squish.clamp(0.08, 1.0) } else { 1.0 },
+        // Rotation in degrees (Sketchbook stores 0..360; 196° is a real value in user sets).
+        // Normalised to [-180, 180) which is equivalent for an ellipse and fits our UI range.
+        angle: {
+            let a = m.angle.rem_euclid(360.0);
+            if a > 180.0 { a - 360.0 } else { a }
+        },
         size_jitter: m.radius_jitter.clamp(0.0, 1.0),
         flow_jitter: m.opacity_jitter.clamp(0.0, 1.0),
-        angle_jitter: m.rotation_jitter.clamp(0.0, 1.0),
+        // Our angle jitter spans ±90° × j, so j = degrees / 90 reproduces Sketchbook's ±deg.
+        angle_jitter: (m.rotation_jitter / 90.0).clamp(0.0, 1.0),
         grain: if m.paper { 0.18 } else { 0.0 },
         grain_scale: 1.6,
         scatter: 0.0,
-        blend: if m.erase { DabBlend::Erase } else if m.smear { DabBlend::Smudge } else { DabBlend::Paint },
-        smear: if m.smear { 0.6 } else { 0.0 },
+        blend,
+        smear,
         stabilizer: 0.0,
         taper_in: 0.0,
-        taper_out: 0.0,
-        mix: 0.0,
+        taper_out: if m.auto_clean_tip { 0.45 } else { 0.0 },
+        mix: if is_smudge || is_blur { m.blending.clamp(0.0, 0.95) } else { 0.0 },
+        pressure_size_min,
+        pressure_alpha_min,
+        tip_shape,
+        continuous: m.use_stroke_timer,
+        rotation_motion,
+        tilt_factor: m.tilt_factor.clamp(0.25, 4.0),
+        // Wet media: a clearly positive wetness maps to our watercolour rim approximation.
+        watercolor_edge: if m.wetness > 0.2 { (m.wetness * 0.5).clamp(0.0, 1.0) } else { 0.0 },
         ..BrushParams::default()
     };
     if p.blend == DabBlend::Smudge && p.size < 16.0 {
         p.size = 16.0;
     }
-    p.clamped()
+    // Keep the approximated flag derivable from the media type on the caller side as well.
+    let _ = (is_sharpen, m.scale_saturation, m.use_marker_blend, m.stroke_opacity_jitter, m.spacing_noise, m.dilution);
+    p = p.clamped();
+    p
+}
+
+/// True when the source brush is a Sketchbook tool preset without a 1:1 equivalent (Blur / Sharpen).
+pub fn is_approximated_media(m: &Meta) -> bool {
+    let l = m.media.to_lowercase();
+    l == "blur" || l == "sharpen"
 }
 
 fn find_entry(names: &[String], want: &str) -> Option<String> {
@@ -189,16 +403,15 @@ fn load_stamp(zip: &mut zip::ZipArchive<std::fs::File>, names: &[String], want: 
         return None;
     }
     // Stamps larger than 512 px are downscaled (box/triangle) to keep dab sampling fast.
-    let (tex, tw, th) = if w.max(h) > 512 {
+    let tex = if w.max(h) > 512 {
         let scale = 512.0 / w.max(h) as f32;
         let nw = ((w as f32 * scale).round() as u32).max(1);
         let nh = ((h as f32 * scale).round() as u32).max(1);
         let small = image::imageops::resize(&rgba, nw, nh, image::imageops::FilterType::Triangle);
-        (StampTex::from_rgba_stamp(small.as_raw(), nw as usize, nh as usize), nw as usize, nh as usize)
+        StampTex::from_rgba_stamp(small.as_raw(), nw as usize, nh as usize)
     } else {
-        (StampTex::from_rgba_stamp(rgba.as_raw(), w, h), w, h)
+        StampTex::from_rgba_stamp(rgba.as_raw(), w, h)
     };
-    let _ = (tw, th);
     Some(Arc::new(tex))
 }
 
@@ -244,7 +457,13 @@ pub fn import_file(path: &Path) -> Result<Vec<ImportedBrush>, String> {
             None
         };
         let name = if m.name.is_empty() { "Imported Brush".to_string() } else { m.name.clone() };
-        out.push(ImportedBrush { name, params: params_from_meta(&m), stamp });
+        out.push(ImportedBrush {
+            name,
+            group: m.group.clone(),
+            params: params_from_meta(&m),
+            stamp,
+            approximated: is_approximated_media(&m),
+        });
     }
     Ok(out)
 }

@@ -2,8 +2,10 @@
 
 mod app;
 mod brush;
+mod brushstore;
 mod canvas_ui;
 mod doc;
+mod dynamics;
 mod fonts;
 mod gesture;
 mod guide;
@@ -11,6 +13,7 @@ mod history;
 mod io;
 mod brushimport;
 mod pen_win;
+mod ring;
 mod skbrushes;
 mod store;
 mod settings;

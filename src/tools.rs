@@ -1330,6 +1330,415 @@ pub fn content_bounds(px: &[u8], w: usize, h: usize, mask: Option<&[u8]>) -> Opt
     }
 }
 
+/// One bilinear tap of the source image (premultiplied by alpha and the selection mask).
+/// Returns `(alpha, r, g, b)` already multiplied by the bilinear weight `wgt`.
+#[inline(always)]
+fn tap_src(src: &[u8], mask: Option<&[u8]>, w: usize, h: usize, ix: i32, iy: i32, wgt: f32) -> (f32, f32, f32, f32) {
+    if wgt <= 0.0001 || ix < 0 || iy < 0 || ix >= w as i32 || iy >= h as i32 {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let si = iy as usize * w + ix as usize;
+    let mut wgt = wgt;
+    if let Some(m) = mask {
+        let mv = unsafe { *m.get_unchecked(si) } as f32 * (1.0 / 255.0);
+        if mv <= 0.002 {
+            return (0.0, 0.0, 0.0, 0.0);
+        }
+        wgt *= mv;
+    }
+    let k = si * 4;
+    let a = src[k + 3] as f32 * (1.0 / 255.0);
+    if a <= 0.001 {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let aw = a * wgt;
+    (
+        aw,
+        src[k] as f32 * (1.0 / 255.0) * aw,
+        src[k + 1] as f32 * (1.0 / 255.0) * aw,
+        src[k + 2] as f32 * (1.0 / 255.0) * aw,
+    )
+}
+
+/// Sample the source at fractional pixel coordinates `(fx, fy)` (pixel centres at +0.5) and blend
+/// the premultiplied bilinear result over `dst` at pixel `(x, y)`. Returns true when a pixel was
+/// written.
+#[inline(always)]
+fn sample_and_blend(
+    dst: &mut [u8],
+    w: usize,
+    src: &[u8],
+    mask: Option<&[u8]>,
+    x: usize,
+    y: usize,
+    fx: f32,
+    fy: f32,
+) -> bool {
+    let h = dst.len() / (w.max(1) * 4);
+    if fx < -1.0 || fy < -1.0 || fx > w as f32 || fy > h as f32 {
+        return false;
+    }
+    let xf = fx.floor();
+    let yf = fy.floor();
+    let wx = fx - xf;
+    let wy = fy - yf;
+    let ix = xf as i32;
+    let iy = yf as i32;
+    let iwx = 1.0 - wx;
+    let iwy = 1.0 - wy;
+    let (a00, r00, g00, b00) = tap_src(src, mask, w, h, ix, iy, iwx * iwy);
+    let (a10, r10, g10, b10) = tap_src(src, mask, w, h, ix + 1, iy, wx * iwy);
+    let (a01, r01, g01, b01) = tap_src(src, mask, w, h, ix, iy + 1, iwx * wy);
+    let (a11, r11, g11, b11) = tap_src(src, mask, w, h, ix + 1, iy + 1, wx * wy);
+    let cov = a00 + a10 + a01 + a11;
+    if cov <= 0.002 {
+        return false;
+    }
+    let inv = 1.0 / cov;
+    let rgb = [
+        ((r00 + r10 + r01 + r11) * inv).clamp(0.0, 1.0),
+        ((g00 + g10 + g01 + g11) * inv).clamp(0.0, 1.0),
+        ((b00 + b10 + b01 + b11) * inv).clamp(0.0, 1.0),
+    ];
+    let di = (y * w + x) * 4;
+    blend_over(dst, di, rgb, cov.min(1.0));
+    true
+}
+
+/// Restore `dst` to the untouched base (`before`, with the masked area cleared) inside `rect`
+/// `(x0, y0, x1, y1)`. Used to erase the previous preview frame of the transform box without
+/// copying the whole layer.
+pub fn restore_layer_rect(
+    dst: &mut [u8],
+    w: usize,
+    h: usize,
+    before: &[u8],
+    mask: Option<&[u8]>,
+    rect: (usize, usize, usize, usize),
+) {
+    let x0 = rect.0.min(w);
+    let y0 = rect.1.min(h);
+    let x1 = rect.2.min(w);
+    let y1 = rect.3.min(h);
+    if dst.len() != w * h * 4 || before.len() != dst.len() || x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    for y in y0..y1 {
+        let row = y * w;
+        let r0 = (row + x0) * 4;
+        let r1 = (row + x1) * 4;
+        match mask {
+            None => {
+                // No selection: the whole layer is the moving content, so its base is empty.
+                dst[r0..r1].fill(0);
+            }
+            Some(m) if m.len() == w * h => {
+                dst[r0..r1].copy_from_slice(&before[r0..r1]);
+                for x in x0..x1 {
+                    if m[row + x] > 127 {
+                        let k = (row + x) * 4;
+                        dst[k..k + 4].copy_from_slice(&[0, 0, 0, 0]);
+                    }
+                }
+            }
+            _ => {
+                dst[r0..r1].fill(0);
+            }
+        }
+    }
+}
+
+/// Destination bounding box of a transformed source rectangle (clipped to the document).
+fn affine_dst_bbox(w: usize, h: usize, bounds: (f32, f32, f32, f32), tx: f32, ty: f32, sx: f32, sy: f32, angle: f32) -> Option<(usize, usize, usize, usize)> {
+    let (x0, y0, x1, y1) = bounds;
+    let bw = x1 - x0;
+    let bh = y1 - y0;
+    if bw <= 0.5 || bh <= 0.5 {
+        return None;
+    }
+    let hw = bw * 0.5;
+    let hh = bh * 0.5;
+    let cx = (x0 + x1) * 0.5 + tx;
+    let cy = (y0 + y1) * 0.5 + ty;
+    let sxv = if sx.abs() < 0.02 { 0.02 } else { sx };
+    let syv = if sy.abs() < 0.02 { 0.02 } else { sy };
+    let (sn, cs) = angle.sin_cos();
+    let mut minx = f32::MAX;
+    let mut miny = f32::MAX;
+    let mut maxx = f32::MIN;
+    let mut maxy = f32::MIN;
+    for (lx, ly) in [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)] {
+        let px = cx + lx * sxv * cs - ly * syv * sn;
+        let py = cy + lx * sxv * sn + ly * syv * cs;
+        minx = minx.min(px);
+        maxx = maxx.max(px);
+        miny = miny.min(py);
+        maxy = maxy.max(py);
+    }
+    let bx0 = ((minx.floor() - 1.0).max(0.0) as usize).min(w);
+    let by0 = ((miny.floor() - 1.0).max(0.0) as usize).min(h);
+    let bx1 = ((maxx.ceil() + 1.0).max(0.0) as usize).min(w);
+    let by1 = ((maxy.ceil() + 1.0).max(0.0) as usize).min(h);
+    if bx0 >= bx1 || by0 >= by1 {
+        return None;
+    }
+    Some((bx0, by0, bx1, by1))
+}
+
+/// Fast affine blit: writes the transformed `src` pixels into `dst` (which must already be the
+/// untouched base inside the destination area). No full-layer copy: only the destination AABB is
+/// visited, and the inverse mapping is evaluated incrementally per row (no divisions in the
+/// inner loop). Returns the tight bbox of the pixels written.
+pub fn blit_affine(
+    dst: &mut [u8],
+    w: usize,
+    h: usize,
+    src: &[u8],
+    mask: Option<&[u8]>,
+    bounds: (f32, f32, f32, f32),
+    tx: f32,
+    ty: f32,
+    sx: f32,
+    sy: f32,
+    angle: f32,
+) -> Option<BBox> {
+    let (bx0, by0, bx1, by1) = affine_dst_bbox(w, h, bounds, tx, ty, sx, sy, angle)?;
+    let (x0, y0, x1, y1) = bounds;
+    let c0x = (x0 + x1) * 0.5;
+    let c0y = (y0 + y1) * 0.5;
+    let cx = c0x + tx;
+    let cy = c0y + ty;
+    let sxv = if sx.abs() < 0.02 { 0.02 } else { sx };
+    let syv = if sy.abs() < 0.02 { 0.02 } else { sy };
+    let (sn, cs) = angle.sin_cos();
+    let du = cs / sxv;
+    let dv = -sn / syv;
+    let mut changed: Option<BBox> = None;
+    for y in by0..by1 {
+        let py = y as f32 + 0.5 - cy;
+        // inverse map of x = bx0
+        let px0 = bx0 as f32 + 0.5 - cx;
+        let mut u = c0x + (px0 * cs + py * sn) / sxv;
+        let mut v = c0y + (-px0 * sn + py * cs) / syv;
+        let row = y * w;
+        for x in bx0..bx1 {
+            if sample_and_blend(dst, w, src, mask, x, y, u - 0.5, v - 0.5) {
+                match &mut changed {
+                    None => changed = Some((x, y, x + 1, y + 1)),
+                    Some(o) => {
+                        o.0 = o.0.min(x);
+                        o.1 = o.1.min(y);
+                        o.2 = o.2.max(x + 1);
+                        o.3 = o.3.max(y + 1);
+                    }
+                }
+            }
+            u += du;
+            v += dv;
+        }
+        let _ = row;
+    }
+    changed
+}
+
+/// Solve the 8 coefficients of the homography mapping the unit square (0,0),(1,0),(1,1),(0,1) to
+/// `q` (TL, TR, BR, BL). Returns `None` when the quad is degenerate.
+fn homography_from_unit(q: &[(f32, f32); 4]) -> Option<[f32; 9]> {
+    // Standard 8x8 linear system for the projective map.
+    let (x0, y0) = q[0];
+    let (x1, y1) = q[1];
+    let (x2, y2) = q[2];
+    let (x3, y3) = q[3];
+    let dx1 = x1 - x2;
+    let dx2 = x3 - x2;
+    let dx3 = x0 - x1 + x2 - x3;
+    let dy1 = y1 - y2;
+    let dy2 = y3 - y2;
+    let dy3 = y0 - y1 + y2 - y3;
+    let den = dx1 * dy2 - dx2 * dy1;
+    let (g, h);
+    if den.abs() < 1e-7 {
+        g = 0.0;
+        h = 0.0;
+    } else {
+        g = (dx3 * dy2 - dx2 * dy3) / den;
+        h = (dx1 * dy3 - dx3 * dy1) / den;
+    }
+    let a = x1 - x0 + g * x1;
+    let b = x3 - x0 + h * x3;
+    let c = x0;
+    let d = y1 - y0 + g * y1;
+    let e = y3 - y0 + h * y3;
+    let f = y0;
+    Some([a, b, c, d, e, f, g, h, 1.0])
+}
+
+/// Invert a 3x3 matrix (row-major). `None` when singular.
+fn invert3(m: &[f32; 9]) -> Option<[f32; 9]> {
+    let a = m[0];
+    let b = m[1];
+    let c = m[2];
+    let d = m[3];
+    let e = m[4];
+    let f = m[5];
+    let g = m[6];
+    let h = m[7];
+    let i = m[8];
+    let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let id = 1.0 / det;
+    Some([
+        (e * i - f * h) * id,
+        (c * h - b * i) * id,
+        (b * f - c * e) * id,
+        (f * g - d * i) * id,
+        (a * i - c * g) * id,
+        (c * d - a * f) * id,
+        (d * h - e * g) * id,
+        (b * g - a * h) * id,
+        (a * e - b * d) * id,
+    ])
+}
+
+/// Inverse bilinear map: given the destination point `p` and the quad `q` (TL, TR, BR, BL),
+/// return `(u, v)` in `[0,1]²` or `None` when `p` lies outside the quad.
+#[inline]
+fn inverse_bilinear(q: &[(f32, f32); 4], p: (f32, f32)) -> Option<(f32, f32)> {
+    let ex = q[1].0 - q[0].0;
+    let ey = q[1].1 - q[0].1;
+    let fx = q[3].0 - q[0].0;
+    let fy = q[3].1 - q[0].1;
+    let gx = q[0].0 - q[1].0 + q[2].0 - q[3].0;
+    let gy = q[0].1 - q[1].1 + q[2].1 - q[3].1;
+    let hx = p.0 - q[0].0;
+    let hy = p.1 - q[0].1;
+    let cross = |ax: f32, ay: f32, bx: f32, by: f32| ax * by - ay * bx;
+    let k2 = cross(gx, gy, fx, fy);
+    let k1 = cross(ex, ey, fx, fy) + cross(hx, hy, gx, gy);
+    let k0 = cross(hx, hy, ex, ey);
+    let v;
+    if k2.abs() < 1e-7 {
+        if k1.abs() < 1e-7 {
+            return None;
+        }
+        v = -k0 / k1;
+    } else {
+        let w = k1 * k1 - 4.0 * k0 * k2;
+        if w < 0.0 {
+            return None;
+        }
+        let sq = w.sqrt();
+        let v1 = (-k1 - sq) / (2.0 * k2);
+        let v2 = (-k1 + sq) / (2.0 * k2);
+        v = if v1 >= -0.001 && v1 <= 1.001 { v1 } else { v2 };
+    }
+    if !(-0.001..=1.001).contains(&v) {
+        return None;
+    }
+    let den = ex + gx * v;
+    let u = if den.abs() > 1e-7 {
+        (hx - fx * v) / den
+    } else {
+        let deny = ey + gy * v;
+        if deny.abs() < 1e-7 {
+            return None;
+        }
+        (hy - fy * v) / deny
+    };
+    if !(-0.001..=1.001).contains(&u) {
+        return None;
+    }
+    Some((u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)))
+}
+
+/// Perspective / custom-quad transform blit (CSP-style 透视变形 / 自定义四角变形).
+///
+/// `quad` holds the destination positions (document space) of the source rectangle's corners in
+/// TL, TR, BR, BL order. With `perspective = true` the mapping is a true projective homography
+/// (keystone / perspective distortion); with `perspective = false` it is a bilinear warp (each
+/// corner can be dragged freely, edges stay straight). Writes only inside the quad's AABB.
+pub fn blit_quad(
+    dst: &mut [u8],
+    w: usize,
+    h: usize,
+    src: &[u8],
+    mask: Option<&[u8]>,
+    bounds: (f32, f32, f32, f32),
+    quad: &[(f32, f32); 4],
+    perspective: bool,
+) -> Option<BBox> {
+    let (x0, y0, x1, y1) = bounds;
+    let bw = x1 - x0;
+    let bh = y1 - y0;
+    if bw <= 0.5 || bh <= 0.5 {
+        return None;
+    }
+    let mut minx = f32::MAX;
+    let mut miny = f32::MAX;
+    let mut maxx = f32::MIN;
+    let mut maxy = f32::MIN;
+    for (px, py) in quad {
+        minx = minx.min(*px);
+        maxx = maxx.max(*px);
+        miny = miny.min(*py);
+        maxy = maxy.max(*py);
+    }
+    let bx0 = ((minx.floor() - 1.0).max(0.0) as usize).min(w);
+    let by0 = ((miny.floor() - 1.0).max(0.0) as usize).min(h);
+    let bx1 = ((maxx.ceil() + 1.0).max(0.0) as usize).min(w);
+    let by1 = ((maxy.ceil() + 1.0).max(0.0) as usize).min(h);
+    if bx0 >= bx1 || by0 >= by1 {
+        return None;
+    }
+    let inv = if perspective {
+        let hm = homography_from_unit(quad)?;
+        Some(invert3(&hm)?)
+    } else {
+        None
+    };
+    let mut changed: Option<BBox> = None;
+    for y in by0..by1 {
+        let py = y as f32 + 0.5;
+        for x in bx0..bx1 {
+            let px = x as f32 + 0.5;
+            let uv = match &inv {
+                Some(m) => {
+                    let wv = m[6] * px + m[7] * py + m[8];
+                    if wv.abs() < 1e-7 {
+                        continue;
+                    }
+                    let u = (m[0] * px + m[1] * py + m[2]) / wv;
+                    let v = (m[3] * px + m[4] * py + m[5]) / wv;
+                    if !(-0.0005..=1.0005).contains(&u) || !(-0.0005..=1.0005).contains(&v) {
+                        continue;
+                    }
+                    (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0))
+                }
+                None => match inverse_bilinear(quad, (px, py)) {
+                    Some(uv) => uv,
+                    None => continue,
+                },
+            };
+            let fx = x0 + uv.0 * bw - 0.5;
+            let fy = y0 + uv.1 * bh - 0.5;
+            if sample_and_blend(dst, w, src, mask, x, y, fx, fy) {
+                match &mut changed {
+                    None => changed = Some((x, y, x + 1, y + 1)),
+                    Some(o) => {
+                        o.0 = o.0.min(x);
+                        o.1 = o.1.min(y);
+                        o.2 = o.2.max(x + 1);
+                        o.3 = o.3.max(y + 1);
+                    }
+                }
+            }
+        }
+    }
+    changed
+}
+
 /// Render a transformed copy of the layer contents (the Move tool's transform box).
 ///
 /// `before` is the untouched layer, `src` the pixels that are being moved, `mask` an optional
@@ -1367,118 +1776,116 @@ pub fn transform_layer(
     } else {
         dst.fill(0);
     }
-    let (x0, y0, x1, y1) = bounds;
-    let bw = x1 - x0;
-    let bh = y1 - y0;
-    if bw <= 0.5 || bh <= 0.5 {
-        return None;
+    blit_affine(dst, w, h, src, mask, bounds, tx, ty, sx, sy, angle)
+}
+
+/// Ear-clipping triangulation of a simple polygon (used for the live Lasso-fill preview).
+///
+/// Returns index triples into `pts`. The polygon is first decimated to at most 96 vertices so
+/// the preview stays cheap at 60 fps; duplicate / collinear neighbours are skipped. Degenerate
+/// or self-intersecting input simply yields fewer triangles (the preview still shows the outline).
+pub fn triangulate_polygon(pts: &[(f32, f32)]) -> Vec<[usize; 3]> {
+    let n0 = pts.len();
+    if n0 < 3 {
+        return Vec::new();
     }
-    let hw = bw * 0.5;
-    let hh = bh * 0.5;
-    let c0x = (x0 + x1) * 0.5;
-    let c0y = (y0 + y1) * 0.5;
-    let cx = c0x + tx;
-    let cy = c0y + ty;
-    let sxv = if sx.abs() < 0.02 { 0.02 } else { sx };
-    let syv = if sy.abs() < 0.02 { 0.02 } else { sy };
-    let (sn, cs) = angle.sin_cos();
-    // destination AABB from the four mapped corners
-    let mut minx = f32::MAX;
-    let mut miny = f32::MAX;
-    let mut maxx = f32::MIN;
-    let mut maxy = f32::MIN;
-    for (lx, ly) in [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)] {
-        let px = cx + lx * sxv * cs - ly * syv * sn;
-        let py = cy + lx * sxv * sn + ly * syv * cs;
-        minx = minx.min(px);
-        maxx = maxx.max(px);
-        miny = miny.min(py);
-        maxy = maxy.max(py);
-    }
-    let bx0 = ((minx.floor() - 1.0).max(0.0) as usize).min(w);
-    let by0 = ((miny.floor() - 1.0).max(0.0) as usize).min(h);
-    let bx1 = ((maxx.ceil() + 1.0).max(0.0) as usize).min(w);
-    let by1 = ((maxy.ceil() + 1.0).max(0.0) as usize).min(h);
-    if bx0 >= bx1 || by0 >= by1 {
-        return None;
-    }
-    let mut changed: Option<BBox> = None;
-    for y in by0..by1 {
-        let py = y as f32 + 0.5 - cy;
-        for x in bx0..bx1 {
-            let px = x as f32 + 0.5 - cx;
-            // inverse rotate, then inverse scale
-            let rx = px * cs + py * sn;
-            let ry = -px * sn + py * cs;
-            let u = c0x + rx / sxv;
-            let v = c0y + ry / syv;
-            let fx = u - 0.5;
-            let fy = v - 0.5;
-            if fx < -1.0 || fy < -1.0 || fx > w as f32 || fy > h as f32 {
-                continue;
-            }
-            let ix0 = fx.floor();
-            let iy0 = fy.floor();
-            let wx = fx - ix0;
-            let wy = fy - iy0;
-            let ix0 = ix0 as i32;
-            let iy0 = iy0 as i32;
-            let mut acc = [0f32; 3];
-            let mut cov = 0f32;
-            for (ix, iy, wgt) in [
-                (ix0, iy0, (1.0 - wx) * (1.0 - wy)),
-                (ix0 + 1, iy0, wx * (1.0 - wy)),
-                (ix0, iy0 + 1, (1.0 - wx) * wy),
-                (ix0 + 1, iy0 + 1, wx * wy),
-            ] {
-                if wgt <= 0.0001 || ix < 0 || iy < 0 || ix >= w as i32 || iy >= h as i32 {
-                    continue;
-                }
-                let si = iy as usize * w + ix as usize;
-                if let Some(m) = mask {
-                    let mv = m.get(si).copied().unwrap_or(0) as f32 / 255.0;
-                    if mv <= 0.002 {
-                        continue;
-                    }
-                    let wgt = wgt * mv;
-                    let k = si * 4;
-                    let a = src[k + 3] as f32 / 255.0;
-                    if a <= 0.001 {
-                        continue;
-                    }
-                    acc[0] += src[k] as f32 / 255.0 * a * wgt;
-                    acc[1] += src[k + 1] as f32 / 255.0 * a * wgt;
-                    acc[2] += src[k + 2] as f32 / 255.0 * a * wgt;
-                    cov += a * wgt;
-                } else {
-                    let k = si * 4;
-                    let a = src[k + 3] as f32 / 255.0;
-                    if a <= 0.001 {
-                        continue;
-                    }
-                    acc[0] += src[k] as f32 / 255.0 * a * wgt;
-                    acc[1] += src[k + 1] as f32 / 255.0 * a * wgt;
-                    acc[2] += src[k + 2] as f32 / 255.0 * a * wgt;
-                    cov += a * wgt;
-                }
-            }
-            if cov <= 0.002 {
-                continue;
-            }
-            let a = cov.min(1.0);
-            let rgb = [(acc[0] / cov).clamp(0.0, 1.0), (acc[1] / cov).clamp(0.0, 1.0), (acc[2] / cov).clamp(0.0, 1.0)];
-            let di = (y * w + x) * 4;
-            blend_over(dst, di, rgb, a);
-            match &mut changed {
-                None => changed = Some((x, y, x + 1, y + 1)),
-                Some(o) => {
-                    o.0 = o.0.min(x);
-                    o.1 = o.1.min(y);
-                    o.2 = o.2.max(x + 1);
-                    o.3 = o.3.max(y + 1);
-                }
-            }
+    // Decimate long paths but keep the first / last vertex.
+    let mut idx: Vec<usize> = Vec::with_capacity(n0.min(96) + 1);
+    if n0 <= 96 {
+        idx.extend(0..n0);
+    } else {
+        let step = (n0 as f32 / 94.0).ceil() as usize;
+        let mut i = 0usize;
+        while i < n0 {
+            idx.push(i);
+            i += step;
+        }
+        if *idx.last().unwrap() != n0 - 1 {
+            idx.push(n0 - 1);
         }
     }
-    Some(changed.unwrap_or((bx0, by0, bx0, by0)))
+    // Drop consecutive duplicates.
+    let mut ring: Vec<usize> = Vec::with_capacity(idx.len());
+    for i in idx {
+        if let Some(&p) = ring.last() {
+            if (pts[p].0 - pts[i].0).abs() < 0.01 && (pts[p].1 - pts[i].1).abs() < 0.01 {
+                continue;
+            }
+        }
+        ring.push(i);
+    }
+    if ring.len() > 2 {
+        let f = ring[0];
+        let l = *ring.last().unwrap();
+        if (pts[f].0 - pts[l].0).abs() < 0.01 && (pts[f].1 - pts[l].1).abs() < 0.01 {
+            ring.pop();
+        }
+    }
+    if ring.len() < 3 {
+        return Vec::new();
+    }
+    let area2 = |r: &[usize]| -> f32 {
+        let mut s = 0.0f32;
+        for i in 0..r.len() {
+            let a = pts[r[i]];
+            let b = pts[r[(i + 1) % r.len()]];
+            s += a.0 * b.1 - b.0 * a.1;
+        }
+        s
+    };
+    if area2(&ring) < 0.0 {
+        ring.reverse();
+    }
+    let cross = |a: (f32, f32), b: (f32, f32), c: (f32, f32)| -> f32 {
+        (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
+    };
+    let in_tri = |p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)| -> bool {
+        let d1 = cross(a, b, p);
+        let d2 = cross(b, c, p);
+        let d3 = cross(c, a, p);
+        d1 >= -1e-4 && d2 >= -1e-4 && d3 >= -1e-4
+    };
+    let mut out: Vec<[usize; 3]> = Vec::new();
+    let mut guard = 0usize;
+    while ring.len() > 3 && guard < 4000 {
+        guard += 1;
+        let m = ring.len();
+        let mut clipped = false;
+        for i in 0..m {
+            let ia = ring[(i + m - 1) % m];
+            let ib = ring[i];
+            let ic = ring[(i + 1) % m];
+            let (a, b, c) = (pts[ia], pts[ib], pts[ic]);
+            if cross(a, b, c) <= 1e-5 {
+                continue; // reflex or collinear
+            }
+            let mut contains = false;
+            for &j in ring.iter() {
+                if j == ia || j == ib || j == ic {
+                    continue;
+                }
+                if in_tri(pts[j], a, b, c) {
+                    contains = true;
+                    break;
+                }
+            }
+            if contains {
+                continue;
+            }
+            out.push([ia, ib, ic]);
+            ring.remove(i);
+            clipped = true;
+            break;
+        }
+        if !clipped {
+            break;
+        }
+    }
+    if ring.len() == 3 {
+        let (a, b, c) = (pts[ring[0]], pts[ring[1]], pts[ring[2]]);
+        if cross(a, b, c).abs() > 1e-4 {
+            out.push([ring[0], ring[1], ring[2]]);
+        }
+    }
+    out
 }

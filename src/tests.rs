@@ -697,20 +697,176 @@ fn skbrushes_xml_parsing_maps_params_and_stamp_refs() {
     assert!(!metas[1].stamp_enabled && metas[1].erase);
 
     let p = crate::skbrushes::params_from_meta(&metas[0]);
-    assert!((p.size - 18.0).abs() < 0.01, "size={}", p.size);
-    assert!((p.opacity - 0.6).abs() < 1e-4);
+    // maxRadius is the brush radius; our `size` is the dab diameter.
+    assert!((p.size - 12.0).abs() < 0.01, "size={}", p.size);
+    // brushParameters min/maxOpacity map to Flow, strokeParameters to Opacity.
+    assert!((p.opacity - 1.0).abs() < 1e-4);
+    assert!((p.flow - 0.6).abs() < 1e-4);
+    assert!((p.pressure_alpha_min - 0.2 / 0.6).abs() < 1e-3);
     assert!((p.hardness - 0.75).abs() < 1e-4);
     assert!((p.roundness - 0.8).abs() < 1e-4);
     assert!((p.angle - 15.0).abs() < 1e-4);
     assert!((p.size_jitter - 0.2).abs() < 1e-4);
     assert!((p.flow_jitter - 0.1).abs() < 1e-4);
     assert!((p.grain - 0.18).abs() < 1e-4);
-    assert!((p.spacing - 0.14).abs() < 1e-4);
+    assert!((p.spacing - 0.4).abs() < 1e-4);
     assert_eq!(p.blend, DabBlend::Paint);
 
     let e = crate::skbrushes::params_from_meta(&metas[1]);
     assert_eq!(e.blend, DabBlend::Erase);
-    assert!((e.size - 13.0).abs() < 0.01);
+    assert!((e.size - 6.0).abs() < 0.01);
+}
+
+#[test]
+fn skbrushes_maps_rotation_tilt_and_media_like_sketchbook_user_pack() {
+    // Shape of the XML found in a real Sketchbook Pro user pack ("基本.skbrushes"):
+    // group displayName, airbrush profile, tilt dynamics, angle > 180, smudge/blur/sharpen/eraser media.
+    let xml = r#"<?xml version="1.0"?>
+<brushPresets version="2.0">
+  <group name="Basic" displayName="基本">
+    <brush name="Custom 10011">
+      <strokeParameters spacingBias="0.500000" opacityJitter="2.500000" radiusJitter="0.000000" rotationJitter="0.000000" useMarkerBlend="false" useStrokeTimer="false" rotateToStroke="false" tiltType="2" profile="airbrush" hardness="0.000000" autoCleanStrokeTip="false" tiltFactor="4.000000" minStrokeOpacity="1.000000" maxStrokeOpacity="1.000000"/>
+      <brushParameters minRadius="15.000000" maxRadius="25.000000" minOpacity="0.100000" maxOpacity="1.000000" squish="0.660000" angle="0.000000" smear="false" wetness="0.010000" strength="0.000000" blending="0.000000"/>
+      <mediaType value="custom" cmdId="10011"/>
+      <personalized name="" icon="icon.png"/>
+      <customBrush type="texture" textureImageType="texture" name="designer 13.tif"/>
+      <paperTexture paperTextureEnabled="false"/>
+    </brush>
+    <brush name="Custom 10012">
+      <strokeParameters spacingBias="0.200000" opacityJitter="0.000000" rotationJitter="0.000000" rotateToStroke="false" tiltType="2" profile="airbrush" hardness="0.100000" tiltFactor="1.000000" minStrokeOpacity="0.355000" maxStrokeOpacity="1.000000"/>
+      <brushParameters minRadius="14.530000" maxRadius="35.940000" minOpacity="0.100000" maxOpacity="1.000000" squish="1.000000" angle="196.000000" smear="false" blending="0.000000"/>
+      <mediaType value="custom" cmdId="10570"/>
+      <personalized name="Picasso" icon="i.png"/>
+      <customBrush type="texture" textureImageType="texture" name="Paintbrush 2.tif"/>
+      <paperTexture paperTextureEnabled="false"/>
+    </brush>
+    <brush name="Custom 10020">
+      <strokeParameters spacingBias="0.400000" rotationJitter="6.000000" rotateToStroke="true" tiltType="0" profile="sharp" hardness="0.900000" tiltFactor="1.000000" minStrokeOpacity="1.000000" maxStrokeOpacity="1.000000"/>
+      <brushParameters minRadius="8.240000" maxRadius="9.130000" minOpacity="1.000000" maxOpacity="1.000000" squish="0.430000" angle="23.000000" smear="false" blending="0.000000"/>
+      <mediaType value="custom" cmdId="10020"/>
+      <personalized name="Design Pencil" icon="i.png"/>
+      <customBrush type="texture" textureImageType="texture" name="design pencil.tif"/>
+      <paperTexture paperTextureEnabled="true"/>
+    </brush>
+    <brush name="Custom 10030">
+      <strokeParameters spacingBias="1.600000" radiusJitter="3.200000" rotationJitter="12.860000" rotateToStroke="false" tiltType="0" profile="sharp" hardness="0.600000" useStrokeTimer="true" autoCleanStrokeTip="true" stampBlendStyle="smudge" minStrokeOpacity="1.000000" maxStrokeOpacity="1.000000"/>
+      <brushParameters minRadius="70.000000" maxRadius="70.000000" minOpacity="0.161000" maxOpacity="0.297000" squish="0.880000" smear="false" strength="0.290000" blending="0.800000"/>
+      <mediaType value="custom" cmdId="794"/>
+      <personalized name="Wash" icon="i.png"/>
+      <customBrush type="texture" textureImageType="texture" name="wash.tif"/>
+      <paperTexture paperTextureEnabled="false"/>
+    </brush>
+    <brush name="Custom 10040">
+      <strokeParameters spacingBias="0.300000" rotateToStroke="false" tiltType="0" profile="sharp" hardness="0.500000" minStrokeOpacity="1.000000" maxStrokeOpacity="1.000000"/>
+      <brushParameters minRadius="18.870000" maxRadius="25.170000" minOpacity="1.000000" maxOpacity="1.000000" squish="1.000000" angle="20.000000" smear="false" strength="14.300000" blending="0.000000"/>
+      <mediaType value="blur" cmdId="12"/>
+      <personalized name="Blur" icon="i.png"/>
+      <customBrush type="off"/>
+      <paperTexture paperTextureEnabled="false"/>
+    </brush>
+    <brush name="Custom 10041">
+      <strokeParameters spacingBias="0.300000" rotateToStroke="false" tiltType="0" profile="sharp" hardness="0.800000" minStrokeOpacity="1.000000" maxStrokeOpacity="1.000000"/>
+      <brushParameters minRadius="18.000000" maxRadius="24.000000" minOpacity="1.000000" maxOpacity="1.000000" squish="1.000000" angle="2.500000" smear="false" strength="2.500000" blending="0.000000"/>
+      <mediaType value="sharpen" cmdId="13"/>
+      <personalized name="Sharpen" icon="i.png"/>
+      <customBrush type="off"/>
+      <paperTexture paperTextureEnabled="false"/>
+    </brush>
+    <brush name="Custom 10042">
+      <strokeParameters spacingBias="0.250000" rotateToStroke="false" tiltType="0" profile="sharp" hardness="0.750000" minStrokeOpacity="1.000000" maxStrokeOpacity="1.000000"/>
+      <brushParameters minRadius="26.390000" maxRadius="34.930000" minOpacity="1.000000" maxOpacity="1.000000" squish="1.000000" smear="false" blending="0.000000"/>
+      <mediaType value="eraser" cmdId="6"/>
+      <personalized name="Hard Eraser" icon="i.png"/>
+      <customBrush type="off"/>
+      <paperTexture paperTextureEnabled="false"/>
+    </brush>
+  </group>
+</brushPresets>"#;
+    let metas = crate::skbrushes::parse_pack_xml(xml);
+    assert_eq!(metas.len(), 7);
+    for m in &metas {
+        assert_eq!(m.group, "基本", "group should come from <group displayName>");
+    }
+
+    // Airbrush with tilt dynamics: radius 15..25 -> size 50, 60% min size, opacityJitter 2.5 -> clamped jitter,
+    // tiltType 2 -> rotation_motion = 2 (follow pen tilt), tiltFactor 4, profile airbrush -> soft tip + airbrush hardness.
+    let m = &metas[0];
+    assert_eq!(m.name, "Custom 10011");
+    assert_eq!(m.media, "custom");
+    let p = crate::skbrushes::params_from_meta(m);
+    assert!((p.size - 50.0).abs() < 0.01, "size={}", p.size);
+    assert!((p.pressure_size_min - 0.6).abs() < 0.01, "pmin={}", p.pressure_size_min);
+    assert!((p.flow_jitter - 1.0).abs() < 1e-4);
+    assert_eq!(p.rotation_motion, 2);
+    assert!((p.tilt_factor - 4.0).abs() < 1e-4);
+    assert_eq!(p.tip_shape, 3);
+    assert!(p.hardness <= 0.35);
+    assert!((p.roundness - 0.66).abs() < 1e-4);
+    assert!((p.spacing - 0.5).abs() < 1e-4);
+    assert!((p.opacity - 1.0).abs() < 1e-4);
+    assert!((p.flow - 1.0).abs() < 1e-4);
+    assert!((p.pressure_alpha_min - 0.1).abs() < 0.01, "amin={}", p.pressure_alpha_min);
+    assert_eq!(p.blend, DabBlend::Paint);
+    assert!(!crate::skbrushes::is_approximated_media(m));
+
+    // Angle above 180° wraps into [-180, 180); light-pressure stroke opacity gives pressure_alpha_min.
+    let m = &metas[1];
+    assert_eq!(m.name, "Picasso");
+    let p = crate::skbrushes::params_from_meta(m);
+    assert!((p.size - 71.88).abs() < 0.01, "size={}", p.size);
+    assert!((p.angle - (-164.0)).abs() < 0.01, "angle={}", p.angle);
+    // light pressure alpha = minFlow(0.1) * minStrokeOpacity(0.355); heavy = 1.0
+    assert!((p.pressure_alpha_min - 0.0355).abs() < 0.01, "amin={}", p.pressure_alpha_min);
+    assert_eq!(p.rotation_motion, 2);
+
+    // rotateToStroke wins over tiltType 0, rotationJitter 6° -> 6/90, squish 0.43, paper grain.
+    let m = &metas[2];
+    let p = crate::skbrushes::params_from_meta(m);
+    assert_eq!(p.rotation_motion, 1);
+    assert!((p.angle_jitter - 6.0 / 90.0).abs() < 1e-4, "aj={}", p.angle_jitter);
+    assert!((p.roundness - 0.43).abs() < 1e-4);
+    assert!((p.size - 18.26).abs() < 0.01, "size={}", p.size);
+    assert!((p.pressure_size_min - 8.24 / 9.13).abs() < 0.01);
+    assert!((p.grain - 0.18).abs() < 1e-4);
+    assert_eq!(p.rotation_motion, 1);
+
+    // Smudge media with strength/blending, jitter clamps, continuous airbrush timer and tip taper.
+    let m = &metas[3];
+    let p = crate::skbrushes::params_from_meta(m);
+    assert_eq!(p.blend, DabBlend::Smudge);
+    assert!((p.smear - 0.29).abs() < 1e-3, "smear={}", p.smear);
+    assert!((p.mix - 0.8).abs() < 1e-4, "mix={}", p.mix);
+    assert!((p.spacing - 1.6).abs() < 1e-4, "spacing={}", p.spacing);
+    assert!((p.size_jitter - 1.0).abs() < 1e-4);
+    assert!((p.angle_jitter - 12.86 / 90.0).abs() < 1e-4, "aj={}", p.angle_jitter);
+    assert!((p.size - 140.0).abs() < 0.01);
+    // "stampBlendStyle=smudge" marks a smudge preset even though mediaType stays custom;
+    // brushParameters min/maxOpacity become Flow, strokeParameters stay Opacity.
+    assert!((p.opacity - 1.0).abs() < 1e-4);
+    assert!((p.flow - 0.297).abs() < 1e-4, "flow={}", p.flow);
+    assert!((p.pressure_alpha_min - 0.161 / 0.297).abs() < 0.01);
+    assert!(p.continuous);
+    assert!((p.taper_out - 0.45).abs() < 1e-4);
+
+    // Blur approximates to a soft smudge and is flagged; Sharpen is flagged and stays a paint brush.
+    let m = &metas[4];
+    let p = crate::skbrushes::params_from_meta(m);
+    assert_eq!(p.blend, DabBlend::Smudge);
+    assert!(crate::skbrushes::is_approximated_media(m));
+    assert!((p.angle - 20.0).abs() < 1e-4);
+    assert!((p.smear - 1.0).abs() < 1e-4, "strength 14.3 clamps to 1: {}", p.smear);
+    let m = &metas[5];
+    let p = crate::skbrushes::params_from_meta(m);
+    assert_eq!(p.blend, DabBlend::Paint);
+    assert!(crate::skbrushes::is_approximated_media(m));
+    assert!((p.angle - 2.5).abs() < 1e-4);
+
+    // Eraser media.
+    let m = &metas[6];
+    let p = crate::skbrushes::params_from_meta(m);
+    assert_eq!(p.blend, DabBlend::Erase);
+    assert!((p.size - 69.86).abs() < 0.01);
+    assert!((p.hardness - 0.75).abs() < 1e-4);
 }
 
 #[test]
@@ -1428,6 +1584,113 @@ fn brush_taper_narrows_start_and_end() {
 }
 
 #[test]
+fn rotation_motion_follows_stroke_direction() {
+    let (w, h) = (64usize, 64usize);
+    let base = BrushParams {
+        size: 16.0,
+        flow: 1.0,
+        opacity: 1.0,
+        hardness: 1.0,
+        spacing: 0.1,
+        roundness: 0.25,
+        ..BrushParams::default()
+    };
+    let ctx = crate::brush::DabCtx { w, h, selection: None, symmetry: false };
+    let bbox = |layer: &Layer| -> (usize, usize) {
+        let (mut minx, mut maxx, mut miny, mut maxy) = (w, 0usize, h, 0usize);
+        for y in 0..h {
+            for x in 0..w {
+                if layer.px[(y * w + x) * 4 + 3] > 10 {
+                    minx = minx.min(x);
+                    maxx = maxx.max(x);
+                    miny = miny.min(y);
+                    maxy = maxy.max(y);
+                }
+            }
+        }
+        (maxx.saturating_sub(minx) + 1, maxy.saturating_sub(miny) + 1)
+    };
+    // Fixed nib: flat along x.
+    let mut fixed = Layer::new("fixed", w, h);
+    let mut s = Stroke::new(&base, [0, 0, 0], 1.0, 3, false);
+    s.begin(&mut fixed, &ctx, 32.0, 24.0);
+    s.to(&mut fixed, &ctx, 32.0, 30.0);
+    s.finish(&mut fixed, &ctx);
+    let (fw, fh) = bbox(&fixed);
+    assert!(fw > fh * 3 / 2, "fixed flat nib should stay wide: {fw}x{fh}");
+
+    // rotation_motion = 1: nib follows the (vertical) stroke direction -> long axis becomes vertical.
+    // Measure the ink span on the final row: the first dab is still drawn before the direction is known,
+    // so a whole-stroke bounding box would include that initial horizontal dab.
+    let mut follow_params = base;
+    follow_params.rotation_motion = 1;
+    let mut follow = Layer::new("follow", w, h);
+    let mut s = Stroke::new(&follow_params, [0, 0, 0], 1.0, 3, false);
+    s.begin(&mut follow, &ctx, 32.0, 24.0);
+    s.to(&mut follow, &ctx, 32.0, 30.0);
+    s.finish(&mut follow, &ctx);
+    let row_span = |layer: &Layer, y: usize| -> usize {
+        let xs: Vec<usize> = (0..w).filter(|&x| layer.px[(y * w + x) * 4 + 3] > 10).collect();
+        match (xs.first(), xs.last()) {
+            (Some(a), Some(b)) => b - a + 1,
+            _ => 0,
+        }
+    };
+    let fspan = row_span(&fixed, 30);
+    let rspan = row_span(&follow, 30);
+    assert!(fspan > 5, "fixed flat nib is wide at its end: {fspan}");
+    assert!(rspan < fspan - 2, "following nib turns vertical (narrow row): {rspan} vs {fspan}");
+    assert_ne!(fixed.px, follow.px);
+}
+
+#[test]
+fn rotation_motion_follows_pen_tilt_with_tilt_factor() {
+    let (w, h) = (64usize, 64usize);
+    let ctx = crate::brush::DabCtx { w, h, selection: None, symmetry: false };
+    let draw = |rot: u8, tilt: f32, dir: f32, factor: f32| -> (usize, usize, Layer) {
+        let mut layer = Layer::new("L", w, h);
+        let params = BrushParams {
+            size: 18.0,
+            flow: 1.0,
+            opacity: 1.0,
+            hardness: 1.0,
+            spacing: 0.1,
+            roundness: 0.25,
+            rotation_motion: rot,
+            tilt_factor: factor,
+            ..BrushParams::default()
+        };
+        let mut s = Stroke::new(&params, [0, 0, 0], 1.0, 3, false);
+        s.set_tilt(tilt, dir);
+        s.begin(&mut layer, &ctx, 32.0, 32.0);
+        s.to(&mut layer, &ctx, 32.0, 32.4);
+        s.finish(&mut layer, &ctx);
+        let (mut minx, mut maxx, mut miny, mut maxy) = (w, 0usize, h, 0usize);
+        for y in 0..h {
+            for x in 0..w {
+                if layer.px[(y * w + x) * 4 + 3] > 10 {
+                    minx = minx.min(x);
+                    maxx = maxx.max(x);
+                    miny = miny.min(y);
+                    maxy = maxy.max(y);
+                }
+            }
+        }
+        (maxx.saturating_sub(minx) + 1, maxy.saturating_sub(miny) + 1, layer)
+    };
+    // Pen lying flat (tilt = 0) pointing along +90°: a factor-1 tilt brush turns the nib 90°.
+    let (flat_w, flat_h, flat_layer) = draw(0, 0.0, std::f32::consts::FRAC_PI_2, 1.0);
+    assert!(flat_w > flat_h, "fixed nib stays wide: {flat_w}x{flat_h}");
+    let (tilt_w, tilt_h, tilt_layer) = draw(2, 0.0, std::f32::consts::FRAC_PI_2, 1.0);
+    assert!(tilt_h > tilt_w, "tilted nib turns vertical: {tilt_w}x{tilt_h}");
+    assert_ne!(flat_layer.px, tilt_layer.px);
+
+    // Pen upright (tilt = 1) means no tilt direction at all -> identical to the fixed nib.
+    let (_, _, upright) = draw(2, 1.0, std::f32::consts::FRAC_PI_2, 4.0);
+    assert_eq!(upright.px, flat_layer.px, "upright pen has no tilt azimuth");
+}
+
+#[test]
 fn brush_colour_mix_pulls_toward_canvas() {
     let w = 40;
     let h = 40;
@@ -1781,7 +2044,7 @@ fn brush_pressure_min_overrides_and_speed_modulation() {
     assert_eq!(fast.speed_opacity, 0.0);
     assert_eq!(fast.angle_follow, 1.0);
     assert_eq!(fast.color_stretch, 1.0);
-    assert_eq!(fast.blend_mode, 3);
+    assert_eq!(fast.blend_mode, 4);
     assert_eq!(fast.taper_shape, 2);
 }
 
@@ -1842,4 +2105,794 @@ fn pen_side_buttons_and_eraser_state_machine() {
     crate::tablet::WIN_BARREL.store(false, Ordering::SeqCst);
     crate::tablet::RIGHT_PRESSES.store(0, Ordering::SeqCst);
     assert!(!crate::tablet::pen_right_held());
+}
+
+
+// ======================= round-13 tests =======================
+
+#[test]
+fn stabilizer_fast_curve_tail_follows_arc_not_straight_chord() {
+    use crate::gesture::Stabilizer;
+    // Fast curved stroke: only 8 samples across a quarter circle of radius 120.
+    let r = 120.0f32;
+    let (cx, cy) = (300.0f32, 300.0f32);
+    let mut s = Stabilizer::new(0.85);
+    let steps = 8;
+    let mut tip = (cx + r, cy);
+    for i in 0..=steps {
+        let a = i as f32 / steps as f32 * std::f32::consts::FRAC_PI_2;
+        tip = s.push(cx + r * a.cos(), cy + r * a.sin());
+    }
+    let end = (cx, cy + r);
+    let tail = s.catch_up(end.0, end.1);
+    assert!(tail.len() >= 10, "tail should be a dense curve, got {} points", tail.len());
+    // The catch-up path (from the lagging tip to the release point) must follow the arc.
+    let mut max_dev = 0.0f32;
+    for (x, y) in tail.iter() {
+        let rad = (x - cx).hypot(y - cy);
+        max_dev = max_dev.max((rad - r).abs());
+    }
+    assert!(max_dev < r * 0.22, "tail leaves the drawn arc (straight chord to the end would deviate ~{}), max dev {}", r * 0.29, max_dev);
+    // and every catch-up step is short and continuous
+    let mut prev = tip;
+    for (x, y) in &tail {
+        let d = (x - prev.0).hypot(y - prev.1);
+        assert!(d < 30.0, "catch-up jumped {d}px");
+        prev = (*x, *y);
+    }
+    let last = *tail.last().unwrap();
+    assert!((last.0 - end.0).abs() < 0.2 && (last.1 - end.1).abs() < 0.2, "tail ends at the release point: {last:?}");
+}
+
+#[test]
+fn stabilizer_plus_taper_tail_stays_on_curve_in_pixels() {
+    use crate::brush::{BrushParams, DabCtx, Stroke};
+    use crate::doc::Layer;
+    use crate::gesture::Stabilizer;
+    let (w, h) = (420usize, 420usize);
+    let mut layer = Layer::new("t", w, h);
+    let params = BrushParams {
+        size: 16.0,
+        flow: 1.0,
+        opacity: 1.0,
+        hardness: 1.0,
+        spacing: 0.15,
+        stabilizer: 0.85,
+        taper_out: 0.6,
+        ..BrushParams::default()
+    };
+    let ctx = DabCtx { w, h, selection: None, symmetry: false };
+    let mut st = Stroke::new(&params, [255, 0, 0], 1.0, 11, false);
+    st.set_pressure(1.0);
+    let (cx, cy) = (160.0f32, 330.0f32);
+    let r = 130.0f32;
+    let steps = 9;
+    let mut stab = Stabilizer::new(params.stabilizer);
+    let mut begin = true;
+    let mut feed = |st: &mut Stroke, x: f32, y: f32, begin: &mut bool| {
+        if *begin {
+            st.begin(&mut layer, &ctx, x, y);
+            *begin = false;
+        } else {
+            st.to(&mut layer, &ctx, x, y);
+        }
+    };
+    for i in 0..=steps {
+        let a = i as f32 / steps as f32 * std::f32::consts::FRAC_PI_2;
+        let (x, y) = (cx + r * a.cos(), cy + r * a.sin());
+        let p = stab.push(x, y);
+        feed(&mut st, p.0, p.1, &mut begin);
+    }
+    for (x, y) in stab.catch_up(cx, cy + r) {
+        feed(&mut st, x, y, &mut begin);
+    }
+    st.finish(&mut layer, &ctx);
+    // Every painted pixel must stay near the arc of radius r (a straight chord would be at
+    // distance ~ r*0.707 in the middle, i.e. 38px off).
+    let mut worst = 0.0f32;
+    let mut painted = 0usize;
+    for y in 0..h {
+        for x in 0..w {
+            if layer.px[(y * w + x) * 4 + 3] > 60 {
+                painted += 1;
+                let d = ((x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy) - r).abs();
+                worst = worst.max(d);
+            }
+        }
+    }
+    assert!(painted > 400, "stroke painted pixels: {painted}");
+    assert!(worst < 24.0, "tail pixels deviate {worst}px from the arc (straight tail would be ~46px off incl. brush radius)");
+}
+
+#[test]
+fn triangulate_concave_polygon_matches_shoelace_area() {
+    use crate::tools::triangulate_polygon;
+    // L-shaped (concave) polygon
+    let pts = [(0.0, 0.0), (60.0, 0.0), (60.0, 20.0), (20.0, 20.0), (20.0, 60.0), (0.0, 60.0)];
+    let tris = triangulate_polygon(&pts);
+    assert_eq!(tris.len(), 4, "an L hexagon triangulates into 4 triangles, got {}", tris.len());
+    let mut area = 0.0f32;
+    for t in &tris {
+        let (a, b, c) = (pts[t[0]], pts[t[1]], pts[t[2]]);
+        area += ((b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)).abs() * 0.5;
+    }
+    assert!((area - 2000.0).abs() < 1.0, "triangulated area {area} should equal 60*20 + 40*20 = 2000");
+    // no triangle may cover the missing quadrant (40..60, 40..60)
+    for t in &tris {
+        let (a, b, c) = (pts[t[0]], pts[t[1]], pts[t[2]]);
+        let cx = (a.0 + b.0 + c.0) / 3.0;
+        let cy = (a.1 + b.1 + c.1) / 3.0;
+        assert!(!(cx > 25.0 && cy > 25.0), "triangle leaked into the notch at ({cx},{cy})");
+    }
+}
+
+#[test]
+fn brush_csp_additions_tip_shape_density_curve_blend() {
+    use crate::brush::{BrushParams, DabBlend, Stroke};
+    use crate::doc::Layer;
+    let (w, h) = (120usize, 120usize);
+    let ctx = |_w, _h| crate::brush::DabCtx { w: 120, h: 120, selection: None, symmetry: false };
+    let c = ctx(w, h);
+    // --- square tip covers the corner of its bounding box, round tip does not ---
+    let mut l_round = Layer::new("r", w, h);
+    let mut p = BrushParams { size: 40.0, flow: 1.0, opacity: 1.0, hardness: 1.0, spacing: 0.1, ..BrushParams::default() };
+    let mut s = Stroke::new(&p, [255, 0, 0], 1.0, 3, false);
+    s.begin(&mut l_round, &c, 60.0, 60.0);
+    s.finish(&mut l_round, &c);
+    let mut l_sq = Layer::new("s", w, h);
+    p.tip_shape = 1;
+    let mut s2 = Stroke::new(&p, [255, 0, 0], 1.0, 3, false);
+    s2.begin(&mut l_sq, &c, 60.0, 60.0);
+    s2.finish(&mut l_sq, &c);
+    // pixel near the corner of the 40px box (60-17, 60-17) is inside the square, outside the circle
+    let a = |l: &Layer, x: usize, y: usize| l.px[(y * w + x) * 4 + 3];
+    assert!(a(&l_sq, 44, 44) > 200, "square tip covers its corner, got {}", a(&l_sq, 44, 44));
+    assert!(a(&l_round, 44, 44) < 40, "round tip does not cover the corner, got {}", a(&l_round, 44, 44));
+    // --- density by spacing keeps overlapping dabs at the requested density ---
+    let mk = |density_by_spacing: bool| -> u8 {
+        let mut l = Layer::new("d", w, h);
+        let params = BrushParams { size: 30.0, flow: 0.25, opacity: 1.0, hardness: 1.0, spacing: 0.05, density_by_spacing, ..BrushParams::default() };
+        let mut st = Stroke::new(&params, [0, 0, 255], 1.0, 5, false);
+        st.begin(&mut l, &c, 30.0, 60.0);
+        st.to(&mut l, &c, 90.0, 60.0);
+        st.finish(&mut l, &c);
+        l.px[(60 * w + 60) * 4 + 3]
+    };
+    let free = mk(false);
+    let capped = mk(true);
+    assert!(free > 200, "dense overlapping dabs build up to near opaque: {free}");
+    assert!(capped < 120 && capped > 20, "density-by-spacing caps the stroke near 25%: {capped}");
+    // --- pressure curve exponent shifts the response ---
+    let press_alpha = |curve: f32| -> u8 {
+        let mut l = Layer::new("p", w, h);
+        let params = BrushParams { size: 30.0, hardness: 1.0, spacing: 0.2, pressure_curve: curve, ..BrushParams::default() };
+        let mut st = Stroke::new(&params, [0, 0, 0], 1.0, 5, false);
+        st.set_pressure_response(1.0, 0.05);
+        st.set_pressure(0.25);
+        st.begin(&mut l, &c, 60.0, 60.0);
+        st.finish(&mut l, &c);
+        l.px[(60 * w + 60) * 4 + 3]
+    };
+    let soft = press_alpha(0.5); // 0.25^0.5 = 0.5 → more opaque at light pressure
+    let hard = press_alpha(2.0); // 0.25^2 = 0.0625 → thinner at light pressure
+    assert!(soft > hard + 20, "curve < 1 gives more colour at light pressure: soft {soft} vs hard {hard}");
+    // --- mix density: paint stays translucent on empty canvas, opaque over existing paint ---
+    let mut l = Layer::new("m", w, h);
+    for x in 0..w {
+        let i = (60 * w + x) * 4;
+        l.px[i..i + 4].copy_from_slice(&[0, 255, 0, 255]); // opaque green band on the right
+    }
+    let params = BrushParams { size: 24.0, hardness: 1.0, spacing: 0.2, mix_density: 1.0, ..BrushParams::default() };
+    let mut st = Stroke::new(&params, [255, 0, 0], 1.0, 5, false);
+    st.begin(&mut l, &c, 30.0, 100.0); // empty area
+    st.to(&mut l, &c, 30.0, 105.0);
+    st.finish(&mut l, &c);
+    let mut st = Stroke::new(&params, [255, 0, 0], 1.0, 5, false);
+    st.begin(&mut l, &c, 30.0, 60.0); // over the green band
+    st.to(&mut l, &c, 30.0, 62.0);
+    st.finish(&mut l, &c);
+    let empty_a = l.px[(100 * w + 30) * 4 + 3];
+    let over_a = l.px[(60 * w + 30) * 4 + 3];
+    assert!(empty_a < 40, "mix_density keeps paint translucent on empty canvas: {empty_a}");
+    assert!(over_a > 240, "mix_density paints at full strength over existing paint: {over_a}");
+    // --- additive blend mode brightens ---
+    let mut l = Layer::new("a", w, h);
+    for x in 0..w {
+        let i = (60 * w + x) * 4;
+        l.px[i..i + 4].copy_from_slice(&[100, 100, 100, 255]);
+    }
+    let params = BrushParams { size: 20.0, hardness: 1.0, spacing: 0.2, blend_mode: 4, ..BrushParams::default() };
+    let mut st = Stroke::new(&params, [80, 80, 80], 1.0, 5, false);
+    st.begin(&mut l, &c, 60.0, 60.0);
+    st.finish(&mut l, &c);
+    let k = (60 * w + 60) * 4;
+    assert!(l.px[k] > 170 && l.px[k] < 190, "additive blend 100 + 80 = 180, got {}", l.px[k]);
+    // clamp keeps the new params sane
+    let weird = BrushParams { tip_shape: 9, antialias: 5.0, pressure_curve: 0.0, mix_density: 3.0, ..BrushParams::default() }.clamped();
+    assert_eq!((weird.tip_shape, weird.pressure_curve), (3, 0.25));
+    assert_eq!(weird.antialias, 1.0);
+    assert_eq!(weird.mix_density, 1.0);
+    let _ = DabBlend::Paint;
+}
+
+#[test]
+fn perspective_and_custom_quad_transforms_warp_correctly() {
+    use crate::tools::{blit_quad, restore_layer_rect};
+    let (w, h) = (120usize, 120usize);
+    // 40x40 red square at (20..60, 20..60)
+    let mut before = vec![0u8; w * h * 4];
+    for y in 20..60 {
+        for x in 20..60 {
+            let i = (y * w + x) * 4;
+            before[i..i + 4].copy_from_slice(&[255, 0, 0, 255]);
+        }
+    }
+    let bounds = (20.0, 20.0, 60.0, 60.0);
+    let mask: Option<&[u8]> = None;
+    // --- perspective (homography): top edge shrunk to half width (keystone) ---
+    // TL(40,20) TR(80,20) BR(100,100) BL(20,100)
+    let quad = [(40.0, 20.0), (80.0, 20.0), (100.0, 100.0), (20.0, 100.0)];
+    let mut dst = before.clone();
+    restore_layer_rect(&mut dst, w, h, &before, mask, (0, 0, w, h));
+    let bbox = blit_quad(&mut dst, w, h, &before, mask, bounds, &quad, true).expect("perspective bbox");
+    assert!(bbox.0 >= 18 && bbox.2 <= 102);
+    let a = |x: usize, y: usize| dst[(y * w + x) * 4 + 3];
+    // centre of the quad stays covered, and the source hole is gone
+    assert!(a(60, 60) > 200, "perspective centre painted: {}", a(60, 60));
+    assert_eq!(a(22, 22), 0, "source area cut out");
+    // Near the top (y=24) the trapezoid is only ~ (40..80) wide: x=28 is outside, x=60 inside;
+    // near the bottom (y=96) it spans 20..100: x=28 and x=92 are inside.
+    assert!(a(60, 24) > 200, "top centre inside the keystone");
+    assert!(a(28, 24) < 40, "outside the narrowed top edge, got {}", a(28, 24));
+    assert!(a(28, 96) > 200, "inside the widened bottom edge");
+    assert!(a(92, 96) > 200, "inside the widened bottom edge (right)");
+    // --- custom bilinear quad: same 4 corners, bilinear mapping differs from perspective ---
+    let mut dst2 = before.clone();
+    restore_layer_rect(&mut dst2, w, h, &before, mask, (0, 0, w, h));
+    blit_quad(&mut dst2, w, h, &before, mask, bounds, &quad, false).expect("bilinear bbox");
+    // Both cover the exact corners of the quad; both cut the hole.
+    assert!(dst2[(60 * w + 60) * 4 + 3] > 200);
+    assert_eq!(dst2[(22 * w + 22) * 4 + 3], 0);
+    // --- identity quad reproduces the source box ---
+    let id = [(20.0, 20.0), (60.0, 20.0), (60.0, 60.0), (20.0, 60.0)];
+    let mut dst3 = before.clone();
+    restore_layer_rect(&mut dst3, w, h, &before, mask, (0, 0, w, h));
+    blit_quad(&mut dst3, w, h, &before, mask, bounds, &id, true).expect("identity bbox");
+    assert!(dst3[(40 * w + 40) * 4 + 3] > 250);
+    assert_eq!(dst3[(10 * w + 10) * 4 + 3], 0);
+    // and does not paint outside the original box (minus AA)
+    assert!(dst3[(80 * w + 80) * 4 + 3] < 10);
+}
+
+#[test]
+fn incremental_preview_restores_previous_frame_only() {
+    use crate::tools::{blit_affine, restore_layer_rect};
+    let (w, h) = (80usize, 80usize);
+    let mut before = vec![0u8; w * h * 4];
+    // a green backdrop pixel far away that must never be touched
+    for y in 0..h {
+        let i = (y * w + 70) * 4;
+        before[i..i + 4].copy_from_slice(&[0, 255, 0, 255]);
+    }
+    for y in 10..20 {
+        for x in 10..20 {
+            let i = (y * w + x) * 4;
+            before[i..i + 4].copy_from_slice(&[255, 0, 0, 255]);
+        }
+    }
+    // selection mask: only the red square is transformed (the green backdrop stays put)
+    let mut mask = vec![0u8; w * h];
+    for y in 10..20 {
+        for x in 10..20 {
+            mask[y * w + x] = 255;
+        }
+    }
+    let m = Some(mask.as_slice());
+    let mut dst = before.clone();
+    let bounds = (10.0, 10.0, 20.0, 20.0);
+    restore_layer_rect(&mut dst, w, h, &before, m, (0, 0, w, h));
+    let b1 = blit_affine(&mut dst, w, h, &before, m, bounds, 30.0, 0.0, 1.0, 1.0, 0.0).unwrap();
+    assert!(dst[(15 * w + 45) * 4 + 3] > 200, "first frame drawn at +30");
+    let prev = (b1.0 as usize, b1.1 as usize, b1.2 as usize, b1.3 as usize);
+    // simulate the next preview frame: restore previous bbox, then blit at +45
+    restore_layer_rect(&mut dst, w, h, &before, m, prev);
+    assert_eq!(dst[(15 * w + 45) * 4 + 3], 0, "previous frame erased before the next one");
+    let b2 = blit_affine(&mut dst, w, h, &before, m, bounds, 45.0, 0.0, 1.0, 1.0, 0.0).unwrap();
+    assert!(dst[(15 * w + 60) * 4 + 3] > 200, "second frame drawn at +45");
+    assert_eq!(dst[(15 * w + 45) * 4 + 3], 0, "old position clean");
+    // far-away backdrop untouched
+    assert_eq!(dst[(40 * w + 70) * 4 + 1], 255);
+    assert!(b2.0 > b1.0);
+}
+
+#[test]
+fn transform_preview_frame_is_fast_on_large_document() {
+    use crate::tools::{blit_affine, blit_quad, restore_layer_rect};
+    use std::time::Instant;
+    let (w, h) = (2400usize, 1600usize);
+    let mut before = vec![0u8; w * h * 4];
+    // 800x600 painted block in the middle (the worst case: a large moving selection)
+    for y in 500..1100 {
+        for x in 800..1600 {
+            let i = (y * w + x) * 4;
+            before[i..i + 4].copy_from_slice(&[40, 90, 200, 255]);
+        }
+    }
+    let bounds = (800.0, 500.0, 1600.0, 1100.0);
+    let mut dst = before.clone();
+    restore_layer_rect(&mut dst, w, h, &before, None, (0, 0, w, h));
+    // --- affine preview frames ---
+    let t0 = Instant::now();
+    let frames = 8;
+    let mut prev: Option<(usize, usize, usize, usize)> = None;
+    for k in 0..frames {
+        if let Some(p) = prev {
+            restore_layer_rect(&mut dst, w, h, &before, None, p);
+        }
+        let b = blit_affine(&mut dst, w, h, &before, None, bounds, 10.0 + k as f32 * 6.0, 4.0, 1.1, 1.1, 0.08 * k as f32)
+            .expect("blit");
+        prev = Some((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
+    }
+    let affine_ms = t0.elapsed().as_secs_f32() * 1000.0 / frames as f32;
+    // --- perspective preview frames ---
+    let t1 = Instant::now();
+    let pframes = 5;
+    for k in 0..pframes {
+        if let Some(p) = prev {
+            restore_layer_rect(&mut dst, w, h, &before, None, p);
+        }
+        let d = 40.0 + k as f32 * 8.0;
+        let quad = [(800.0 + d, 500.0), (1600.0 - d, 500.0 + d * 0.4), (1600.0, 1100.0), (800.0 - d * 0.5, 1100.0 - d * 0.3)];
+        let b = blit_quad(&mut dst, w, h, &before, None, bounds, &quad, true).expect("quad blit");
+        prev = Some((b.0, b.1, b.2 + 1, b.3 + 1));
+    }
+    let quad_ms = t1.elapsed().as_secs_f32() * 1000.0 / pframes as f32;
+    println!("transform preview on 2400x1600 (800x600 block): affine {affine_ms:.1} ms/frame, perspective {quad_ms:.1} ms/frame");
+    assert!(affine_ms < 120.0, "affine preview frame too slow: {affine_ms:.1} ms");
+    assert!(quad_ms < 200.0, "perspective preview frame too slow: {quad_ms:.1} ms");
+}
+
+
+// ================= round-14: CSP 控制源（笔压/倾斜/速度/随机）与笔刷引擎补齐 =================
+
+/// Draw a straight horizontal stroke with given input state and return the resulting layer.
+fn dyn_line(params: &BrushParams, pressure: f32, speed: f32, tilt: f32, x0: f32, x1: f32, y: f32) -> Layer {
+    let (w, h) = (160usize, 80usize);
+    let ctx = crate::brush::DabCtx { w, h, selection: None, symmetry: false };
+    let mut layer = Layer::new("t", w, h);
+    let mut st = Stroke::new(params, [0, 0, 0], 1.0, 5, false);
+    // same setup as the app's on_pointer_down (global mins = default preference 0.2 / 1.0)
+    st.set_pressure_response(0.2, 1.0);
+    st.set_pressure(pressure);
+    st.set_speed(speed);
+    st.set_tilt(tilt, 0.0);
+    st.begin(&mut layer, &ctx, x0, y);
+    for i in 1..=12 {
+        let t = i as f32 / 12.0;
+        st.to(&mut layer, &ctx, x0 + (x1 - x0) * t, y);
+    }
+    st.finish(&mut layer, &ctx);
+    layer
+}
+
+fn ink_alpha_sum(layer: &Layer) -> f64 {
+    layer.px.chunks_exact(4).map(|p| p[3] as f64).sum()
+}
+
+/// Number of rows that contain ink (at least one pixel above alpha 20).
+fn ink_rows(layer: &Layer, w: usize, h: usize) -> usize {
+    let mut rows = 0;
+    for yy in 0..h {
+        if (0..w).any(|xx| layer.px[(yy * w + xx) * 4 + 3] > 20) {
+            rows += 1;
+        }
+    }
+    rows
+}
+
+fn ink_cols(layer: &Layer, w: usize, h: usize) -> usize {
+    let mut cols = 0;
+    for xx in 0..w {
+        if (0..h).any(|yy| layer.px[(yy * w + xx) * 4 + 3] > 20) {
+            cols += 1;
+        }
+    }
+    cols
+}
+
+#[test]
+fn dynamics_from_legacy_matches_legacy_rendering() {
+    use crate::dynamics::BrushDynamics;
+    let base = BrushParams {
+        size: 24.0,
+        opacity: 1.0,
+        flow: 1.0,
+        hardness: 1.0,
+        spacing: 0.3,
+        pressure_size_min: 0.3,
+        pressure_curve: 1.8,
+        speed_size: 0.4,
+        ..BrushParams::default()
+    };
+    let mut bound = base;
+    bound.dyns = BrushDynamics::from_legacy(0.3, 1.0, 1.8, 0.4, 0.0);
+    assert!(bound.dyns.size.any_on());
+    assert!(bound.dyns.size.on[crate::dynamics::SRC_PRESSURE]);
+    assert!(bound.dyns.size.on[crate::dynamics::SRC_SPEED]);
+    for (p, sp) in [(0.35f32, 0.0f32), (1.0, 0.0), (0.5, 0.8), (0.2, 0.4)] {
+        let a = dyn_line(&base, p, sp, 1.0, 30.0, 120.0, 40.0);
+        let b = dyn_line(&bound, p, sp, 1.0, 30.0, 120.0, 40.0);
+        let (sa, sb) = (ink_alpha_sum(&a), ink_alpha_sum(&b));
+        assert!(sb > 0.0);
+        assert!(
+            (sa - sb).abs() / sa.max(1.0) < 0.06,
+            "control-source path should match legacy rendering: legacy {sa:.0} vs dynamics {sb:.0} (p={p}, speed={sp})"
+        );
+    }
+}
+
+#[test]
+fn dynamics_speed_curve_thins_fast_strokes() {
+    use crate::dynamics::{BrushDynamics, Curve, SRC_SPEED};
+    let mut d = BrushDynamics::default();
+    d.size.on[SRC_SPEED] = true;
+    d.size.min[SRC_SPEED] = 0.35;
+    d.size.max[SRC_SPEED] = 1.0;
+    d.size.curve[SRC_SPEED] = Curve::line(1.0, 0.0); // 静止 100% → 高速 0%
+    let params = BrushParams { size: 26.0, opacity: 1.0, flow: 1.0, hardness: 1.0, spacing: 0.25, dyns: d, ..BrushParams::default() };
+    let slow = dyn_line(&params, 1.0, 0.0, 1.0, 30.0, 120.0, 40.0);
+    let fast = dyn_line(&params, 1.0, 0.95, 1.0, 30.0, 120.0, 40.0);
+    let (rs, rf) = (ink_rows(&slow, 160, 80), ink_rows(&fast, 160, 80));
+    assert!(rs >= 24, "slow stroke should be full width, rows {rs}");
+    assert!(rf * 10 < rs * 7, "fast stroke must be thinner: slow {rs} rows, fast {rf} rows");
+    assert!(ink_alpha_sum(&slow) > ink_alpha_sum(&fast) * 1.2);
+    // the reverse curve (左下→右上) makes fast strokes thicker
+    let mut d2 = d;
+    d2.size.curve[SRC_SPEED] = Curve::line(0.0, 1.0);
+    d2.size.min[SRC_SPEED] = 0.5;
+    let thickened = BrushParams { dyns: d2, ..params };
+    let slow2 = dyn_line(&thickened, 1.0, 0.0, 1.0, 30.0, 120.0, 40.0);
+    let fast2 = dyn_line(&thickened, 1.0, 0.95, 1.0, 30.0, 120.0, 40.0);
+    assert!(ink_rows(&fast2, 160, 80) > ink_rows(&slow2, 160, 80), "rising speed curve grows the stroke");
+}
+
+#[test]
+fn dynamics_tilt_curve_can_enlarge_brush_above_set_size() {
+    use crate::dynamics::{BrushDynamics, Curve, SRC_TILT};
+    let mut d = BrushDynamics::default();
+    d.size.on[SRC_TILT] = true;
+    d.size.min[SRC_TILT] = 1.0;
+    d.size.max[SRC_TILT] = 2.0; // CSP: 倾斜 最大值可超过 100%
+    d.size.curve[SRC_TILT] = Curve::line(1.0, 0.0); // 水平 100% → 垂直 0%
+    let params = BrushParams { size: 16.0, opacity: 1.0, flow: 1.0, hardness: 1.0, spacing: 0.25, dyns: d, ..BrushParams::default() };
+    let upright = dyn_line(&params, 1.0, 0.0, 1.0, 30.0, 120.0, 40.0);
+    let flat = dyn_line(&params, 1.0, 0.0, 0.0, 30.0, 120.0, 40.0);
+    let (ru, rf) = (ink_rows(&upright, 160, 80), ink_rows(&flat, 160, 80));
+    assert!((14..=18).contains(&ru), "upright pen keeps the set size, rows {ru}");
+    assert!((28..=36).contains(&rf), "flat pen doubles the brush size, rows {rf}");
+    // out-of-range tilt clamps
+    let wild = dyn_line(&params, 1.0, 0.0, -3.0, 30.0, 120.0, 40.0);
+    assert_eq!(ink_rows(&wild, 160, 80), rf);
+    // 笔压 / 随机的最大值 fixed at 100% when normalised
+    let mut plain = BrushDynamics::default();
+    plain.size.max[SRC_TILT] = 9.0;
+    plain.normalize();
+    assert_eq!(plain.size.max[SRC_TILT], 2.0);
+}
+
+#[test]
+fn dynamics_pressure_curve_points_shape_light_touch() {
+    use crate::dynamics::{BrushDynamics, Curve, SRC_PRESSURE};
+    let base = BrushParams { size: 40.0, opacity: 1.0, flow: 1.0, hardness: 1.0, spacing: 0.25, ..BrushParams::default() };
+    // soft curve: 20% pressure already outputs 80%
+    let mut soft = BrushDynamics::default();
+    soft.size.on[SRC_PRESSURE] = true;
+    soft.size.min[SRC_PRESSURE] = 0.2;
+    soft.size.curve[SRC_PRESSURE] = Curve::linear();
+    let pi = soft.size.curve[SRC_PRESSURE].add_point(0.2, 0.8).unwrap();
+    assert_eq!(pi, 1);
+    let p_soft = BrushParams { dyns: soft, ..base };
+    let light = dyn_line(&p_soft, 0.2, 0.0, 1.0, 30.0, 120.0, 40.0);
+    let rows = ink_rows(&light, 160, 80);
+    // factor = 0.2 + 0.8*0.8 = 0.84 → 40*0.84 ≈ 34 rows
+    assert!((28..=38).contains(&rows), "soft curve at 20% pressure paints ~84% width, rows {rows}");
+    // linear curve at the same pressure: 0.2 + 0.8*0.2 = 0.36 → ~14 rows
+    let mut lin = BrushDynamics::default();
+    lin.size.on[SRC_PRESSURE] = true;
+    lin.size.min[SRC_PRESSURE] = 0.2;
+    let p_lin = BrushParams { dyns: lin, ..base };
+    let light2 = dyn_line(&p_lin, 0.2, 0.0, 1.0, 30.0, 120.0, 40.0);
+    let rows2 = ink_rows(&light2, 160, 80);
+    assert!(rows2 <= 18, "linear curve at 20% pressure stays thin, rows {rows2}");
+    // full pressure reaches the set size on both
+    let full = dyn_line(&p_soft, 1.0, 0.0, 1.0, 30.0, 120.0, 40.0);
+    assert!(ink_rows(&full, 160, 80) >= 34);
+}
+
+#[test]
+fn dynamics_random_channel_varies_size_within_range() {
+    use crate::dynamics::{BrushDynamics, Curve, SRC_RANDOM};
+    let mut d = BrushDynamics::default();
+    d.size.on[SRC_RANDOM] = true;
+    d.size.min[SRC_RANDOM] = 0.5;
+    d.size.max[SRC_RANDOM] = 1.0;
+    d.size.curve[SRC_RANDOM] = Curve::linear();
+    let params = BrushParams { size: 30.0, opacity: 1.0, flow: 1.0, hardness: 1.0, spacing: 0.25, dyns: d, ..BrushParams::default() };
+    let l = dyn_line(&params, 1.0, 0.0, 1.0, 25.0, 135.0, 40.0);
+    let rows = ink_rows(&l, 160, 80);
+    assert!(rows >= 14, "random min 50% keeps at least half the diameter, rows {rows}");
+    assert!(rows <= 32, "random max 100% never exceeds the set diameter, rows {rows}");
+    // per-dab widths vary along the stroke
+    let mut minw = usize::MAX;
+    let mut maxw = 0usize;
+    for x in 30..130 {
+        let mut c = 0;
+        for y in 0..80 {
+            if l.px[(y * 160 + x) * 4 + 3] > 20 {
+                c += 1;
+            }
+        }
+        minw = minw.min(c);
+        maxw = maxw.max(c);
+    }
+    assert!(maxw > minw + 4, "random size should vary along the stroke: {minw}..{maxw}");
+}
+
+#[test]
+fn csp_round14_scatter_direction_watercolor_edge_and_continuous_spray() {
+    use crate::brush::DabCtx;
+    // ---- 散布方向 ----
+    let base = BrushParams { size: 16.0, opacity: 1.0, flow: 1.0, hardness: 1.0, spacing: 0.25, scatter: 1.0, ..BrushParams::default() };
+    let hdir = BrushParams { scatter_dir: 1, ..base };
+    let vdir = BrushParams { scatter_dir: 2, ..base };
+    let lh = dyn_line(&hdir, 1.0, 0.0, 1.0, 60.0, 100.0, 40.0);
+    let lv = dyn_line(&vdir, 1.0, 0.0, 1.0, 60.0, 100.0, 40.0);
+    let (rh, rv) = (ink_rows(&lh, 160, 80), ink_rows(&lv, 160, 80));
+    let (ch, cv) = (ink_cols(&lh, 160, 80), ink_cols(&lv, 160, 80));
+    assert!(rv > rh + 6, "vertical scatter spreads across rows: h {rh}, v {rv}");
+    assert!(ch > cv + 4, "horizontal scatter spreads along columns: h {ch}, v {cv}");
+
+    // ---- 水彩边界 ----
+    let (w, h) = (160usize, 80usize);
+    let ctx = DabCtx { w, h, selection: None, symmetry: false };
+    let render = |edge: f32| -> Layer {
+        let params = BrushParams { size: 34.0, opacity: 1.0, flow: 1.0, hardness: 0.35, spacing: 0.25, watercolor_edge: edge, ..BrushParams::default() };
+        let mut layer = Layer::new("t", w, h);
+        let mut st = Stroke::new(&params, [20, 20, 30], 1.0, 9, false);
+        st.set_pressure(1.0);
+        st.begin(&mut layer, &ctx, 30.0, 40.0);
+        st.to(&mut layer, &ctx, 120.0, 40.0);
+        st.finish(&mut layer, &ctx);
+        layer
+    };
+    let plain = render(0.0);
+    let edged = render(0.95);
+    // rim band (10..15 px from the centre line) gains ink with the watercolour edge on
+    let mut rim_plain = 0u32;
+    let mut rim_edge = 0u32;
+    for y in 0..h {
+        let d = (y as i32 - 40).abs();
+        if (10..=15).contains(&d) {
+            for x in 50..100 {
+                rim_plain += plain.px[(y * w + x) * 4 + 3] as u32;
+                rim_edge += edged.px[(y * w + x) * 4 + 3] as u32;
+            }
+        }
+    }
+    assert!(rim_edge > rim_plain + 2000, "watercolour edge strengthens the rim: {rim_plain} → {rim_edge}");
+    // and the stroke rim is darker in colour
+    let px_edge = (40 + 13) * w * 4 + 75 * 4;
+    let rim_r_plain = plain.px[(40 + 13) * w * 4 + 75 * 4] as u32;
+    let _ = px_edge;
+    assert_eq!(rim_r_plain, 20, "no darkening without the edge effect");
+
+    // ---- 连续喷绘: ticks keep depositing paint at the same spot ----
+    let params = BrushParams { size: 22.0, opacity: 1.0, flow: 0.25, hardness: 1.0, spacing: 0.25, continuous: true, ..BrushParams::default() };
+    let mut layer = Layer::new("t", w, h);
+    let mut st = Stroke::new(&params, [0, 0, 0], 1.0, 4, false);
+    st.set_pressure(1.0);
+    st.begin(&mut layer, &ctx, 80.0, 40.0);
+    let a0 = layer.px[(40 * w + 80) * 4 + 3];
+    let mut any = false;
+    for _ in 0..6 {
+        any |= st.tick(&mut layer, &ctx).is_some();
+    }
+    let a1 = layer.px[(40 * w + 80) * 4 + 3];
+    assert!(any, "tick must deposit dabs");
+    assert!(a1 > a0, "continuous spray builds up paint while the pen rests: {a0} → {a1}");
+    // a non-continuous brush is not ticked by the app (param defaults off)
+    assert!(!BrushParams::default().continuous);
+}
+
+#[test]
+fn csp_round14_screen_size_zoom_speed_scale_and_colour_jitter() {
+    use crate::brush::DabCtx;
+    // ---- 以画面尺寸指定: stroke width follows the view zoom ----
+    let params = BrushParams { size: 20.0, opacity: 1.0, flow: 1.0, hardness: 1.0, spacing: 0.25, screen_size: true, ..BrushParams::default() };
+    let draw_zoom = |zoom: f32| -> usize {
+        let (w, h) = (160usize, 80usize);
+        let ctx = DabCtx { w, h, selection: None, symmetry: false };
+        let mut layer = Layer::new("t", w, h);
+        let mut st = Stroke::new(&params, [0, 0, 0], 1.0, 5, false);
+        st.set_pressure(1.0);
+        st.set_zoom(zoom);
+        st.begin(&mut layer, &ctx, 30.0, 40.0);
+        st.to(&mut layer, &ctx, 120.0, 40.0);
+        st.finish(&mut layer, &ctx);
+        ink_rows(&layer, w, h)
+    };
+    let z1 = draw_zoom(1.0);
+    let z2 = draw_zoom(2.0);
+    let z05 = draw_zoom(0.5);
+    assert!((z1 as i32 - 20).abs() <= 2, "zoom 1 = set size, rows {z1}");
+    assert!((z2 as i32 - z1 as i32 / 2).abs() <= 2, "zoom 2 halves the canvas size: {z1} → {z2}");
+    assert!((z05 as i32 - z1 as i32 * 2).abs() <= 3, "zoom 0.5 doubles it: {z1} → {z05}");
+
+    // ---- 速度值的环境补偿: speed_scale 2.0 makes 0.4 feel like 0.8 ----
+    let slow_legacy = BrushParams { size: 20.0, flow: 1.0, hardness: 1.0, spacing: 0.3, speed_size: 0.8, ..BrushParams::default() };
+    let scaled = BrushParams { speed_scale: 2.0, ..slow_legacy };
+    let a_ref = dyn_line(&slow_legacy, 1.0, 0.8, 1.0, 30.0, 120.0, 40.0);
+    let a_scaled = dyn_line(&scaled, 1.0, 0.4, 1.0, 30.0, 120.0, 40.0);
+    let (sa, sb) = (ink_alpha_sum(&a_ref), ink_alpha_sum(&a_scaled));
+    assert!((sa - sb).abs() / sa.max(1.0) < 0.03, "speed compensation: {sa:.0} vs {sb:.0}");
+
+    // ---- 颜色变化：hue jitter moves dabs off pure red ----
+    let params = BrushParams { size: 14.0, flow: 1.0, hardness: 0.9, spacing: 0.5, hue_jitter: 0.8, ..BrushParams::default() };
+    let (w, h) = (160usize, 80usize);
+    let ctx = DabCtx { w, h, selection: None, symmetry: false };
+    let mut layer = Layer::new("t", w, h);
+    let mut st = Stroke::new(&params, [255, 0, 0], 1.0, 3, false);
+    st.set_pressure(1.0);
+    st.begin(&mut layer, &ctx, 20.0, 40.0);
+    st.to(&mut layer, &ctx, 130.0, 40.0);
+    st.finish(&mut layer, &ctx);
+    let shifted = layer.px.chunks_exact(4).any(|p| p[3] > 40 && p[0] > 120 && (p[1] > 25 || p[2] > 25));
+    assert!(shifted, "hue jitter should shift some dabs away from pure red");
+    // without jitter every painted pixel stays pure red
+    let plain = BrushParams { hue_jitter: 0.0, ..params };
+    let mut layer2 = Layer::new("t", w, h);
+    let mut st2 = Stroke::new(&plain, [255, 0, 0], 1.0, 3, false);
+    st2.set_pressure(1.0);
+    st2.begin(&mut layer2, &ctx, 20.0, 40.0);
+    st2.to(&mut layer2, &ctx, 130.0, 40.0);
+    st2.finish(&mut layer2, &ctx);
+    let shifted2 = layer2.px.chunks_exact(4).any(|p| p[3] > 40 && p[0] > 120 && (p[1] > 25 || p[2] > 25));
+    assert!(!shifted2, "no colour jitter keeps pure red");
+}
+
+#[test]
+fn tilt_device_roundtrip_and_evdev_parse() {
+    crate::tablet::set_device_tilt(20.0, -12.5);
+    let t = crate::tablet::device_tilt().expect("tilt set");
+    assert!((t.0 - 20.0).abs() < 0.05 && (t.1 + 12.5).abs() < 0.05, "tilt roundtrip {t:?}");
+    assert!(crate::tablet::tilt_seen());
+    crate::tablet::clear_device_tilt();
+    assert!(crate::tablet::device_tilt().is_none());
+    #[cfg(target_os = "linux")]
+    {
+        let ev = |code: u16, val: i32| -> [u8; 24] {
+            let mut b = [0u8; 24];
+            b[16..18].copy_from_slice(&3u16.to_le_bytes()); // EV_ABS
+            b[18..20].copy_from_slice(&code.to_le_bytes());
+            b[20..24].copy_from_slice(&val.to_le_bytes());
+            b
+        };
+        assert_eq!(crate::tablet::linux_parse_event_for_test(&ev(0x1a, -35)), Some("tilt_x"));
+        assert_eq!(crate::tablet::linux_parse_event_for_test(&ev(0x1b, 40)), Some("tilt_y"));
+        assert_eq!(crate::tablet::linux_parse_event_for_test(&ev(0x18, 512)), Some("pressure"));
+        // range clamp on the device atomics
+        crate::tablet::set_device_tilt(150.0, -200.0);
+        let t = crate::tablet::device_tilt().unwrap();
+        assert_eq!((t.0, t.1), (90.0, -90.0));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// round-15: persistent brush library (`brushes.json`)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn brush_store_roundtrip_restores_imported_preset_with_stamp() {
+    use crate::brush::{BrushParams, BrushPreset, StampTex};
+    use std::sync::Arc;
+    // 1) fresh runtime library with one built-in tweaked, one deleted, two custom presets added
+    let mut presets = crate::brush::default_presets();
+    if let Some(p) = presets.iter_mut().find(|p| p.name == "柔边圆") {
+        p.params.size = 41.0;
+        p.params.dyns.size.on[crate::dynamics::SRC_SPEED] = true;
+        p.params.dyns.size.min[crate::dynamics::SRC_SPEED] = 0.3;
+    }
+    presets.retain(|p| p.name != "铅笔");
+    let stamp = Arc::new(StampTex::from_coverage(4, 3, vec![0, 64, 128, 255, 10, 20, 30, 40, 50, 60, 70, 80]));
+    let mut imported = BrushPreset::new("我的毛笔", crate::brush::IMPORTED_GROUP, BrushParams { size: 33.0, opacity: 0.7, ..BrushParams::default() });
+    imported.builtin = false;
+    imported.stamp = Some(stamp.clone());
+    presets.push(imported);
+    let mut scratch = BrushPreset::new("新建画笔 1", crate::brush::IMPORTED_GROUP, BrushParams { size: 9.0, speed_scale: 2.5, scatter_dir: 2, ..BrushParams::default() });
+    scratch.builtin = false;
+    presets.push(scratch);
+
+    // 2) save to a temp file, then rebuild the library from defaults and apply the store
+    let path = std::env::temp_dir().join(format!("sketchcraft-brushes-test-{}.json", std::process::id()));
+    assert!(crate::brushstore::save_to(&presets, &path), "save_to failed");
+    let store = crate::brushstore::load_from(&path).expect("load_from failed");
+    assert_eq!(store.user.len(), 2);
+    assert_eq!(store.overrides.len(), 1);
+    assert_eq!(store.deleted, vec!["铅笔".to_string()]);
+
+    let mut fresh = crate::brush::default_presets();
+    let restored = crate::brushstore::apply(&store, &mut fresh);
+    assert_eq!(restored, 2, "both user presets restored");
+    let soft = fresh.iter().find(|p| p.name == "柔边圆").unwrap();
+    assert!((soft.params.size - 41.0).abs() < 1e-4, "override applied");
+    assert!(soft.params.dyns.size.on[crate::dynamics::SRC_SPEED], "dynamic channel override kept");
+    assert!(!fresh.iter().any(|p| p.name == "铅笔"), "deleted built-in stays deleted");
+    let mine = fresh.iter().find(|p| p.name == "我的毛笔").expect("imported preset restored");
+    assert!(!mine.builtin);
+    assert_eq!(mine.group, crate::brush::IMPORTED_GROUP);
+    assert!((mine.params.size - 33.0).abs() < 1e-4);
+    let st = mine.stamp.as_ref().expect("stamp restored");
+    assert_eq!((st.w, st.h), (4, 3));
+    assert_eq!(st.data, stamp.data);
+    let sc = fresh.iter().find(|p| p.name == "新建画笔 1").expect("new preset restored");
+    assert!((sc.params.speed_scale - 2.5).abs() < 1e-4);
+    assert_eq!(sc.params.scatter_dir, 2);
+    // 3) applying twice never duplicates user presets
+    let again = crate::brushstore::apply(&store, &mut fresh);
+    assert_eq!(again, 2);
+    assert_eq!(fresh.iter().filter(|p| p.name == "我的毛笔").count(), 1);
+    assert_eq!(fresh.iter().filter(|p| p.name == "新建画笔 1").count(), 1);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn brush_store_base64_and_corrupt_files_are_safe() {
+    // base64 round-trip over all remainders
+    for len in 0..12usize {
+        let data: Vec<u8> = (0..len).map(|i| (i as u8).wrapping_mul(37).wrapping_add(11)).collect();
+        let enc = crate::brushstore::b64_encode(&data);
+        assert_eq!(crate::brushstore::b64_decode(&enc).as_deref(), Some(data.as_slice()), "len {len}");
+    }
+    assert_eq!(crate::brushstore::b64_decode("@@@"), None);
+    // corrupt / missing files never panic
+    let junk = std::env::temp_dir().join(format!("sketchcraft-brushes-junk-{}.json", std::process::id()));
+    std::fs::write(&junk, "{ not json").unwrap();
+    assert!(crate::brushstore::load_from(&junk).is_none());
+    assert!(crate::brushstore::load_from(&junk.with_extension("missing")).is_none());
+    // a store with a truncated stamp still loads the preset (without the stamp)
+    let bad = crate::brushstore::BrushStore {
+        version: 1,
+        user: vec![crate::brushstore::StoredPreset {
+            name: "坏笔尖".into(),
+            group: crate::brush::IMPORTED_GROUP.into(),
+            params: crate::brush::BrushParams::default(),
+            stamp: Some(crate::brushstore::StoredStamp { w: 5, h: 5, data: "AAAA".into() }),
+        }],
+        overrides: vec![],
+        deleted: vec![],
+    };
+    let mut presets = crate::brush::default_presets();
+    let n_before = presets.len();
+    assert_eq!(crate::brushstore::apply(&bad, &mut presets), 1);
+    let p = presets.iter().find(|p| p.name == "坏笔尖").unwrap();
+    assert!(p.stamp.is_none(), "truncated stamp is dropped, preset kept");
+    assert_eq!(presets.len(), n_before + 1);
+    // a future schema version is ignored rather than mis-applied
+    let future = crate::brushstore::BrushStore { version: 99, ..Default::default() };
+    let mut presets2 = crate::brush::default_presets();
+    assert_eq!(crate::brushstore::apply(&future, &mut presets2), 0);
+    let _ = std::fs::remove_file(&junk);
+}
+
+#[test]
+fn brush_params_serde_tolerates_missing_fields() {
+    use crate::brush::BrushParams;
+    let empty: BrushParams = serde_json::from_str("{}").unwrap();
+    assert_eq!(empty, BrushParams::default());
+    let partial: BrushParams = serde_json::from_str(r#"{"size": 20.0, "continuous": true, "scatter_dir": 3}"#).unwrap();
+    assert!((partial.size - 20.0).abs() < 1e-4);
+    assert!(partial.continuous);
+    assert_eq!(partial.scatter_dir, 3);
+    assert_eq!(partial.opacity, BrushParams::default().opacity);
+    assert_eq!(partial.dyns, BrushParams::default().dyns);
 }

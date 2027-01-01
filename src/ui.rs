@@ -1614,8 +1614,9 @@ impl SketchApp {
                 self.tool = Tool::Brush;
                 self.brush_tab = 0;
                 self.show_brush_library = true;
-                let group = self.presets[i].group;
-                if let Some(gi) = crate::brush::preset_groups().iter().position(|g| *g == group) {
+                let group = self.presets[i].group.clone();
+                let groups = crate::brush::preset_groups_with(&self.presets);
+                if let Some(gi) = groups.iter().position(|g| g == &group) {
                     self.lib_group = gi;
                 }
             }
@@ -1640,15 +1641,15 @@ impl SketchApp {
             name = format!("新建画笔 {n}");
         }
         preset.name = name;
-        preset.group = crate::brush::IMPORTED_GROUP;
+        preset.group = crate::brush::IMPORTED_GROUP.to_string();
         preset.builtin = false;
         let idx = self.presets.len();
         self.presets.push(preset);
         self.brush_idx = idx;
         self.tool = Tool::Brush;
-        self.lib_group = crate::brush::preset_groups()
+        self.lib_group = crate::brush::preset_groups_with(&self.presets)
             .iter()
-            .position(|g| *g == crate::brush::IMPORTED_GROUP)
+            .position(|g| g.as_str() == crate::brush::IMPORTED_GROUP)
             .unwrap_or(self.lib_group);
         self.refresh_preview(ctx, idx);
         self.toast(ctx, format!("已新建画笔「{}」— 可在右侧修改参数并重命名", self.presets[idx].name));
@@ -1673,9 +1674,9 @@ impl SketchApp {
             changed |= row(ui, "不透明度", &mut p.opacity, 0.01, 1.0, false, 100.0, "%", 0);
             changed |= row(ui, "流量", &mut p.flow, 0.01, 1.0, false, 100.0, "%", 0);
             changed |= row(ui, "硬度", &mut p.hardness, 0.0, 1.0, false, 100.0, "%", 0);
-            changed |= row(ui, "间距", &mut p.spacing, 0.02, 1.0, false, 1.0, "×", 2);
+            changed |= row(ui, "间距", &mut p.spacing, 0.02, 2.0, false, 1.0, "×", 2);
             changed |= row(ui, "圆度", &mut p.roundness, 0.05, 1.0, false, 100.0, "%", 0);
-            changed |= row(ui, "角度", &mut p.angle, 0.0, 180.0, false, 1.0, "°", 0);
+            changed |= row(ui, "角度", &mut p.angle, -180.0, 180.0, false, 1.0, "°", 0);
             changed |= row(ui, "涂抹强度", &mut p.smear, 0.0, 1.0, false, 100.0, "%", 0);
             changed |= row(ui, "大小抖动", &mut p.size_jitter, 0.0, 1.0, false, 100.0, "%", 0);
             changed |= row(ui, "流量抖动", &mut p.flow_jitter, 0.0, 1.0, false, 100.0, "%", 0);

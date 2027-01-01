@@ -4,7 +4,7 @@
 
 use crate::app::{
     hsv_to_rgb, mark_slot_pos, ring_slot_pos, DragAxis, GuidePart, LayoutTarget, MarkIcon, MarkingKind, NavMode, SketchApp,
-    MARK_BUTTON, MARK_RADIUS, NAV_RADIUS, RING_BUTTON, RING_RADIUS, RING_SLOTS, WORKSPACE_BG,
+    MARK_BUTTON, MARK_RADIUS, NAV_RADIUS, RING_BUTTON, RING_RADIUS, WORKSPACE_BG,
 };
 use crate::tools::Tool;
 use crate::ui::ACCENT;
@@ -327,6 +327,41 @@ impl SketchApp {
                     if self.lasso_pts.len() > 1 {
                         let pts: Vec<Pos2> = self.lasso_pts.iter().map(|&(x, y)| to_screen(x, y)).collect();
                         painter.line(pts, Stroke::new(1.2, Color32::from_rgb(30, 30, 30)));
+                    }
+                }
+                Tool::LassoFill => {
+                    // 柳叶笔: live outline + translucent fill preview of the loop being drawn, so
+                    // the shape being enclosed is visible in real time (it is filled on release).
+                    if self.lasso_pts.len() > 1 {
+                        let pts: Vec<Pos2> = self.lasso_pts.iter().map(|&(x, y)| to_screen(x, y)).collect();
+                        if pts.len() >= 3 {
+                            let fill = Color32::from_rgba_unmultiplied(self.fg[0], self.fg[1], self.fg[2], 88);
+                            for tri in crate::tools::triangulate_polygon(&self.lasso_pts) {
+                                painter.add(egui::Shape::convex_polygon(
+                                    vec![pts[tri[0]], pts[tri[1]], pts[tri[2]]],
+                                    fill,
+                                    Stroke::NONE,
+                                ));
+                            }
+                        }
+                        let mut closed = pts.clone();
+                        // rubber-band back to the starting point so the closing edge is visible too
+                        if let Some(first) = pts.first() {
+                            closed.push(*first);
+                        }
+                        painter.add(egui::Shape::line(
+                            closed.clone(),
+                            Stroke::new(3.0, Color32::from_rgba_unmultiplied(255, 255, 255, 190)),
+                        ));
+                        painter.add(egui::Shape::line(closed, Stroke::new(1.5, Color32::from_rgb(30, 30, 30))));
+                        // highlight the start point + rubber-band cursor
+                        if let Some(first) = pts.first() {
+                            painter.circle_filled(*first, 4.0, Color32::WHITE);
+                            painter.circle_stroke(*first, 4.0, Stroke::new(1.4, Color32::from_rgb(30, 30, 30)));
+                        }
+                        let tip = format!("柳叶笔 · {} 个点 · 松开填充", self.lasso_pts.len());
+                        let tp = Pos2::new((b.x + 14.0).min(canvas.right() - 150.0), b.y - 10.0);
+                        draw_pill(&painter, tp, &tip, Align2::LEFT_BOTTOM, 11.0);
                     }
                 }
                 Tool::Line | Tool::Rect | Tool::Ellipse => {
@@ -843,6 +878,8 @@ impl SketchApp {
             let mut cancel = false;
             let mut flip_h = false;
             let mut flip_v = false;
+            let mut set_mode: Option<u8> = None;
+            let cur_mode = self.transform.as_ref().map(|t| t.mode).unwrap_or(0);
             let anchor = self
                 .transform_handle_points(canvas)
                 .into_iter()
@@ -867,9 +904,28 @@ impl SketchApp {
                             if ui.button("⇵").on_hover_text("垂直翻转").clicked() {
                                 flip_v = true;
                             }
+                            ui.separator();
+                            ui.label(egui::RichText::new("变形模式").size(10.5).color(Color32::from_gray(90)));
+                            for (m, name, tip) in [
+                                (0u8, "自由", "自由变换：移动 / 缩放 / 旋转 / 翻转（仿射）"),
+                                (1u8, "透视", "透视变形：拖动四个角，近大远小（投影单应）"),
+                                (2u8, "自定义", "自定义变形：四个角独立任意扭曲（双线性四角）"),
+                            ] {
+                                let on = cur_mode == m;
+                                let b = egui::Button::new(
+                                    egui::RichText::new(name).size(11.0).color(if on { Color32::WHITE } else { Color32::from_gray(40) }),
+                                )
+                                .fill(if on { Color32::from_rgb(0x3F, 0x8F, 0xD8) } else { Color32::from_rgb(0xE8, 0xEA, 0xEE) });
+                                if ui.add(b).on_hover_text(tip).clicked() && !on {
+                                    set_mode = Some(m);
+                                }
+                            }
                         });
                     });
                 });
+            if let Some(m) = set_mode {
+                self.set_transform_mode(m);
+            }
             if flip_h {
                 self.flip_transform(true);
             }
@@ -951,29 +1007,43 @@ impl SketchApp {
     fn draw_transform_box(&self, painter: &egui::Painter, canvas: Rect) {
         let Some(t) = &self.transform else { return };
         let accent = Color32::from_rgb(0x2E, 0x7C, 0xD6);
-        let c0x = (t.bounds.0 + t.bounds.2) * 0.5 + t.tx;
-        let c0y = (t.bounds.1 + t.bounds.3) * 0.5 + t.ty;
-        let hw = (t.bounds.2 - t.bounds.0) * 0.5 * t.sx.abs();
-        let hh = (t.bounds.3 - t.bounds.1) * 0.5 * t.sy.abs();
-        let (sn, cs) = t.angle.sin_cos();
-        let pt = |lx: f32, ly: f32| -> Pos2 {
-            self.doc_to_screen(canvas, c0x + lx * cs - ly * sn, c0y + lx * sn + ly * cs)
+        let q = if t.mode != 0 {
+            t.quad
+        } else {
+            let c0x = (t.bounds.0 + t.bounds.2) * 0.5 + t.tx;
+            let c0y = (t.bounds.1 + t.bounds.3) * 0.5 + t.ty;
+            let hw = (t.bounds.2 - t.bounds.0) * 0.5 * t.sx.abs();
+            let hh = (t.bounds.3 - t.bounds.1) * 0.5 * t.sy.abs();
+            let (sn, cs) = t.angle.sin_cos();
+            let pt = |lx: f32, ly: f32| -> (f32, f32) {
+                (c0x + lx * cs - ly * sn, c0y + lx * sn + ly * cs)
+            };
+            [pt(-hw, -hh), pt(hw, -hh), pt(hw, hh), pt(-hw, hh)]
         };
-        let corners = [pt(-hw, -hh), pt(hw, -hh), pt(hw, hh), pt(-hw, hh)];
-        let mut poly: Vec<Pos2> = corners.to_vec();
+        let corners: Vec<Pos2> = q.iter().map(|&(x, y)| self.doc_to_screen(canvas, x, y)).collect();
+        let mut poly: Vec<Pos2> = corners.clone();
         poly.push(corners[0]);
         painter.add(egui::Shape::line(poly.clone(), Stroke::new(3.0, Color32::from_rgba_unmultiplied(255, 255, 255, 200))));
         painter.add(egui::Shape::dashed_line(&poly, Stroke::new(1.4, accent), 6.0, 4.0));
+        // mode badge at the top-left corner
+        if t.mode != 0 {
+            let badge = if t.mode == 1 { "透视变形" } else { "自定义变形" };
+            draw_pill(painter, Pos2::new(corners[0].x, corners[0].y - 10.0), badge, Align2::CENTER_BOTTOM, 10.0);
+        }
         // rotate handle stem
         let rot_pt = self.transform_handle_points(canvas).into_iter().find(|(id, _)| *id == 10).map(|(_, p)| p);
         if let Some(rp) = rot_pt {
-            let top = pt(0.0, -hh);
+            let top = if t.mode != 0 {
+                Pos2::new((corners[0].x + corners[1].x) * 0.5, (corners[0].y + corners[1].y) * 0.5)
+            } else {
+                Pos2::new((corners[0].x + corners[1].x) * 0.5, (corners[0].y + corners[1].y) * 0.5)
+            };
             painter.line_segment([top, rp], Stroke::new(1.4, accent));
             painter.circle_filled(rp, 8.0, Color32::WHITE);
             painter.circle_stroke(rp, 8.0, Stroke::new(2.0, accent));
             painter.circle_filled(rp, 3.0, accent);
         }
-        // 8 handles: corners bigger circles, edges small squares
+        // 8 handles: corners bigger squares, edges small squares
         for (id, hp) in self.transform_handle_points(canvas) {
             if id == 10 {
                 continue;
@@ -987,13 +1057,12 @@ impl SketchApp {
         let anchor = corners.iter().fold(corners[0], |acc, p| Pos2::new(acc.x.min(p.x), acc.y.max(p.y)));
         let lx = (anchor.x + 150.0).clamp(canvas.left() + 220.0, canvas.right() - 220.0);
         let ly = (anchor.y + 22.0).clamp(canvas.top() + 30.0, canvas.bottom() - 26.0);
-        draw_pill(
-            painter,
-            Pos2::new(lx, ly),
-            "移动工具：拖动框内移动 · 拖角/边缩放 · 拖顶部圆点旋转 · Enter / ✓ 应用 · Esc / ✕ 取消",
-            Align2::CENTER_TOP,
-            10.0,
-        );
+        let hint = if t.mode == 0 {
+            "移动工具（自由变换）：拖动框内移动 · 拖角/边缩放 · 拖顶部圆点旋转 · Enter / ✓ 应用 · Esc / ✕ 取消"
+        } else {
+            "透视 / 自定义变形：拖动四个角独立变形 · 拖框内整体移动 · 拖顶部圆点旋转 · Enter / ✓ 应用 · Esc / ✕ 取消"
+        };
+        draw_pill(painter, Pos2::new(lx, ly), hint, Align2::CENTER_TOP, 10.0);
     }
 
     /// Guide overlays: Ruler (straight edge) and Ellipse snap guides with drag handles.
@@ -1239,11 +1308,24 @@ impl SketchApp {
                 Stroke::new(1.3, if hot { ACCENT_LIGHT } else { Color32::from_rgb(0xB0, 0xB4, 0xBA) }),
                 StrokeKind::Inside,
             );
-            draw_ring_glyph(painter, sp, i, if hot { Color32::WHITE } else { Color32::from_rgb(0x2F, 0x33, 0x3A) });
+            let slot = self.ring_slots.get(i).cloned().unwrap_or_default();
+            let glyph = crate::ring::slot_glyph(&slot);
+            let ink = if hot { Color32::WHITE } else { Color32::from_rgb(0x2F, 0x33, 0x3A) };
+            let fs = if glyph.chars().count() > 2 { 10.5 } else { 15.0 };
+            painter.text(sp, Align2::CENTER_CENTER, glyph, FontId::proportional(fs), ink);
+            // tiny slot index so an unbound ("·") slot is still identifiable
+            painter.text(
+                sp + Vec2::new(RING_BUTTON * 0.5 - 6.0, RING_BUTTON * 0.5 - 6.0),
+                Align2::CENTER_CENTER,
+                format!("{}", i + 1),
+                FontId::proportional(7.5),
+                ink.gamma_multiply(0.7),
+            );
         }
         if let Some(i) = ring.hover {
-            if let Some((name, key)) = RING_SLOTS.get(i) {
-                let label = if key.is_empty() { (*name).to_string() } else { format!("{name}（{key}）") };
+            let slot = self.ring_slots.get(i).cloned().unwrap_or_default();
+            {
+                let label = crate::ring::slot_label(&slot);
                 let sp = ring_slot_pos(c, i);
                 let (anchor, align) = if sp.y >= c.y {
                     (Pos2::new(sp.x, sp.y + RING_BUTTON * 0.5 + 8.0), Align2::CENTER_TOP)

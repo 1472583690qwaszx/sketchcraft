@@ -129,8 +129,10 @@ pub fn import_abr_bytes(bytes: &[u8], stem: &str) -> Result<Vec<ImportedBrush>, 
             let name = if n > 1 { format!("PS笔刷 · {stem} {}", i + 1) } else { format!("PS笔刷 · {stem}") };
             ImportedBrush {
                 name,
+                group: crate::brush::IMPORTED_GROUP.to_string(),
                 params: stamp_params(size, 0.14, 0.85),
                 stamp: Some(limit_stamp(tex)),
+                approximated: false,
             }
         })
         .collect();
@@ -264,8 +266,10 @@ pub fn import_sut_bytes(bytes: &[u8], stem: &str) -> Result<Vec<ImportedBrush>, 
     let size = tex.w.max(tex.h) as f32;
     Ok(vec![ImportedBrush {
         name: format!("CSP笔刷 · {stem}"),
+        group: crate::brush::IMPORTED_GROUP.to_string(),
         params: stamp_params(size, 0.14, 0.85),
         stamp: Some(limit_stamp(tex)),
+        approximated: false,
     }])
 }
 
@@ -299,8 +303,10 @@ pub fn import_gbr_bytes(bytes: &[u8], stem: &str) -> Result<Vec<ImportedBrush>, 
     let spacing = if spacing_raw > 0.0 { (spacing_raw / 100.0).clamp(0.04, 1.0) } else { 0.14 };
     Ok(vec![ImportedBrush {
         name: if name.is_empty() { format!("GBR笔刷 · {stem}") } else { name },
+        group: crate::brush::IMPORTED_GROUP.to_string(),
         params: stamp_params(tex.w.max(tex.h) as f32, spacing, 0.85),
         stamp: Some(limit_stamp(tex)),
+        approximated: false,
     }])
 }
 
@@ -320,7 +326,9 @@ fn import_image_tip(path: &Path) -> Result<Vec<ImportedBrush>, String> {
     let prefix = if ext == "bmp" { "SAI2笔尖" } else { "笔尖" };
     Ok(vec![ImportedBrush {
         name: format!("{prefix} · {stem}"),
+        group: crate::brush::IMPORTED_GROUP.to_string(),
         params: stamp_params(tex.w.max(tex.h) as f32 * 0.5, 0.14, 0.85),
         stamp: Some(limit_stamp(tex)),
+        approximated: false,
     }])
 }

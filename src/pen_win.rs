@@ -13,6 +13,8 @@ use std::sync::atomic::Ordering;
 const PEN_FLAG_BARREL: u32 = 0x1;
 const PEN_FLAG_INVERTED: u32 = 0x2;
 const PEN_FLAG_ERASER: u32 = 0x4;
+const PEN_MASK_TILT_X: u32 = 0x10;
+const PEN_MASK_TILT_Y: u32 = 0x20;
 const PT_PEN: i32 = 3;
 const WM_POINTERUPDATE: u32 = 0x0245;
 const WM_POINTERDOWN: u32 = 0x0246;
@@ -83,6 +85,14 @@ unsafe extern "system" fn subclass_proc(hwnd: isize, msg: u32, wparam: usize, lp
                 let prev_e = crate::tablet::WIN_ERASER.swap(eraser, Ordering::SeqCst);
                 if eraser != prev_e {
                     crate::tablet::PEN_EXTRA_SEEN.store(true, Ordering::Relaxed);
+                }
+                // Tilt (倾斜): degrees, -90..90. Only trust the axis when its mask bit is set.
+                let has_x = info.pen_mask & PEN_MASK_TILT_X != 0;
+                let has_y = info.pen_mask & PEN_MASK_TILT_Y != 0;
+                if has_x || has_y {
+                    let tx = if has_x { info.tilt_x as f32 } else { 0.0 };
+                    let ty = if has_y { info.tilt_y as f32 } else { 0.0 };
+                    crate::tablet::set_device_tilt(tx, ty);
                 }
             }
         }

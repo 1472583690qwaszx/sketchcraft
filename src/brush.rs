@@ -2,15 +2,18 @@
 //! size/opacity/flow/hardness/spacing, roundness+angle, jitter, grain, scatter, erase, smudge).
 
 use crate::doc::Layer;
+use crate::dynamics::{BrushDynamics, DynInputs};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum DabBlend {
     Paint,
     Erase,
     Smudge,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct BrushParams {
     /// Stamp diameter in canvas pixels.
     pub size: f32,
@@ -63,6 +66,48 @@ pub struct BrushParams {
     pub pressure_alpha_min: f32,
     /// Speed → opacity: fast strokes thin out in density (0 = off, 1 = up to 70% lighter).
     pub speed_opacity: f32,
+    // ---- CSP-aligned additions (round-13) ----
+    /// Brush tip shape: 0 round, 1 square, 2 bristle (rough edge), 3 airbrush (soft falloff).
+    pub tip_shape: u8,
+    /// Anti-aliasing feather in pixels (CSP 消除锯齿, independent of the brush diameter; 0 = off).
+    pub antialias: f32,
+    /// Pen-pressure response curve exponent (CSP 笔压曲线): <1 softer start, >1 harder start.
+    pub pressure_curve: f32,
+    /// Paint density (CSP 颜料浓度): how much the dab's transparency follows the existing paint
+    /// underneath (0 = normal paint, 1 = paint only shows on already-painted areas).
+    pub mix_density: f32,
+    /// CSP 依间距调整笔刷浓度: overlapping dabs of one stroke never exceed the set density,
+    /// so painting does not get darker just because the spacing is small.
+    pub density_by_spacing: bool,
+    // ---- CSP-aligned additions (round-14, second batch) ----
+    /// 以画面尺寸指定: the brush keeps its on-screen size regardless of the canvas zoom.
+    pub screen_size: bool,
+    /// 最低 1 像素: weak pressure keeps at least a 1 px dab (off = allow thinner-than-1px dabs).
+    pub min_one_px: bool,
+    /// 连续喷绘: holding the pen still keeps depositing paint (airbrush behaviour).
+    pub continuous: bool,
+    /// 散布方向: 0 random (round), 1 horizontal, 2 vertical, 3 along the stroke.
+    pub scatter_dir: u8,
+    /// 颜色变化：per-dab hue jitter (0..1 of the colour wheel).
+    pub hue_jitter: f32,
+    /// 颜色变化：per-dab saturation jitter.
+    pub sat_jitter: f32,
+    /// 颜色变化：per-dab brightness jitter.
+    pub bright_jitter: f32,
+    /// 水彩边界: darken / strengthen the rim of each stroke (0 = off).
+    pub watercolor_edge: f32,
+    /// 速度值的环境补偿: scales the speed input before the speed curves (1 = neutral).
+    pub speed_scale: f32,
+    // ---- Sketchbook 笔刷包导入：旋转动态 (round-16) ----
+    /// Rotation dynamics (Sketchbook 旋转动态): 0 fixed, 1 follows the stroke direction,
+    /// 2 follows the pen's tilt direction.
+    pub rotation_motion: u8,
+    /// Tilt sensitivity (Sketchbook tiltFactor; 1 default, up to 4).
+    pub tilt_factor: f32,
+    // ---- CSP dynamics / 控制源 (round-14) ----
+    /// Per-parameter control sources (笔压 / 倾斜 / 速度 / 随机 曲线). A channel with at least
+    /// one enabled source takes over that parameter from the legacy single-field formulas below.
+    pub dyns: BrushDynamics,
 }
 
 impl Default for BrushParams {
@@ -97,6 +142,23 @@ impl Default for BrushParams {
             pressure_size_min: 0.0,
             pressure_alpha_min: 0.0,
             speed_opacity: 0.0,
+            tip_shape: 0,
+            antialias: 0.0,
+            pressure_curve: 1.0,
+            mix_density: 0.0,
+            density_by_spacing: false,
+            screen_size: false,
+            min_one_px: true,
+            continuous: false,
+            scatter_dir: 0,
+            hue_jitter: 0.0,
+            sat_jitter: 0.0,
+            bright_jitter: 0.0,
+            watercolor_edge: 0.0,
+            speed_scale: 1.0,
+            rotation_motion: 0,
+            tilt_factor: 1.0,
+            dyns: BrushDynamics::default(),
         }
     }
 }
@@ -107,7 +169,7 @@ impl BrushParams {
         self.opacity = self.opacity.clamp(0.0, 1.0);
         self.flow = self.flow.clamp(0.01, 1.0);
         self.hardness = self.hardness.clamp(0.0, 1.0);
-        self.spacing = self.spacing.clamp(0.02, 1.0);
+        self.spacing = self.spacing.clamp(0.02, 2.0);
         self.roundness = self.roundness.clamp(0.08, 1.0);
         self.size_jitter = self.size_jitter.clamp(0.0, 1.0);
         self.flow_jitter = self.flow_jitter.clamp(0.0, 1.0);
@@ -126,10 +188,23 @@ impl BrushParams {
         self.angle_follow = self.angle_follow.clamp(0.0, 1.0);
         self.taper_shape = self.taper_shape.min(2);
         self.color_stretch = self.color_stretch.clamp(0.0, 1.0);
-        self.blend_mode = self.blend_mode.min(3);
+        self.blend_mode = self.blend_mode.min(4);
         self.pressure_size_min = self.pressure_size_min.clamp(0.0, 1.0);
         self.pressure_alpha_min = self.pressure_alpha_min.clamp(0.0, 1.0);
         self.speed_opacity = self.speed_opacity.clamp(0.0, 1.0);
+        self.tip_shape = self.tip_shape.min(3);
+        self.antialias = self.antialias.clamp(0.0, 1.0);
+        self.pressure_curve = self.pressure_curve.clamp(0.25, 4.0);
+        self.mix_density = self.mix_density.clamp(0.0, 1.0);
+        self.scatter_dir = self.scatter_dir.min(3);
+        self.hue_jitter = self.hue_jitter.clamp(0.0, 1.0);
+        self.sat_jitter = self.sat_jitter.clamp(0.0, 1.0);
+        self.bright_jitter = self.bright_jitter.clamp(0.0, 1.0);
+        self.watercolor_edge = self.watercolor_edge.clamp(0.0, 1.0);
+        self.speed_scale = self.speed_scale.clamp(0.25, 4.0);
+        self.rotation_motion = self.rotation_motion.min(2);
+        self.tilt_factor = self.tilt_factor.clamp(0.25, 4.0);
+        self.dyns.normalize();
         self
     }
 
@@ -258,7 +333,7 @@ impl StampTex {
 #[derive(Clone, Debug)]
 pub struct BrushPreset {
     pub name: String,
-    pub group: &'static str,
+    pub group: String,
     pub params: BrushParams,
     pub builtin: bool,
     /// Optional image stamp (imported presets); `None` uses the analytic round/elliptic dab.
@@ -266,10 +341,10 @@ pub struct BrushPreset {
 }
 
 impl BrushPreset {
-    pub fn new(name: &str, group: &'static str, params: BrushParams) -> Self {
+    pub fn new(name: &str, group: &str, params: BrushParams) -> Self {
         Self {
             name: name.to_string(),
-            group,
+            group: group.to_string(),
             params: params.clamped(),
             builtin: true,
             stamp: None,
@@ -335,6 +410,18 @@ pub const IMPORTED_GROUP: &str = "导入";
 
 pub fn preset_groups() -> Vec<&'static str> {
     vec!["铅笔", "马克笔", "墨水", "颜料", "干媒介", "橡皮擦", "涂抹", IMPORTED_GROUP]
+}
+
+/// All visible groups: the built-in ones followed by any extra group names carried by the
+/// presets (e.g. a group imported from a Sketchbook brush set such as「基本」).
+pub fn preset_groups_with(presets: &[BrushPreset]) -> Vec<String> {
+    let mut out: Vec<String> = preset_groups().iter().map(|s| s.to_string()).collect();
+    for p in presets {
+        if !p.group.is_empty() && !out.iter().any(|g| g == &p.group) {
+            out.push(p.group.clone());
+        }
+    }
+    out
 }
 
 /// Tiny deterministic RNG (xorshift64*).
@@ -418,14 +505,16 @@ fn single_dab(
     alpha: f32,
     angle_rad: f32,
     stamp: Option<&StampTex>,
+    mix_mul: f32,
     seed: u32,
 ) -> Option<BBox> {
     let w = ctx.w;
     let h = ctx.h;
     let aspect = params.roundness.max(0.05);
-    // Never let the stamp shrink below half a pixel: a sub-pixel dab covers almost no
-    // pixel centre, which used to leave dotted gaps in very thin strokes.
-    let r = radius.max(0.5);
+    // 最低 1 像素 (default): never let the stamp shrink below half a pixel — a sub-pixel dab
+    // covers almost no pixel centre and breaks very thin strokes into dots. Turned off, the
+    // brush may fade to a hairline (0.12 px) under minimal pressure.
+    let r = radius.max(if params.min_one_px { 0.5 } else { 0.12 });
     let reach = r + 1.0;
     let x0 = ((cx - reach).floor() as i64).max(0) as usize;
     let y0 = ((cy - reach).floor() as i64).max(0) as usize;
@@ -453,17 +542,63 @@ fn single_dab(
             let rx = dx * cos_a + dy * sin_a;
             let ry = -dx * sin_a + dy * cos_a;
             let d = ((rx * rx + (ry / aspect) * (ry / aspect)) / (r * r)).sqrt();
-            if d > 1.0 {
+            let outside = if stamp.is_none() && params.tip_shape == 1 {
+                // square tip: bounding-box test instead of the circle test
+                rx.abs().max((ry / aspect).abs()) > r
+            } else {
+                d > 1.0
+            };
+            if outside {
                 continue;
             }
             let mut cov = if let Some(st) = stamp {
                 st.sample(rx / r, ry / (r * aspect))
-            } else if hd >= 0.995 {
-                1.0
             } else {
-                let t = ((1.0 - d) / (1.0 - hd)).clamp(0.0, 1.0);
-                t * t * (3.0 - 2.0 * t)
+                match params.tip_shape {
+                    1 => {
+                        // 方形笔尖: square / superellipse coverage with the same hardness feather.
+                        let q = (rx.abs().max((ry / aspect).abs())) / r;
+                        if q > 1.0 {
+                            0.0
+                        } else if hd >= 0.995 {
+                            1.0
+                        } else {
+                            let t = ((1.0 - q) / (1.0 - hd)).clamp(0.0, 1.0);
+                            t * t * (3.0 - 2.0 * t)
+                        }
+                    }
+                    2 => {
+                        // 毛刷: irregular bristle edge (stable per-pixel noise ring around the rim).
+                        let edge = (1.0 - d) * r;
+                        let rough = 1.0 + 0.55 * (hash2(x as i32, y as i32, 0x2F6B) - 0.5);
+                        let aa = if params.antialias > 0.001 { params.antialias * 1.5 + 0.6 } else { 1.0 };
+                        let t = (edge / (aa * rough.max(0.35))).clamp(0.0, 1.0);
+                        let base = if hd >= 0.995 { 1.0 } else { let u = ((1.0 - d) / (1.0 - hd)).clamp(0.0, 1.0); u * u * (3.0 - 2.0 * u) };
+                        (base * t).clamp(0.0, 1.0)
+                    }
+                    3 => {
+                        // 喷枪: very soft gaussian-like falloff regardless of hardness.
+                        let t = 1.0 - d;
+                        t * t * (0.35 + 0.65 * (1.0 - hd))
+                    }
+                    _ => {
+                        if hd >= 0.995 {
+                            1.0
+                        } else {
+                            let t = ((1.0 - d) / (1.0 - hd)).clamp(0.0, 1.0);
+                            t * t * (3.0 - 2.0 * t)
+                        }
+                    }
+                }
             };
+            // CSP 消除锯齿: a fixed-width feather (in pixels) independent of the brush size.
+            if params.antialias > 0.001 && params.tip_shape != 2 && stamp.is_none() {
+                let edge_px = (1.0 - d) * r;
+                let feather = params.antialias * 1.5;
+                if edge_px < feather && d > 0.0001 {
+                    cov *= (edge_px / feather).clamp(0.0, 1.0);
+                }
+            }
             if grain > 0.0 {
                 let g = grain_at(x as i32, y as i32, gscale);
                 // Fade the speckle on sub-pixel/thin stamps so a 1 px line stays continuous
@@ -471,7 +606,22 @@ fn single_dab(
                 let att = (r * 0.6).clamp(0.15, 1.0);
                 cov *= 1.0 - grain * g * att;
             }
-            let a = cov * alpha;
+            let mut a = cov * alpha;
+            // CSP 水彩边界: strengthen the rim of the dab (where the coverage rolls off) and
+            // darken its colour slightly, giving the stroke a painted-in watercolour outline.
+            let mut edge_k = 0.0f32;
+            if params.watercolor_edge > 0.001 && !erase && cov > 0.01 {
+                let band = (cov * (1.0 - cov) * 4.0).clamp(0.0, 1.0);
+                edge_k = band * params.watercolor_edge;
+                a = (a + (1.0 - a) * edge_k * 0.55).min(1.0);
+            }
+            // CSP 颜料浓度: the dab's transparency is mixed with the transparency of the paint
+            // already on the layer — on empty (transparent) areas the colour stays translucent,
+            // on already-painted areas it lays down at full strength.
+            if !erase && params.mix_density > 0.001 {
+                let da0 = px[(y * w + x) * 4 + 3] as f32 / 255.0;
+                a *= 1.0 - params.mix_density * (1.0 - da0);
+            }
             if a <= 0.0005 {
                 continue;
             }
@@ -489,13 +639,15 @@ fn single_dab(
                 let dr = px[i] as f32 / 255.0;
                 let dg = px[i + 1] as f32 / 255.0;
                 let db = px[i + 2] as f32 / 255.0;
+                let dark = 1.0 - 0.35 * edge_k;
+                let rgb = [rgb[0] * dark, rgb[1] * dark, rgb[2] * dark];
                 let out_a = a + da * (1.0 - a);
                 if out_a <= 0.0 {
                     continue;
                 }
                 // Colour Mix (like SAI's 混色 / CSP's 混色): pull the dab colour towards the paint
                 // already on the canvas, weighted by how much opaque paint is under the dab.
-                let mx = (params.mix * da).clamp(0.0, 0.95);
+                let mx = (params.mix * mix_mul * da).clamp(0.0, 0.95);
                 let (sr, sg, sb) = if mx > 0.001 {
                     (rgb[0] * (1.0 - mx) + dr * mx, rgb[1] * (1.0 - mx) + dg * mx, rgb[2] * (1.0 - mx) + db * mx)
                 } else {
@@ -518,6 +670,7 @@ fn single_dab(
                         crate::doc::BlendMode::Overlay.channel(sg, dg),
                         crate::doc::BlendMode::Overlay.channel(sb, db),
                     ),
+                    4 => ((sr + dr).min(1.0), (sg + dg).min(1.0), (sb + db).min(1.0)),
                     _ => (sr, sg, sb),
                 };
                 let rr = ((sr * a + dr * da * (1.0 - a)) / out_a).clamp(0.0, 1.0);
@@ -759,6 +912,12 @@ pub struct Stroke {
     pub speed: f32,
     /// Direction of the stroke so far (radians), used by the angle-follow modulation.
     pub dir_angle: f32,
+    /// Pen tilt as 0 = 水平 .. 1 = 垂直 (CSP 倾斜 axis); mouse input stays upright (1.0).
+    pub tilt: f32,
+    /// Azimuth of the pen tilt in radians (0 = along +x); reserved for direction-aware sources.
+    pub tilt_dir: f32,
+    /// View zoom at stroke start (used by 以画面尺寸指定: size is divided by it).
+    pub zoom: f32,
 }
 
 /// Narrowest width multiplier at the tapered ends of a stroke.
@@ -817,6 +976,9 @@ impl Stroke {
             scale_prev: 1.0,
             speed: 0.0,
             dir_angle: angle_rad,
+            tilt: 1.0,
+            tilt_dir: 0.0,
+            zoom: 1.0,
         }
     }
 
@@ -832,6 +994,40 @@ impl Stroke {
     /// Smoothed pointer speed for the speed → size modulation (0 = slow, 1 = fast).
     pub fn set_speed(&mut self, speed: f32) {
         self.speed = speed.clamp(0.0, 1.0);
+    }
+
+    /// Pen tilt for the next segment: `tilt` is 0 = 水平 .. 1 = 垂直 (CSP 倾斜 graph axis),
+    /// `dir` the tilt azimuth in radians.
+    pub fn set_tilt(&mut self, tilt: f32, dir: f32) {
+        self.tilt = tilt.clamp(0.0, 1.0);
+        self.tilt_dir = dir;
+    }
+
+    /// Canvas view zoom at the start of the stroke (for 以画面尺寸指定).
+    pub fn set_zoom(&mut self, zoom: f32) {
+        self.zoom = zoom.clamp(0.05, 64.0);
+    }
+
+    /// Effective brush diameter in canvas pixels: constant on screen when 以画面尺寸指定 is on.
+    pub fn eff_size(&self) -> f32 {
+        let z = if self.params.screen_size { self.zoom.max(0.05) } else { 1.0 };
+        self.params.size / z
+    }
+
+    /// 最低 1 像素 floor for the dab radius.
+    fn min_radius(&self) -> f32 {
+        if self.params.min_one_px { 0.5 } else { 0.12 }
+    }
+
+    /// CSP 连续喷绘: deposit one more dab at the current position (the app loop calls this while
+    /// the pen rests on the canvas).
+    pub fn tick(&mut self, layer: &mut Layer, ctx: &DabCtx) -> Option<BBox> {
+        if !self.active {
+            return None;
+        }
+        let (x, y) = self.last;
+        let p = self.pressure;
+        self.one_dab(layer, ctx, x, y, p)
     }
 
     /// Set the pen pressure for the next segment (0..=1). Mouse input stays at 1.0.
@@ -1111,12 +1307,13 @@ impl Stroke {
         // Dab spacing must follow the *effective* stamp radius (pen pressure + taper envelope),
         // otherwise a shrinking 0.1x taper tail or a sub-pixel thin brush is still stepped at the
         // full nominal diameter and breaks up into isolated dots when moving fast.
-        let r_eff = (self.params.size * 0.5)
+        let size_eff = self.eff_size();
+        let r_eff = (size_eff * 0.5)
             * (self.pressure_size_min + (1.0 - self.pressure_size_min) * p_from.min(p_to))
             * s_from.min(s_to).clamp(TAPER_MIN, 1.0);
         let r_eff = r_eff.max(0.5);
         let spacing = self.params.spacing.max(0.02);
-        let mut step = (self.params.size * spacing).clamp(0.2, 600.0);
+        let mut step = (size_eff * spacing).clamp(0.2, 600.0);
         // Guarantee stamp overlap for continuous brushes (spacing <= 0.5) even when the
         // effective radius shrinks (pressure / taper). Presets with spacing > 0.5 are intentional
         // dotted brushes and keep their full spacing.
@@ -1145,29 +1342,59 @@ impl Stroke {
     }
 
     fn one_dab(&mut self, layer: &mut Layer, ctx: &DabCtx, x: f32, y: f32, press: f32) -> Option<BBox> {
-        let mut r = self.params.size * 0.5;
+        let size_eff = self.eff_size();
+        let min_r = self.min_radius();
+        let mut r = size_eff * 0.5;
         if self.params.size_jitter > 0.0 {
             let j = self.params.size_jitter;
             r *= 1.0 - j * self.rng.f32() * 0.85;
             r = r.max(0.3);
         }
         // Pen pressure: shrinks the stamp diameter and/or thins opacity towards the minimums.
-        let press = press.clamp(0.0, 1.0);
-        let size_scale = self.pressure_size_min + (1.0 - self.pressure_size_min) * press;
-        let alpha_scale = self.pressure_alpha_min + (1.0 - self.pressure_alpha_min) * press;
+        // CSP-style pressure curve: the raw pressure is first shaped by an exponent so a light
+        // touch can start softer (curve < 1) or harder (curve > 1) without changing the range.
+        let press_raw = press.clamp(0.0, 1.0);
+        let curve = self.params.pressure_curve.clamp(0.25, 4.0);
+        let press = if (curve - 1.0).abs() > 0.01 { press_raw.powf(curve) } else { press_raw };
+        // CSP 控制源 (round-14): a channel with any bound source (笔压 / 倾斜 / 速度 / 随机)
+        // takes over from the legacy single-field formulas; unbound channels keep the old path.
+        let dyns = self.params.dyns;
+        // 速度值的环境补偿: scale the speed input before every speed curve.
+        let speed_in = (self.speed.clamp(0.0, 1.0) * self.params.speed_scale).clamp(0.0, 1.0);
+        let dyn_inp = DynInputs {
+            pressure: press_raw,
+            tilt: self.tilt.clamp(0.0, 1.0),
+            speed: speed_in,
+        };
+        let size_scale = if dyns.size.any_on() {
+            dyns.size.factor_with(&dyn_inp, || self.rng.f32())
+        } else {
+            let legacy_alpha = self.pressure_size_min + (1.0 - self.pressure_size_min) * press;
+            // CSP-style speed → size: fast strokes thin out (最多 60%).
+            legacy_alpha * (1.0 - self.params.speed_size * 0.6 * speed_in)
+        };
         r *= size_scale;
-        // CSP-style speed → size: fast strokes thin out (最多 60%).
-        if self.params.speed_size > 0.0 {
-            r *= 1.0 - self.params.speed_size * 0.6 * self.speed.clamp(0.0, 1.0);
-        }
         // Taper-envelope multiplier (start / end of the stroke narrows).
-        r = (r * self.cur_scale.clamp(TAPER_MIN, 1.0)).max(0.5);
+        r = (r * self.cur_scale.clamp(TAPER_MIN, 1.0)).max(min_r);
         let mut flow = self.params.flow;
+        if dyns.density.any_on() {
+            flow *= dyns.density.factor_with(&dyn_inp, || self.rng.f32());
+        }
         if self.params.flow_jitter > 0.0 {
             flow *= 1.0 - self.params.flow_jitter * self.rng.f32() * 0.8;
         }
         let mut angle = self.angle_rad;
-        if self.params.angle_follow > 0.0 {
+        if dyns.angle.any_on() {
+            // 50% = no rotation; 0% = -180°, 100% = +180° (max may exceed 100% → multiple turns).
+            let k = dyns.angle.factor_with(&dyn_inp, || self.rng.f32());
+            angle += (k - 0.5) * std::f32::consts::TAU;
+        }
+        let follow = if self.params.rotation_motion == 1 {
+            1.0
+        } else {
+            self.params.angle_follow.clamp(0.0, 1.0)
+        };
+        if follow > 0.0 {
             // Tip follows the stroke direction (e.g. calligraphy / chisel brushes).
             let mut d = self.dir_angle - self.angle_rad;
             while d > std::f32::consts::PI {
@@ -1176,24 +1403,81 @@ impl Stroke {
             while d < -std::f32::consts::PI {
                 d += std::f32::consts::TAU;
             }
-            angle += d * self.params.angle_follow.clamp(0.0, 1.0);
+            angle += d * follow;
+        }
+        if self.params.rotation_motion == 2 {
+            // Sketchbook 旋转动态：倾斜 — the nib turns with the pen's tilt azimuth; the
+            // tilt sensitivity scales how quickly the tip reaches the tilt direction.
+            let amount = ((1.0 - self.tilt.clamp(0.0, 1.0)) * self.params.tilt_factor).clamp(0.0, 1.0);
+            angle += self.tilt_dir * amount;
         }
         if self.params.angle_jitter > 0.0 {
             angle += (self.rng.f32() - 0.5) * std::f32::consts::PI * self.params.angle_jitter;
         }
         let mut px = x;
         let mut py = y;
-        if self.params.scatter > 0.0 {
-            let s = self.params.scatter * self.params.size * 0.5;
-            px += (self.rng.f32() - 0.5) * 2.0 * s;
-            py += (self.rng.f32() - 0.5) * 2.0 * s;
+        let scatter_eff = if dyns.scatter.any_on() {
+            self.params.scatter * dyns.scatter.factor_with(&dyn_inp, || self.rng.f32())
+        } else {
+            self.params.scatter
+        };
+        if scatter_eff > 0.0 {
+            let s = scatter_eff * size_eff * 0.5;
+            // Two samples per dab (keeps the legacy random sequence identical); 散布方向 picks
+            // which axes they drive: 0 round, 1 horizontal, 2 vertical, 3 along the stroke.
+            let a = self.rng.f32();
+            let b = self.rng.f32();
+            match self.params.scatter_dir {
+                1 => px += (a - 0.5) * 2.0 * s,
+                2 => py += (b - 0.5) * 2.0 * s,
+                3 => {
+                    let k = (a - 0.5) * 2.0 * s;
+                    px += self.dir_angle.cos() * k;
+                    py += self.dir_angle.sin() * k;
+                }
+                _ => {
+                    px += (a - 0.5) * 2.0 * s;
+                    py += (b - 0.5) * 2.0 * s;
+                }
+            }
         }
-        let speed_a = if self.params.speed_opacity > 0.0 {
-            1.0 - self.params.speed_opacity * 0.7 * self.speed.clamp(0.0, 1.0)
+        let alpha_scale = if dyns.opacity.any_on() {
+            dyns.opacity.factor_with(&dyn_inp, || self.rng.f32())
+        } else {
+            let legacy = self.pressure_alpha_min + (1.0 - self.pressure_alpha_min) * press;
+            let speed_a = if self.params.speed_opacity > 0.0 {
+                1.0 - self.params.speed_opacity * 0.7 * speed_in
+            } else {
+                1.0
+            };
+            legacy * speed_a
+        };
+        let mix_mul = if dyns.mix.any_on() {
+            dyns.mix.factor_with(&dyn_inp, || self.rng.f32())
         } else {
             1.0
         };
-        let alpha = (flow * self.opacity * alpha_scale * speed_a).clamp(0.0, 1.0);
+        let mut alpha = (flow * self.opacity * alpha_scale).clamp(0.0, 1.0);
+        // CSP 依间距调整笔刷浓度: with dense spacing many dabs overlap the same pixel, which
+        // would otherwise multiply the opacity far beyond the set value. Invert the build-up so
+        // the accumulated alpha over one stroke converges to the requested density.
+        if self.params.density_by_spacing && self.params.spacing < 0.5 {
+            let overlaps = (1.0 / self.params.spacing.max(0.02)).max(1.0);
+            alpha = 1.0 - (1.0 - alpha).powf(1.0 / overlaps);
+        }
+        // 颜色变化：per-dab hue / saturation / brightness jitter (random, CSP 颜色变化).
+        let mut dab_rgb = self.rgb;
+        if self.params.hue_jitter > 0.001 || self.params.sat_jitter > 0.001 || self.params.bright_jitter > 0.001 {
+            let h0 = (self.rng.f32() - 0.5) * 2.0 * self.params.hue_jitter;
+            let s0 = (self.rng.f32() - 0.5) * 2.0 * self.params.sat_jitter;
+            let v0 = (self.rng.f32() - 0.5) * 2.0 * self.params.bright_jitter;
+            let (mut hh, mut ss, mut vv) = crate::app::rgb_to_hsv(self.rgb.map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
+            hh = (hh + h0).rem_euclid(1.0);
+            ss = (ss + s0 * 0.5).clamp(0.0, 1.0);
+            vv = (vv + v0 * 0.5).clamp(0.0, 1.0);
+            let c = crate::app::hsv_to_rgb(hh, ss, vv);
+            dab_rgb = [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0];
+        }
         let shift = if self.blend == DabBlend::Smudge {
             self.smudge_last.map(|(lx, ly)| (px - lx, py - ly))
         } else {
@@ -1203,13 +1487,13 @@ impl Stroke {
         let mut acc: Option<BBox> = None;
         {
             let blend = self.blend;
-            let rgb = self.rgb;
+            let rgb = dab_rgb;
             let params = &self.params;
             let stamp = self.stamp.as_deref();
             let mut paint = |cx: f32, cy: f32, sh: Option<(f32, f32)>| -> Option<BBox> {
                 match blend {
                     DabBlend::Paint | DabBlend::Erase => {
-                        single_dab(layer, ctx, cx, cy, r, rgb, params, alpha, angle, stamp, 0)
+                        single_dab(layer, ctx, cx, cy, r, rgb, params, alpha, angle, stamp, mix_mul, 0)
                     }
                     DabBlend::Smudge => match sh {
                         Some(s) => smudge_single(layer, ctx, cx, cy, r, params, s, angle),

@@ -367,6 +367,15 @@ pub struct TransformState {
     pub base_sy: f32,
     pub base_angle: f32,
     pub dirty: bool,
+    // ---- round-13: perspective / custom quad warp modes ----
+    /// 0 = 自由变换 (move / scale / rotate / flip), 1 = 透视 (projective), 2 = 自定义变形 (4 corners).
+    pub mode: u8,
+    /// Destination corners (TL, TR, BR, BL) in document space used by modes 1 / 2.
+    pub quad: [(f32, f32); 4],
+    /// Quad when the current drag started.
+    pub base_quad: [(f32, f32); 4],
+    /// Region written by the previous preview frame (restored before the next one).
+    pub last_bbox: Option<(usize, usize, usize, usize)>,
 }
 
 /// Long-press detection (press-and-hold 0.5 s acts as a right click when no pen button exists).
@@ -652,6 +661,21 @@ pub struct GuideDrag {
 }
 
 /// Image / Canvas size dialog state.
+/// Working state of the 控制源设置 dialog for one brush parameter.
+#[derive(Clone)]
+pub struct DynEdit {
+    /// Index of the brush preset being edited.
+    pub preset: usize,
+    /// Channel index (see `crate::dynamics::CH_*`).
+    pub chan: usize,
+    /// Working copy of all channels; written back to the brush on 确定.
+    pub all: crate::dynamics::BrushDynamics,
+    /// Point being dragged: `(source, point index)`.
+    pub drag: Option<(usize, usize)>,
+    /// Dynamics before the dialog opened (restored on 取消 / 全部还原为初始值 help).
+    pub orig: crate::dynamics::BrushDynamics,
+}
+
 pub struct SizeDialog {
     pub canvas: bool,
     pub w: String,
@@ -796,6 +820,15 @@ pub struct SketchApp {
     pub pen_eraser_auto: bool,
     /// 长按 0.5 秒作为右键（无笔侧键时打开 Puck 环 / 图层轮盘）。
     pub long_press_menu: bool,
+    // ---- round-13: customisable ring menu + preferences tabs ----
+    /// 8-slot binding of the expanded Puck ring (首选项 ▸ 环形菜单).
+    pub ring_slots: Vec<crate::ring::RingSlot>,
+    /// Snapshot taken when the 环形菜单 preference tab starts editing (for 取消).
+    pub ring_edit: Option<Vec<crate::ring::RingSlot>>,
+    /// Preferences tab: 0 = 常规, 1 = 环形菜单.
+    pub prefs_tab: u8,
+    /// Selected slot (0..8) in the 环形菜单 preference tab.
+    pub prefs_ring_sel: usize,
     /// 本帧由触控笔侧键合成的右键按下。
     pub pen_right_latch: bool,
     /// 设备当前报告橡皮擦模式。
@@ -901,11 +934,18 @@ pub struct SketchApp {
     pub pressure_min_opacity: f32,
     /// Simulated pressure for testing without a tablet (0 = off).
     pub sim_pressure: f32,
+    /// Simulated pen tilt for testing: 0 = off, else verticality 0..1 (1 = upright pen).
+    pub sim_tilt: f32,
     /// Pressure captured from the last pen/touch event of this frame.
     pub pen_pressure: Option<f32>,
+    /// Open 控制源设置 dialog (CSP 影响源): which brush / channel and the working copy.
+    pub dyn_edit: Option<DynEdit>,
 
     pub settings_dirty: bool,
     pub last_settings_save: f64,
+    /// Throttled auto-save of the brush library (`brushes.json`): last check time / last JSON.
+    pub last_brush_check: f64,
+    pub last_brush_json: String,
     pub last_title: String,
     pub dialog: Option<DialogState>,
     pub lagoon: Option<LagoonState>,
@@ -1024,6 +1064,10 @@ impl SketchApp {
             pen_side2: settings.pen_side2,
             pen_eraser_auto: settings.pen_eraser_auto,
             long_press_menu: settings.long_press_menu,
+            ring_slots: crate::ring::normalize_ring_slots(settings.ring_slots.clone()),
+            ring_edit: None,
+            prefs_tab: 0,
+            prefs_ring_sel: 0,
             pen_right_latch: false,
             pen_eraser_active: false,
             eraser_restore_tool: None,
@@ -1094,9 +1138,13 @@ impl SketchApp {
             pressure_min_size: settings.pressure_min_size,
             pressure_min_opacity: settings.pressure_min_opacity,
             sim_pressure: 0.0,
+            sim_tilt: 0.0,
             pen_pressure: None,
+            dyn_edit: None,
             settings_dirty: false,
             last_settings_save: 0.0,
+            last_brush_check: 0.0,
+            last_brush_json: String::new(),
             last_title: String::new(),
             dialog: None,
             lagoon: None,
@@ -1139,6 +1187,13 @@ impl SketchApp {
             shot_requested: false,
             exit_requested: false,
         };
+        // Restore the user's saved brush library (imported / created presets, built-in tweaks,
+        // deleted built-ins) before previews and the default selection are computed.
+        let restored = crate::brushstore::apply(&crate::brushstore::load(), &mut app.presets);
+        app.last_brush_json = crate::brushstore::snapshot_json(&app.presets);
+        if restored > 0 && !headless {
+            app.toast(&cc.egui_ctx, format!("已恢复 {} 支自定义 / 导入画笔", restored));
+        }
         // Default brush: Soft Round (index 15)
         app.brush_idx = app.presets.iter().position(|p| p.name == "柔边圆").unwrap_or(15);
         app.set_fg(app.fg);
@@ -1208,6 +1263,7 @@ impl SketchApp {
             pen_side2: self.pen_side2,
             pen_eraser_auto: self.pen_eraser_auto,
             long_press_menu: self.long_press_menu,
+            ring_slots: self.ring_slots.clone(),
         }
     }
 
@@ -1229,6 +1285,25 @@ impl SketchApp {
         self.settings_dirty = false;
         if self.screenshot_path.is_none() {
             self.capture_settings().clamped().save();
+        }
+    }
+
+    /// Persist the brush library (`brushes.json`) whenever its snapshot changes, at most once
+    /// every 0.8 s. Covers imported / new presets, renamed or deleted ones and tweaked built-in
+    /// parameters (stored as overrides), so nothing is lost when the app is closed.
+    pub fn autosave_brushes(&mut self, ctx: &egui::Context) {
+        if self.screenshot_path.is_some() {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        if now - self.last_brush_check < 0.8 && self.last_brush_check != 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            return;
+        }
+        self.last_brush_check = now;
+        let json = crate::brushstore::snapshot_json(&self.presets);
+        if json != self.last_brush_json && crate::brushstore::save_json(&json) {
+            self.last_brush_json = json;
         }
     }
 
@@ -1268,6 +1343,94 @@ impl SketchApp {
         }
         1.0
     }
+
+    /// Effective pen tilt for the current stroke: `(verticality, azimuth)`, where verticality is
+    /// CSP's 倾斜 axis (0 = 水平 .. 1 = 垂直) and azimuth is the tilt direction in radians.
+    pub fn effective_tilt(&self) -> (f32, f32) {
+        if self.sim_tilt > 0.001 {
+            return (self.sim_tilt.clamp(0.0, 1.0), 0.0);
+        }
+        if !self.pressure_enabled {
+            return (1.0, 0.0);
+        }
+        // Linux evdev ABS_TILT_X/Y + Windows WM_POINTER pen tilt (degrees, -90..90).
+        if let Some((tx, ty)) = crate::tablet::device_tilt() {
+            let ang = (tx * tx + ty * ty).sqrt().min(89.0) / 90.0;
+            return (1.0 - ang, ty.atan2(tx));
+        }
+        (1.0, 0.0)
+    }
+
+    /// Open the 控制源设置 dialog for channel `ch` of the current brush. The dialog starts from
+    /// the brush's stored dynamics, or — when none were set yet — from the equivalent of the
+    /// legacy 笔压 / 速度 fields so the current behaviour is what the user sees and edits.
+    pub fn open_dyn_editor(&mut self, ch: usize) {
+        if self.presets.is_empty() {
+            return;
+        }
+        let idx = self.brush_idx.min(self.presets.len() - 1);
+        let p = &self.presets[idx].params;
+        let mut all = if p.dyns.any_active() {
+            p.dyns
+        } else {
+            crate::dynamics::BrushDynamics::from_legacy(
+                p.effective_pressure_size_min(self.pressure_min_size),
+                p.effective_pressure_alpha_min(self.pressure_min_opacity),
+                p.pressure_curve,
+                p.speed_size,
+                p.speed_opacity,
+            )
+        };
+        all.normalize();
+        self.dyn_edit = Some(DynEdit { preset: idx, chan: ch.min(crate::dynamics::CH_COUNT - 1), all, drag: None, orig: self.presets[idx].params.dyns });
+    }
+
+    /// Write the 控制源设置 dialog's working copy back to its brush (确定).
+    pub fn apply_dyn_editor(&mut self, ctx: &egui::Context) {
+        let Some(ed) = self.dyn_edit.take() else { return };
+        if ed.preset >= self.presets.len() {
+            return;
+        }
+        let mut all = ed.all;
+        all.normalize();
+        self.presets[ed.preset].params.dyns = all;
+        self.presets[ed.preset].params = self.presets[ed.preset].params.clamped();
+        self.refresh_preview(ctx, ed.preset);
+        self.toast(ctx, "已应用控制源设置");
+    }
+
+    /// CSP 连续喷绘: while the pointer rests on the canvas during a stroke of a brush with
+    /// `continuous` on, keep depositing dabs at the current position.
+    fn tick_continuous_stroke(&mut self, ctx: &egui::Context) {
+        let Some(s) = &self.stroke else { return };
+        if !s.params.continuous || s.blend == DabBlend::Smudge {
+            return;
+        }
+        let (down, now) = ctx.input(|i| (i.pointer.primary_down(), i.time));
+        if !down {
+            return;
+        }
+        if now - self.last_move_t < 0.05 {
+            // still moving: the normal move handler emits dabs; check again shortly.
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            return;
+        }
+        let a = self.stroke_layer;
+        let w = self.doc.width;
+        let h = self.doc.height;
+        let mask_owned = self.selection.as_ref().map(|s| s.mask.clone());
+        let ctxd = crate::brush::DabCtx { w, h, selection: mask_owned.as_deref(), symmetry: self.sym_mode != 0 };
+        let bbox = {
+            let Some(s) = self.stroke.as_mut() else { return };
+            let layer = &mut self.doc.layers[a];
+            s.tick(layer, &ctxd)
+        };
+        if let Some(b) = bbox {
+            self.mark_dirty((b.0.saturating_sub(1), b.1.saturating_sub(1), b.2 + 1, b.3 + 1));
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+
 
     /// True when a real pen pressure source is currently reporting.
     pub fn pen_active(&self) -> bool {
@@ -1874,42 +2037,63 @@ impl SketchApp {
         if self.cache.len() != w * h * 4 {
             self.resize_buffers();
         }
-        let mut changed = false;
+        let mut full = false;
+        let mut rect: Option<(usize, usize, usize, usize)> = None;
         if self.full_dirty {
             self.doc.composite_rect(0, 0, w, h, &mut self.cache);
             self.full_dirty = false;
             self.dirty = None;
-            changed = true;
+            full = true;
+            rect = Some((0, 0, w, h));
         } else if let Some((x0, y0, x1, y1)) = self.dirty.take() {
             let x1 = x1.min(w);
             let y1 = y1.min(h);
-            self.doc.composite_rect(x0.min(w), y0.min(h), x1, y1, &mut self.cache);
-            changed = true;
-        }
-        if changed {
-            // Matte straight RGBA over the checkerboard into `display` (RGB in RGBA container).
-            let dw = 8usize;
-            for y in 0..h {
-                for x in 0..w {
-                    let i = (y * w + x) * 4;
-                    let check = if ((x / dw) + (y / dw)) % 2 == 0 { CHECKER_A } else { CHECKER_B };
-                    let a = self.cache[i + 3] as f32 / 255.0;
-                    let r = self.cache[i] as f32 * a + check.r() as f32 * (1.0 - a);
-                    let g = self.cache[i + 1] as f32 * a + check.g() as f32 * (1.0 - a);
-                    let b = self.cache[i + 2] as f32 * a + check.b() as f32 * (1.0 - a);
-                    self.display[i] = r as u8;
-                    self.display[i + 1] = g as u8;
-                    self.display[i + 2] = b as u8;
-                    self.display[i + 3] = 255;
-                }
+            let x0 = x0.min(w);
+            let y0 = y0.min(h);
+            if x1 > x0 && y1 > y0 {
+                self.doc.composite_rect(x0, y0, x1, y1, &mut self.cache);
+                rect = Some((x0, y0, x1, y1));
             }
+        }
+        let Some((x0, y0, x1, y1)) = rect else { return };
+        // Matte straight RGBA over the checkerboard into `display` — only inside the dirty rect.
+        let dw = 8usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = (y * w + x) * 4;
+                let check = if ((x / dw) + (y / dw)) % 2 == 0 { CHECKER_A } else { CHECKER_B };
+                let a = self.cache[i + 3] as f32 / 255.0;
+                let r = self.cache[i] as f32 * a + check.r() as f32 * (1.0 - a);
+                let g = self.cache[i + 1] as f32 * a + check.g() as f32 * (1.0 - a);
+                let b = self.cache[i + 2] as f32 * a + check.b() as f32 * (1.0 - a);
+                self.display[i] = r as u8;
+                self.display[i + 1] = g as u8;
+                self.display[i + 2] = b as u8;
+                self.display[i + 3] = 255;
+            }
+        }
+        let have_same = matches!(&self.tex, Some(t) if t.size() == [w, h]);
+        if have_same && !full {
+            // Partial upload: only the changed rectangle is copied to the GPU texture. This keeps
+            // strokes / transform-box drags smooth on large canvases (no full-frame re-upload).
+            let rw = x1 - x0;
+            let rh = y1 - y0;
+            let mut buf = Vec::with_capacity(rw * rh * 4);
+            for y in y0..y1 {
+                let s = (y * w + x0) * 4;
+                buf.extend_from_slice(&self.display[s..s + rw * 4]);
+            }
+            let img = egui::ColorImage::from_rgba_unmultiplied([rw, rh], &buf);
+            if let Some(t) = self.tex.as_mut() {
+                t.set_partial([x0, y0], img, egui::TextureOptions::LINEAR);
+            }
+        } else {
+            let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &self.display);
             match &mut self.tex {
-                Some(t) if t.size() == [w, h] => {
-                    let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &self.display);
+                Some(t) if t.size() == [w, h] && full => {
                     t.set(img, egui::TextureOptions::LINEAR);
                 }
                 _ => {
-                    let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &self.display);
                     self.tex = Some(ctx.load_texture("canvas", img, egui::TextureOptions::LINEAR));
                 }
             }
@@ -2595,10 +2779,89 @@ impl SketchApp {
         self.transform.as_ref().map_or(false, |t| t.drag != 0)
     }
 
+    /// Destination corners (TL, TR, BR, BL) of the transform box for the current mode.
+    /// Mode 0 derives them from the affine parameters; modes 1/2 use the stored quad.
+    fn transform_corners(&self, t: &TransformState) -> [(f32, f32); 4] {
+        if t.mode != 0 {
+            return t.quad;
+        }
+        let (x0, y0, x1, y1) = t.bounds;
+        let hw = (x1 - x0) * 0.5;
+        let hh = (y1 - y0) * 0.5;
+        let cx = (x0 + x1) * 0.5 + t.tx;
+        let cy = (y0 + y1) * 0.5 + t.ty;
+        let (sn, cs) = t.angle.sin_cos();
+        let pt = |lx: f32, ly: f32| -> (f32, f32) {
+            let ax = lx * t.sx;
+            let ay = ly * t.sy;
+            (cx + ax * cs - ay * sn, cy + ax * sn + ay * cs)
+        };
+        [pt(-hw, -hh), pt(hw, -hh), pt(hw, hh), pt(-hw, hh)]
+    }
+
+    /// Switch the transform box between 自由变换 (0), 透视 (1) and 自定义四角变形 (2).
+    /// Switching keeps the current shape: the affine box seeds the quad, and going back to the
+    /// affine mode derives translation / scale / rotation from the quad.
+    pub fn set_transform_mode(&mut self, mode: u8) {
+        let mode = mode.min(2);
+        let Some(t) = self.transform.as_ref() else { return };
+        if t.mode == mode {
+            return;
+        }
+        let cur = self.transform_corners(t);
+        let bounds = t.bounds;
+        let Some(t) = self.transform.as_mut() else { return };
+        if mode == 0 {
+            let cxm = (cur[0].0 + cur[1].0 + cur[2].0 + cur[3].0) * 0.25;
+            let cym = (cur[0].1 + cur[1].1 + cur[2].1 + cur[3].1) * 0.25;
+            let txv = cur[1].0 - cur[0].0;
+            let tyv = cur[1].1 - cur[0].1;
+            let lx = cur[3].0 - cur[0].0;
+            let ly = cur[3].1 - cur[0].1;
+            let bw = ((bounds.2 - bounds.0) as f32).max(0.5);
+            let bh = ((bounds.3 - bounds.1) as f32).max(0.5);
+            let angle = tyv.atan2(txv);
+            let sx = txv.hypot(tyv) / bw;
+            let mut sy = lx.hypot(ly) / bh;
+            if txv * ly - tyv * lx < 0.0 {
+                sy = -sy;
+            }
+            t.angle = angle;
+            t.sx = sx.max(0.02);
+            t.sy = if sy.abs() < 0.02 { 0.02 } else { sy };
+            t.tx = cxm - (bounds.0 + bounds.2) * 0.5;
+            t.ty = cym - (bounds.1 + bounds.3) * 0.5;
+            t.mode = 0;
+        } else {
+            t.quad = cur;
+            t.mode = mode;
+        }
+        t.dirty = true;
+        self.apply_transform_preview();
+    }
+
     /// Screen-space handle positions of the transform box: ids 2..5 corners (TL, TR, BR, BL),
     /// 6..9 edges (T, R, B, L), 10 rotate. (id 1 = interior move, tested separately.)
+    /// In 透视 / 自定义 modes only the 4 free corners, the rotate knob and the interior exist.
     pub fn transform_handle_points(&self, canvas: Rect) -> Vec<(u8, Pos2)> {
         let Some(t) = self.transform.as_ref() else { return Vec::new() };
+        if t.mode != 0 {
+            let q = t.quad;
+            let mut v: Vec<(u8, Pos2)> = Vec::new();
+            for i in 0..4 {
+                v.push((2 + i as u8, self.doc_to_screen(canvas, q[i].0, q[i].1)));
+            }
+            // rotate knob above the middle of the top edge
+            let mt = ((q[0].0 + q[1].0) * 0.5, (q[0].1 + q[1].1) * 0.5);
+            let cx = (q[0].0 + q[1].0 + q[2].0 + q[3].0) * 0.25;
+            let cy = (q[0].1 + q[1].1 + q[2].1 + q[3].1) * 0.25;
+            let dx = mt.0 - cx;
+            let dy = mt.1 - cy;
+            let len = dx.hypot(dy).max(0.001);
+            let rot_extra = 30.0 / self.zoom.max(0.05);
+            v.push((10, self.doc_to_screen(canvas, mt.0 + dx / len * rot_extra, mt.1 + dy / len * rot_extra)));
+            return v;
+        }
         let c0x = (t.bounds.0 + t.bounds.2) * 0.5 + t.tx;
         let c0y = (t.bounds.1 + t.bounds.3) * 0.5 + t.ty;
         let hw = (t.bounds.2 - t.bounds.0) * 0.5 * t.sx.abs();
@@ -2631,6 +2894,21 @@ impl SketchApp {
             if p.distance(hp) <= 11.0 {
                 return Some(id);
             }
+        }
+        if t.mode != 0 {
+            // interior test: inside the quad (ray cast on the 4 edges)
+            let q = t.quad;
+            let mut inside = false;
+            let mut j = 3usize;
+            for i in 0..4 {
+                let (xi, yi) = q[i];
+                let (xj, yj) = q[j];
+                if ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi + 1e-9) + xi) {
+                    inside = !inside;
+                }
+                j = i;
+            }
+            return if inside { Some(1) } else { None };
         }
         let c0x = (t.bounds.0 + t.bounds.2) * 0.5 + t.tx;
         let c0y = (t.bounds.1 + t.bounds.3) * 0.5 + t.ty;
@@ -2691,42 +2969,83 @@ impl SketchApp {
             base_sy: 1.0,
             base_angle: 0.0,
             dirty: false,
+            mode: 0,
+            quad: [
+                (bounds.0, bounds.1),
+                (bounds.2, bounds.1),
+                (bounds.2, bounds.3),
+                (bounds.0, bounds.3),
+            ],
+            base_quad: [
+                (bounds.0, bounds.1),
+                (bounds.2, bounds.1),
+                (bounds.2, bounds.3),
+                (bounds.0, bounds.3),
+            ],
+            last_bbox: None,
         });
+        // Cut the moving pixels out of the base right away and paint the identity frame, so the
+        // first preview frame only has to restore / repaint its own small AABB.
+        if let Some(t) = self.transform.as_ref() {
+            let layer = &mut self.doc.layers[t.layer];
+            if t.src_mask.is_some() {
+                crate::tools::restore_layer_rect(&mut layer.px, w, h, &t.before, t.src_mask.as_deref(), (0, 0, w, h));
+            } else {
+                layer.px.fill(0);
+            }
+        }
+        self.apply_transform_preview();
         ctx.request_repaint();
     }
 
-    /// Render the current transform box parameters onto the layer (from the untouched `before` pixels).
+    /// Render the current transform box parameters onto the layer (from the untouched `before`
+    /// pixels). Performance: only the destination AABB is recomputed, the previous preview frame
+    /// is restored in place (no whole-layer copy) and only the union of both regions is marked
+    /// dirty, so the texture upload per pointer move is tiny even on large documents.
     pub fn apply_transform_preview(&mut self) {
         let w = self.doc.width;
         let h = self.doc.height;
-        let (layer_idx, bounds, tx, ty, sx, sy, angle, len_ok) = match &self.transform {
-            Some(t) => (t.layer, t.bounds, t.tx, t.ty, t.sx, t.sy, t.angle, t.before.len() == w * h * 4),
-            None => return,
-        };
-        if !len_ok || layer_idx >= self.doc.layers.len() {
+        let Some(mut t) = self.transform.take() else { return };
+        if t.layer >= self.doc.layers.len() || t.before.len() != w * h * 4 || t.src.len() != w * h * 4 {
             self.transform = None;
             return;
         }
-        let done = {
-            let t = self.transform.as_ref().unwrap();
-            let layer = &mut self.doc.layers[layer_idx];
-            crate::tools::transform_layer(
-                &mut layer.px,
-                w,
-                h,
-                &t.before,
-                &t.src,
-                t.src_mask.as_deref(),
-                bounds,
-                tx,
-                ty,
-                sx,
-                sy,
-                angle,
-            )
+        let prev = t.last_bbox;
+        let new_bbox = {
+            let layer = &mut self.doc.layers[t.layer];
+            // 1) restore the region painted by the previous frame to the untouched base
+            if let Some(p) = prev {
+                crate::tools::restore_layer_rect(&mut layer.px, w, h, &t.before, t.src_mask.as_deref(), p);
+            }
+            // 2) paint the new frame
+            if t.mode == 0 {
+                crate::tools::blit_affine(&mut layer.px, w, h, &t.src, t.src_mask.as_deref(), t.bounds, t.tx, t.ty, t.sx, t.sy, t.angle)
+            } else {
+                crate::tools::blit_quad(&mut layer.px, w, h, &t.src, t.src_mask.as_deref(), t.bounds, &t.quad, t.mode == 1)
+            }
         };
-        let _ = done;
-        self.mark_full_dirty();
+        let nb = new_bbox.map(|b| {
+            (
+                b.0.saturating_sub(1).min(w),
+                b.1.saturating_sub(1).min(h),
+                (b.2 + 1).min(w),
+                (b.3 + 1).min(h),
+            )
+        });
+        let mut dirty: Option<(usize, usize, usize, usize)> = nb;
+        if let Some(p) = prev {
+            dirty = Some(match dirty {
+                None => p,
+                Some(d) => (d.0.min(p.0), d.1.min(p.1), d.2.max(p.2), d.3.max(p.3)),
+            });
+        }
+        if let Some(d) = dirty {
+            if d.2 > d.0 && d.3 > d.1 {
+                self.mark_dirty(d);
+            }
+        }
+        t.last_bbox = nb;
+        self.transform = Some(t);
     }
 
     fn transform_pointer_down(&mut self, x: f32, y: f32) {
@@ -2739,12 +3058,51 @@ impl SketchApp {
             t.base_sx = t.sx;
             t.base_sy = t.sy;
             t.base_angle = t.angle;
+            t.base_quad = t.quad;
         }
     }
 
     fn transform_pointer_move(&mut self, x: f32, y: f32) {
-        let Some(h) = self.transform.as_ref().map(|t| t.drag) else { return };
+        let Some((h, mode)) = self.transform.as_ref().map(|t| (t.drag, t.mode)) else { return };
         if h == 0 {
+            return;
+        }
+        if mode != 0 {
+            // ---- 透视 / 自定义四角模式 ----
+            let Some(t) = self.transform.as_mut() else { return };
+            let dx = x - t.drag_start.0;
+            let dy = y - t.drag_start.1;
+            let base = t.base_quad;
+            let cen = |q: &[(f32, f32); 4]| -> (f32, f32) {
+                ((q[0].0 + q[1].0 + q[2].0 + q[3].0) * 0.25, (q[0].1 + q[1].1 + q[2].1 + q[3].1) * 0.25)
+            };
+            match h {
+                2..=5 => {
+                    let i = (h - 2) as usize;
+                    t.quad = base;
+                    t.quad[i] = (base[i].0 + dx, base[i].1 + dy);
+                }
+                1 => {
+                    for i in 0..4 {
+                        t.quad[i] = (base[i].0 + dx, base[i].1 + dy);
+                    }
+                }
+                10 => {
+                    let (cx, cy) = cen(&base);
+                    let a0 = (t.drag_start.1 - cy).atan2(t.drag_start.0 - cx);
+                    let a1 = (y - cy).atan2(x - cx);
+                    let ang = a1 - a0;
+                    let (sn, cs) = ang.sin_cos();
+                    for i in 0..4 {
+                        let vx = base[i].0 - cx;
+                        let vy = base[i].1 - cy;
+                        t.quad[i] = (cx + vx * cs - vy * sn, cy + vx * sn + vy * cs);
+                    }
+                }
+                _ => {}
+            }
+            t.dirty = true;
+            self.apply_transform_preview();
             return;
         }
         {
@@ -2802,7 +3160,12 @@ impl SketchApp {
     pub fn commit_transform(&mut self, ctx: &egui::Context) {
         let Some(t) = self.transform.take() else { return };
         if t.layer < self.doc.layers.len() && self.doc.layers[t.layer].px.len() == t.before.len() {
-            let moved = t.tx != 0.0 || t.ty != 0.0 || (t.sx - 1.0).abs() > 1e-4 || (t.sy - 1.0).abs() > 1e-4 || t.angle.abs() > 1e-4;
+            let init = [(t.bounds.0, t.bounds.1), (t.bounds.2, t.bounds.1), (t.bounds.2, t.bounds.3), (t.bounds.0, t.bounds.3)];
+            let quad_moved = t.mode != 0
+                && (0..4).any(|i| {
+                    (t.quad[i].0 - init[i].0).abs() > 0.01 || (t.quad[i].1 - init[i].1).abs() > 0.01
+                });
+            let moved = t.tx != 0.0 || t.ty != 0.0 || (t.sx - 1.0).abs() > 1e-4 || (t.sy - 1.0).abs() > 1e-4 || t.angle.abs() > 1e-4 || quad_moved;
             if moved {
                 let before = t.before.clone();
                 self.history.record_layer_change(t.layer, &before, &mut self.doc);
@@ -2826,10 +3189,22 @@ impl SketchApp {
         self.toast(ctx, "已取消变换 — 图层恢复原样");
     }
 
-    /// Flip the transform box horizontally / vertically.
+    /// Flip the transform box horizontally / vertically (also works in 透视 / 自定义 modes).
     pub fn flip_transform(&mut self, horizontal: bool) {
         if let Some(t) = self.transform.as_mut() {
-            if horizontal {
+            if t.mode != 0 {
+                let q = t.quad;
+                let cx = (q[0].0 + q[1].0 + q[2].0 + q[3].0) * 0.25;
+                let cy = (q[0].1 + q[1].1 + q[2].1 + q[3].1) * 0.25;
+                if horizontal {
+                    // mirror left-right and swap the corner order so TL stays TL
+                    let m = |p: (f32, f32)| (2.0 * cx - p.0, p.1);
+                    t.quad = [m(q[1]), m(q[0]), m(q[3]), m(q[2])];
+                } else {
+                    let m = |p: (f32, f32)| (p.0, 2.0 * cy - p.1);
+                    t.quad = [m(q[3]), m(q[2]), m(q[1]), m(q[0])];
+                }
+            } else if horizontal {
                 t.sx = -t.sx;
             } else {
                 t.sy = -t.sy;
@@ -3071,35 +3446,134 @@ impl SketchApp {
         }
     }
 
-    /// Execute one of the 8 expanded Puck ring slots.
+    /// Execute one of the 8 expanded Puck ring slots using the user's 环形菜单 bindings.
     pub fn run_ring_action(&mut self, ctx: &egui::Context, i: usize) {
-        match i {
-            0 => self.toggle_ruler(ctx),
-            1 => self.toggle_ellipse_guide(ctx),
-            2 => {
+        let slots = crate::ring::normalize_ring_slots(self.ring_slots.clone());
+        let cmd = slots.get(i).map(|s| s.cmd.clone()).unwrap_or_else(|| "none".into());
+        self.run_ring_cmd(ctx, &cmd);
+    }
+
+    /// Run a ring-menu command by id (also used by the preferences test button).
+    pub fn run_ring_cmd(&mut self, ctx: &egui::Context, cmd: &str) {
+        match cmd {
+            "ruler" => self.toggle_ruler(ctx),
+            "ellipse" => self.toggle_ellipse_guide(ctx),
+            "layers" => {
                 self.show_layers = !self.show_layers;
                 let msg = if self.show_layers { "图层面板" } else { "图层面板已关闭" };
                 self.toast(ctx, msg);
             }
-            3 => {
+            "sym_x" => {
                 self.toggle_sym(2);
                 let on = self.sym_mode == 2;
                 self.toast(ctx, if on { "X 对称已开启（上下镜像）" } else { "对称已关闭" });
             }
-            4 => {
+            "sym_y" => {
                 self.toggle_sym(1);
                 let on = self.sym_mode == 1;
                 self.toast(ctx, if on { "Y 对称已开启（左右镜像）" } else { "对称已关闭" });
             }
-            5 => {
+            "sym_off" => {
+                if self.sym_mode != 0 {
+                    let m = self.sym_mode;
+                    self.toggle_sym(m);
+                }
+                self.toast(ctx, "对称已关闭");
+            }
+            "actual" => {
                 self.actual_size();
                 self.toast(ctx, "实际大小（100%）");
             }
-            6 => self.toggle_nav_puck(ctx),
-            _ => {
+            "nav_puck" => self.toggle_nav_puck(ctx),
+            "fit" => {
                 let c = self.last_canvas;
                 self.fit_view(c);
                 self.toast(ctx, "适合窗口");
+            }
+            "zoom_in" => {
+                self.apply_zoom_action(2);
+                self.toast(ctx, format!("放大 {:.0}%", self.zoom * 100.0));
+            }
+            "zoom_out" => {
+                self.apply_zoom_action(3);
+                self.toast(ctx, format!("缩小 {:.0}%", self.zoom * 100.0));
+            }
+            "rot_left" => {
+                self.rotate_view_left(ctx);
+                self.toast(ctx, format!("画布左旋 {:.0}°", self.view_rot.to_degrees()));
+            }
+            "rot_right" => {
+                self.rotate_view_right(ctx);
+                self.toast(ctx, format!("画布右旋 {:.0}°", self.view_rot.to_degrees()));
+            }
+            "hide_ui" => {
+                self.ui_hidden = !self.ui_hidden;
+                let msg = if self.ui_hidden { "面板已隐藏 — 按 T 恢复" } else { "面板已恢复" };
+                self.toast(ctx, msg);
+            }
+            "fullscreen" => self.toggle_fullscreen(ctx),
+            "undo" => self.undo(),
+            "redo" => self.redo(),
+            "save" => {
+                if let Some(p) = self.doc.file.clone() {
+                    self.save_project_path(ctx, &p);
+                } else {
+                    self.dialog = Some(self.make_dialog_now(DialogKind::SaveProject));
+                }
+            }
+            "save_as" => self.dialog = Some(self.make_dialog_now(DialogKind::SaveProject)),
+            "export_png" => self.dialog = Some(self.make_dialog_now(DialogKind::ExportPng)),
+            "export_tiff" => self.dialog = Some(self.make_dialog_now(DialogKind::ExportTiff)),
+            "open_image" => self.dialog = Some(self.make_dialog_now(DialogKind::OpenImage)),
+            "open_project" => self.dialog = Some(self.make_dialog_now(DialogKind::OpenProject)),
+            "new_doc" => self.open_new_doc_dialog(),
+            "cut" => self.cut_selection(ctx),
+            "copy" => self.copy_selection(ctx),
+            "copy_merged" => self.copy_merged(ctx),
+            "paste" => self.paste_clipboard(ctx),
+            "clear" => self.delete_selection(ctx),
+            "select_all" => self.select_all(ctx),
+            "deselect" => self.clear_selection(),
+            "invert_sel" => self.invert_selection(ctx),
+            "flip_h" => self.transform_selection(ctx, TransformKind::FlipH),
+            "flip_v" => self.transform_selection(ctx, TransformKind::FlipV),
+            "rot_cw" => self.transform_selection(ctx, TransformKind::Rotate90Cw),
+            "rot_ccw" => self.transform_selection(ctx, TransformKind::Rotate90Ccw),
+            "tool_brush" => {
+                if let Some(i) = self.presets.iter().position(|p| p.params.blend == crate::brush::DabBlend::Paint) {
+                    self.pick_brush_preset(i);
+                }
+            }
+            "tool_eraser" => {
+                if let Some(i) = self.presets.iter().position(|p| p.params.blend == crate::brush::DabBlend::Erase) {
+                    self.pick_brush_preset(i);
+                } else {
+                    self.set_tool(Tool::Eraser);
+                }
+            }
+            "tool_lasso_fill" => self.set_tool(Tool::LassoFill),
+            "tool_bucket" => self.set_tool(Tool::Bucket),
+            "tool_transform" => self.set_tool(Tool::Move),
+            "tool_gradient" => self.set_tool(Tool::Gradient),
+            "tool_text" => self.set_tool(Tool::Text),
+            "brush_picker" => {
+                self.show_brush_library = false;
+                self.show_brush_picker = true;
+            }
+            "brush_library" => {
+                self.show_brush_picker = false;
+                self.brush_tab = 0;
+                self.show_brush_library = true;
+            }
+            "color_editor" => self.show_color_editor = true,
+            "gradient_editor" => {
+                self.set_tool(Tool::Gradient);
+                self.ensure_gradient_session(ctx);
+                self.show_gradient_editor = true;
+            }
+            "prefs" => self.show_prefs = true,
+            _ => {
+                self.toast(ctx, "该环形菜单槽位尚未绑定命令（可在 首选项 ▸ 环形菜单 中设置）");
             }
         }
     }
@@ -3407,8 +3881,12 @@ impl SketchApp {
         // A pen barrel button (Windows WM_POINTER / Linux evdev) synthesises a right-click; while
         // the eraser (pen tail / eraser button) is active right-clicks never open menus.
         let pen_right_held = crate::tablet::pen_right_held();
-        let secondary_pressed = (secondary_pressed || self.pen_right_latch) && !self.pen_eraser_active;
-        let secondary_down = secondary_down || pen_right_held;
+        // The pen's synthetic right-click press is a ONE-SHOT edge: consume the latch here.
+        // (Leaving it set made `secondary_pressed` true on every following frame — the ring was
+        // reopened and dismissed each frame, which flashed the whole canvas and froze the UI.)
+        let pen_right_pressed = std::mem::take(&mut self.pen_right_latch);
+        let secondary_pressed = (secondary_pressed || pen_right_pressed) && !self.pen_eraser_active;
+        let secondary_down = secondary_down || (pen_right_held && !self.pen_eraser_active);
         let extra_pressed = ctx.input(|i| {
             i.pointer.button_pressed(egui::PointerButton::Extra1) || i.pointer.button_pressed(egui::PointerButton::Extra2)
         });
@@ -3433,23 +3911,36 @@ impl SketchApp {
             let mut ring = self.puck_ring.take().unwrap();
             let mouse = pointer.unwrap_or(ring.center);
             let held = if ring.via_primary { primary_down } else { secondary_down };
+            let old_hover = ring.hover;
             ring.hover = ring_hit(ring.center, mouse);
+            // Repaint only when the hovered slot changes. Requesting a repaint on every frame
+            // while the wheel is open keeps the whole canvas redrawing at full rate (flicker).
+            let hover_changed = old_hover != ring.hover;
             if ring.sec_armed {
-                // Opened by a right-press on a Puck. While the right button is still down we keep
-                // tracking the pointer: releasing over a slot runs it (press-drag-release), but
-                // releasing in the middle does NOT close the wheel — it stays open like a click
-                // menu so a plain right-click works too.
+                // Opened by a right-press / pen side button / long press. Drag to a slot and
+                // release to run it; a tap with the pen tip or left mouse button also runs the
+                // hovered slot. Releasing in the middle leaves the wheel open (sticky).
+                if primary_pressed {
+                    ring.sec_armed = false;
+                    if let Some(i) = ring.hover {
+                        self.run_ring_action(ctx, i);
+                    } else {
+                        self.puck_ring = Some(ring);
+                    }
+                    return;
+                }
                 if secondary_released || !secondary_down {
                     ring.sec_armed = false;
                     if let Some(i) = ring.hover {
                         self.run_ring_action(ctx, i);
                     } else {
                         self.puck_ring = Some(ring);
-                        ctx.request_repaint();
                     }
                 } else {
                     self.puck_ring = Some(ring);
-                    ctx.request_repaint();
+                    if hover_changed {
+                        ctx.request_repaint();
+                    }
                 }
                 return;
             }
@@ -3464,15 +3955,17 @@ impl SketchApp {
                     // right click / Esc dismisses
                 } else {
                     self.puck_ring = Some(ring);
-                    ctx.request_repaint();
+                    if hover_changed {
+                        ctx.request_repaint();
+                    }
                 }
                 return;
             }
             if held {
                 self.puck_ring = Some(ring);
-                // Keep frames coming while the ring is held so hover feedback stays live even
-                // when the pointer does not move (otherwise the ring can look stuck/unresponsive).
-                ctx.request_repaint();
+                if hover_changed {
+                    ctx.request_repaint();
+                }
             } else if let Some(i) = ring.hover {
                 self.run_ring_action(ctx, i);
             }
@@ -3505,7 +3998,6 @@ impl SketchApp {
                         }
                     } else {
                         self.marking = Some(mm);
-                        ctx.request_repaint();
                     }
                     return;
                 }
@@ -3525,7 +4017,6 @@ impl SketchApp {
                     self.force_repaint = true;
                 } else {
                     self.marking = Some(mm);
-                    ctx.request_repaint();
                 }
                 return;
             }
@@ -4429,7 +4920,7 @@ impl SketchApp {
         };
         // Ruler / Ellipse guide snapping applies to every freehand painting tool and the line tool.
         let (x, y) = match self.tool {
-            Tool::Brush | Tool::Eraser | Tool::Smudge | Tool::Line | Tool::LassoFill => self.constrain_point(x, y),
+            Tool::Brush | Tool::Eraser | Tool::Smudge | Tool::Line => self.constrain_point(x, y),
             _ => (x, y),
         };
         self.drag_start = Some((x, y));
@@ -4451,6 +4942,9 @@ impl SketchApp {
                 stroke.set_pressure_response(smin, amin);
                 stroke.set_sym_mode(self.sym_mode_brush());
                 stroke.set_pressure(self.effective_pressure());
+                let (tilt_v, tilt_d) = self.effective_tilt();
+                stroke.set_tilt(tilt_v, tilt_d);
+                stroke.set_zoom(self.zoom);
                 if self.tool == Tool::Brush {
                     if let Some(st) = self.presets.get(self.brush_idx).and_then(|p| p.stamp.clone()) {
                         stroke.set_stamp(Some(st));
@@ -4618,6 +5112,7 @@ impl SketchApp {
             self.drag_current = Some((x, y));
         }
         let press = self.effective_pressure();
+        let (tilt_v, tilt_d) = self.effective_tilt();
         if self.stroke.is_some() {
             let speed = self.sample_pointer_speed(ctx, x, y);
             let (x, y) = self.constrain_point(x, y);
@@ -4636,6 +5131,7 @@ impl SketchApp {
                     s.bbox = None;
                     s.set_pressure(press);
                     s.set_speed(speed);
+                    s.set_tilt(tilt_v, tilt_d);
                     s.begin(layer, &ctxd, self.stroke_origin.0, self.stroke_origin.1);
                     s.to(layer, &ctxd, x, y);
                     s.finish(layer, &ctxd);
@@ -4646,6 +5142,7 @@ impl SketchApp {
             } else if let Some(s) = &mut self.stroke {
                 s.set_pressure(press);
                 s.set_speed(speed);
+                s.set_tilt(tilt_v, tilt_d);
                 // Weighted-window stabilizer (SAI2/CSP style): the pen follows a weighted average
                 // of the last N raw samples; the tail is caught up smoothly at release.
                 let (tx, ty) = match self.stroke_stab.as_mut() {
@@ -4664,8 +5161,9 @@ impl SketchApp {
         }
         // Collect freehand loop points for the Lasso / LassoFill tools.
         if matches!(self.drag_tool, Some(Tool::Lasso) | Some(Tool::LassoFill)) {
-            let (lx0, ly0) = self.constrain_point(x, y);
-            let (lx0, ly0) = if self.drag_tool == Some(Tool::LassoFill) { (lx0, ly0) } else { (x, y) };
+            // Freehand loops are never snapped to a guide: the shape being enclosed is what the
+            // user traces around, so the live preview and the final fill match the drag exactly.
+            let (lx0, ly0) = (x, y);
             if let Some(&(lx, ly)) = self.lasso_pts.last() {
                 if (lx - lx0).powi(2) + (ly - ly0).powi(2) > 4.0 {
                     self.lasso_pts.push((lx0, ly0));
@@ -5331,6 +5829,8 @@ impl SketchApp {
             Ok(list) => {
                 let mut added = 0usize;
                 let mut stamped = 0usize;
+                let mut approx = 0usize;
+                let mut first_group: Option<String> = None;
                 for b in list {
                     if self.presets.len() >= 256 {
                         break;
@@ -5345,17 +5845,32 @@ impl SketchApp {
                     if b.stamp.is_some() {
                         stamped += 1;
                     }
-                    let mut preset = crate::brush::BrushPreset::new(&name, crate::brush::IMPORTED_GROUP, b.params);
+                    if b.approximated {
+                        approx += 1;
+                    }
+                    let group = if b.group.trim().is_empty() {
+                        crate::brush::IMPORTED_GROUP.to_string()
+                    } else {
+                        b.group.trim().to_string()
+                    };
+                    if first_group.is_none() {
+                        first_group = Some(group.clone());
+                    }
+                    let mut preset = crate::brush::BrushPreset::new(&name, &group, b.params);
                     preset.builtin = false;
                     preset.stamp = b.stamp;
                     self.presets.push(preset);
                     added += 1;
                 }
-                if let Some(gi) = crate::brush::preset_groups().iter().position(|g| *g == crate::brush::IMPORTED_GROUP) {
+                // Switch the library to the group the imported brushes landed in.
+                let target = first_group.unwrap_or_else(|| crate::brush::IMPORTED_GROUP.to_string());
+                let groups = crate::brush::preset_groups_with(&self.presets);
+                if let Some(gi) = groups.iter().position(|g| g == &target) {
                     self.lib_group = gi;
                 }
                 let fname = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                self.toast(ctx, format!("已从 {fname} 导入 {added} 支画笔（其中 {stamped} 支带笔尖图案）"));
+                let approx_note = if approx > 0 { format!("，其中 {approx} 支（模糊/锐化）为近似实现") } else { String::new() };
+                self.toast(ctx, format!("已从 {fname} 导入 {added} 支画笔（{stamped} 支带笔尖图案{approx_note}）"));
                 added > 0
             }
             Err(e) => {
@@ -5515,6 +6030,12 @@ impl SketchApp {
 }
 
 impl eframe::App for SketchApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.screenshot_path.is_none() {
+            crate::brushstore::save(&self.presets);
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Pen side buttons / eraser + long-press detector (round-12)
         self.begin_frame_tablet(ctx);
@@ -5551,10 +6072,12 @@ impl eframe::App for SketchApp {
                 self.ui_canvas(ui, ctx);
             });
 
+        self.tick_continuous_stroke(ctx);
         self.ui_windows(ctx);
         self.ui_overlays_foreground(ctx);
         self.ui_toolbar_floating(ctx);
         self.flush_settings(ctx);
+        self.autosave_brushes(ctx);
 
         if self.force_repaint {
             self.force_repaint = false;

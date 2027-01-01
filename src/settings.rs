@@ -53,6 +53,9 @@ pub struct Settings {
     pub pen_eraser_auto: bool,
     /// 长按 0.5 秒作为右键（无侧键时打开 Puck 环 / 图层轮盘）。
     pub long_press_menu: bool,
+    // ---- round-13: customisable ring menu (首选项 ▸ 环形菜单) ----
+    /// 8 slots of the expanded Puck ring: command id + icon id each.
+    pub ring_slots: Vec<crate::ring::RingSlot>,
 }
 
 impl Default for Settings {
@@ -82,6 +85,7 @@ impl Default for Settings {
             pen_side2: 1,
             pen_eraser_auto: true,
             long_press_menu: true,
+            ring_slots: crate::ring::default_ring_slots(),
         }
     }
 }
@@ -95,6 +99,7 @@ impl Settings {
         self.brush_panel_mode = self.brush_panel_mode.min(1);
         self.pen_side1 = self.pen_side1.min(2);
         self.pen_side2 = self.pen_side2.min(2);
+        self.ring_slots = crate::ring::normalize_ring_slots(std::mem::take(&mut self.ring_slots));
         self
     }
 

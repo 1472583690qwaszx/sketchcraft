@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 pub const AUTOSAVE_NAME: &str = "autosave.skcraft";
 pub const RECENT_NAME: &str = "recent.json";
+pub const BRUSHES_NAME: &str = "brushes.json";
 pub const MAX_RECENT: usize = 8;
 
 /// Directory that holds Sketchcraft's own data (autosave, recent list, settings).
@@ -46,6 +47,11 @@ pub fn recent_path() -> Option<PathBuf> {
 
 pub fn settings_path() -> Option<PathBuf> {
     Some(data_dir()?.join(crate::settings::SETTINGS_NAME))
+}
+
+/// User brush library (imported / new presets, built-in overrides, deletions).
+pub fn brushes_path() -> Option<PathBuf> {
+    Some(data_dir()?.join(BRUSHES_NAME))
 }
 
 /// Delete the autosave snapshot (called after a real save or when the user discards it).

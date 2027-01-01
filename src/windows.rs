@@ -55,6 +55,288 @@ fn slider_row(
     ui.end_row();
 }
 
+/// CSP-style pressure curve editor: draws the pressure input → output curve and lets the user
+/// drag vertically to change the response exponent (up = harder start, down = softer start).
+fn pressure_curve_widget(ui: &mut egui::Ui, curve: &mut f32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(132.0, 64.0), egui::Sense::click_and_drag());
+    let p = ui.painter().clone();
+    p.rect_filled(rect, 4.0, Color32::WHITE);
+    p.rect_stroke(rect, 4.0, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    let inner = rect.shrink(6.0);
+    // grid: 4x4
+    for k in 1..4 {
+        let t = k as f32 / 4.0;
+        let x = inner.left() + inner.width() * t;
+        let y = inner.top() + inner.height() * t;
+        p.line_segment([Pos2::new(x, inner.top()), Pos2::new(x, inner.bottom())], Stroke::new(0.6, Color32::from_rgb(0xE3, 0xE6, 0xEA)));
+        p.line_segment([Pos2::new(inner.left(), y), Pos2::new(inner.right(), y)], Stroke::new(0.6, Color32::from_rgb(0xE3, 0xE6, 0xEA)));
+    }
+    // diagonal reference (linear 1:1)
+    p.line_segment([inner.left_bottom(), inner.right_top()], Stroke::new(0.8, Color32::from_rgb(0xC8, 0xCC, 0xD2)));
+    // curve
+    let pts: Vec<Pos2> = (0..=40)
+        .map(|i| {
+            let t = i as f32 / 40.0;
+            let y = t.clamp(0.0, 1.0).powf(curve.clamp(0.25, 4.0));
+            Pos2::new(inner.left() + inner.width() * t, inner.bottom() - inner.height() * y)
+        })
+        .collect();
+    p.add(egui::Shape::line(pts, Stroke::new(1.8, Color32::from_rgb(0x2E, 0x7C, 0xD6))));
+    let mut changed = false;
+    if resp.clicked() || resp.dragged() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let t = ((pos.y - inner.top()) / inner.height()).clamp(0.0, 1.0);
+            let v = 4.0f32.powf(1.0 - 2.0 * t);
+            let v = (v * 100.0).round() / 100.0;
+            if (v - *curve).abs() > 0.005 {
+                *curve = v;
+                changed = true;
+            }
+        }
+    }
+    resp.on_hover_text("笔压曲线：横向 = 输入笔压（左轻右重），纵向 = 输出强度（下小上大）。上下拖动调整曲线弯曲程度。");
+    changed
+}
+
+
+// ---------------- round-14: CSP 控制源 (影响源) ----------------
+
+const SRC_GLYPHS: [&str; 4] = ["笔", "倾", "速", "随"];
+
+/// Hover text listing the sources bound to `ch`.
+fn dyn_tip(name: &str, ch: &crate::dynamics::DynChannel) -> String {
+    use crate::dynamics::{SRC_HAS_MAX, SRC_NAMES};
+    if !ch.any_on() {
+        return format!("{name}：控制源未设置。点击打开 CSP 控制源设置（笔压 / 倾斜 / 速度 / 随机）");
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for s in 0..4 {
+        if ch.on[s] {
+            let mut t = format!("{}(最小{:.0}%", SRC_NAMES[s], ch.min[s] * 100.0);
+            if SRC_HAS_MAX[s] {
+                t.push_str(&format!(" 最大{:.0}%", ch.max[s] * 100.0));
+            }
+            t.push(')');
+            parts.push(t);
+        }
+    }
+    format!("{name} 控制源：{} —— 点击编辑曲线", parts.join(" · "))
+}
+
+/// CSP-style 控制源 button (a tiny response-curve glyph). Filled when any source is bound.
+fn ctrl_button(ui: &mut Ui, mask: u8) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(26.0, 18.0), Sense::click());
+    let p = ui.painter().clone();
+    let active = mask != 0;
+    let bg = if active {
+        ACCENT
+    } else if resp.hovered() {
+        Color32::from_rgb(0xE6, 0xEB, 0xF3)
+    } else {
+        Color32::from_rgb(0xF3, 0xF5, 0xF8)
+    };
+    p.rect_filled(rect, 3.0, bg);
+    p.rect_stroke(rect, 3.0, Stroke::new(1.0, if active { ACCENT } else { BORDER }), StrokeKind::Inside);
+    let col = if active { Color32::WHITE } else { Color32::from_rgb(0x3C, 0x45, 0x50) };
+    let r = rect.shrink2(Vec2::new(5.0, 4.5));
+    let pts = vec![
+        Pos2::new(r.left(), r.bottom() - r.height() * 0.10),
+        Pos2::new(r.left() + r.width() * 0.30, r.bottom() - r.height() * 0.14),
+        Pos2::new(r.left() + r.width() * 0.62, r.bottom() - r.height() * 0.52),
+        Pos2::new(r.right(), r.top() + r.height() * 0.08),
+    ];
+    p.add(egui::Shape::line(pts, Stroke::new(1.4, col)));
+    if active {
+        p.circle_filled(Pos2::new(rect.right() - 3.5, rect.top() + 3.5), 1.8, Color32::WHITE);
+    }
+    resp
+}
+
+/// A parameter row with a 控制源 button next to the label. Returns true when the button was clicked.
+#[allow(clippy::too_many_arguments)]
+fn slider_row_ctrl(
+    ui: &mut Ui,
+    label: &str,
+    tip: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    log: bool,
+    changed: &mut bool,
+    ch: &crate::dynamics::DynChannel,
+    chan_name: &str,
+) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(label).size(11.0).color(TEXT)).on_hover_text(tip);
+        if ctrl_button(ui, ch.mask()).on_hover_text(dyn_tip(chan_name, ch)).clicked() {
+            clicked = true;
+        }
+    });
+    let mut slider = egui::Slider::new(value, range).show_value(true).clamp_to_range(true);
+    if log {
+        slider = slider.logarithmic(true);
+    }
+    if ui.add(slider).on_hover_text(tip).changed() {
+        *changed = true;
+    }
+    ui.end_row();
+    clicked
+}
+
+/// A legacy slider row that is greyed out (with a hint) once a 控制源 channel takes it over.
+#[allow(clippy::too_many_arguments)]
+fn legacy_slider_row(
+    ui: &mut Ui,
+    label: &str,
+    tip: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    log: bool,
+    changed: &mut bool,
+    locked: bool,
+) {
+    if locked {
+        ui.label(egui::RichText::new(label).size(11.0).color(MUTED))
+            .on_hover_text("该参数已由「控制源设置」接管：点击参数行的曲线按钮编辑，或在控制源设置里取消全部控制源后恢复此处。");
+        ui.label(egui::RichText::new("已由控制源接管").size(10.0).color(MUTED));
+        ui.end_row();
+    } else {
+        slider_row(ui, label, tip, value, range, log, changed);
+    }
+}
+
+/// One CSP-style response graph (笔压 / 倾斜 / 速度) in the 控制源设置 dialog.
+/// Click on empty space adds a point, dragging moves it, dragging it out of the graph deletes it
+/// (endpoints stay pinned to x = 0 / 1). Disabled sources are drawn grey and cannot be edited.
+fn dyn_curve_graph(
+    ui: &mut Ui,
+    src: usize,
+    curve: &mut crate::dynamics::Curve,
+    on: bool,
+    drag: &mut Option<(usize, usize)>,
+    size: Vec2,
+) {
+    use crate::dynamics::{MAX_POINTS, SRC_AXIS_LABELS};
+    // Use click_and_drag so the graph area captures the pointer itself; otherwise the
+    // surrounding window would treat a press-drag inside the graph as a window drag.
+    let (rect, _resp) = ui.allocate_exact_size(size, if on { Sense::click_and_drag() } else { Sense::hover() });
+    let p = ui.painter().clone();
+    let plot = Rect::from_min_max(
+        Pos2::new(rect.left() + 32.0, rect.top() + 6.0),
+        Pos2::new(rect.right() - 4.0, rect.bottom() - 22.0),
+    );
+    p.rect_filled(plot, 3.0, if on { Color32::WHITE } else { Color32::from_rgb(0xF4, 0xF6, 0xF8) });
+    p.rect_stroke(plot, 3.0, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    // 4 × 4 grid
+    for k in 1..4 {
+        let t = k as f32 / 4.0;
+        let gx = plot.left() + plot.width() * t;
+        let gy = plot.top() + plot.height() * t;
+        let gc = Color32::from_rgb(0xE8, 0xEB, 0xEF);
+        p.line_segment([Pos2::new(gx, plot.top()), Pos2::new(gx, plot.bottom())], Stroke::new(0.6, gc));
+        p.line_segment([Pos2::new(plot.left(), gy), Pos2::new(plot.right(), gy)], Stroke::new(0.6, gc));
+    }
+    // axis captions
+    let small = FontId::proportional(8.5);
+    p.text(Pos2::new(plot.left() - 4.0, plot.top()), Align2::RIGHT_TOP, "100%", small.clone(), MUTED);
+    p.text(Pos2::new(plot.left() - 4.0, plot.center().y), Align2::RIGHT_CENTER, "输出", small.clone(), MUTED);
+    p.text(Pos2::new(plot.left() - 4.0, plot.bottom()), Align2::RIGHT_BOTTOM, "0%", small.clone(), MUTED);
+    let labels = SRC_AXIS_LABELS[src];
+    p.text(Pos2::new(plot.left(), plot.bottom() + 3.0), Align2::LEFT_TOP, labels[0], small.clone(), MUTED);
+    p.text(Pos2::new(plot.center().x, plot.bottom() + 3.0), Align2::CENTER_TOP, labels[1], small.clone(), MUTED);
+    p.text(Pos2::new(plot.right(), plot.bottom() + 3.0), Align2::RIGHT_TOP, labels[2], small.clone(), MUTED);
+
+    let to_screen = |x: f32, y: f32| {
+        Pos2::new(
+            plot.left() + plot.width() * x.clamp(0.0, 1.0),
+            plot.bottom() - plot.height() * y.clamp(0.0, 1.0),
+        )
+    };
+    let line_col = if on { Color32::from_rgb(0x2E, 0x7C, 0xD6) } else { Color32::from_rgb(0xB6, 0xBC, 0xC4) };
+    let pts: Vec<Pos2> = (0..=48)
+        .map(|i| {
+            let t = i as f32 / 48.0;
+            to_screen(t, curve.eval(t))
+        })
+        .collect();
+    p.add(egui::Shape::line(pts, Stroke::new(if on { 2.0 } else { 1.3 }, line_col)));
+
+    // ---- interaction: only for an enabled source ----
+    if on {
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        let any_pressed = ui.input(|i| i.pointer.any_pressed());
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+        if any_pressed && pointer.map_or(false, |pos| plot.expand(6.0).contains(pos)) {
+            if let Some(pos) = pointer {
+                // grab the nearest point (within 10 px), otherwise add a new one here
+                let mut hit: Option<usize> = None;
+                let mut best = 10.0f32;
+                for i in 0..curve.len() {
+                    if let Some(pt) = curve.point(i) {
+                        let d = to_screen(pt.x, pt.y).distance(pos);
+                        if d <= best {
+                            best = d;
+                            hit = Some(i);
+                        }
+                    }
+                }
+                let idx = match hit {
+                    Some(i) => Some(i),
+                    None => {
+                        let x = ((pos.x - plot.left()) / plot.width()).clamp(0.0, 1.0);
+                        let y = ((plot.bottom() - pos.y) / plot.height()).clamp(0.0, 1.0);
+                        if curve.len() >= MAX_POINTS {
+                            None
+                        } else {
+                            curve.add_point(x, y)
+                        }
+                    }
+                };
+                if let Some(i) = idx {
+                    *drag = Some((src, i));
+                }
+            }
+        }
+        if let Some((ds, di)) = *drag {
+            if ds == src {
+                if primary_down {
+                    if let Some(pos) = pointer {
+                        if !rect.expand(16.0).contains(pos) {
+                            // dragged outside the graph → delete the point (CSP behaviour)
+                            if curve.remove_point(di) {
+                                ui.ctx().request_repaint();
+                            }
+                            *drag = None;
+                        } else {
+                            let x = ((pos.x - plot.left()) / plot.width()).clamp(0.0, 1.0);
+                            let y = ((plot.bottom() - pos.y) / plot.height()).clamp(0.0, 1.0);
+                            curve.set_point(di, x, y);
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                } else {
+                    *drag = None;
+                }
+            }
+        }
+    } else if drag.map_or(false, |(ds, _)| ds == src) {
+        *drag = None;
+    }
+
+    // control points on top
+    let n = curve.len();
+    for i in 0..n {
+        if let Some(pt) = curve.point(i) {
+            let sp = to_screen(pt.x, pt.y);
+            let dragging = drag.map_or(false, |(ds, di)| ds == src && di == i);
+            let r = if dragging { 4.5 } else { 3.5 };
+            let boxr = Rect::from_center_size(sp, Vec2::splat(r * 2.0));
+            p.rect_filled(boxr, 1.0, if dragging { line_col } else { Color32::WHITE });
+            p.rect_stroke(boxr, 1.0, Stroke::new(1.2, line_col), StrokeKind::Inside);
+        }
+    }
+}
+
 impl SketchApp {
     pub fn ui_windows(&mut self, ctx: &egui::Context) {
         self.win_recover(ctx);
@@ -62,6 +344,7 @@ impl SketchApp {
         self.win_layer_editor(ctx);
         self.win_brush_picker(ctx);
         self.win_brush_library(ctx);
+        self.win_dyn_editor(ctx);
         self.win_gradient_editor(ctx);
         self.win_new_doc(ctx);
         self.win_color_editor(ctx);
@@ -222,7 +505,7 @@ impl SketchApp {
     // ---------------- Brush Library ----------------
 
     /// Select a brush preset and switch the tool to match its blend mode.
-    fn pick_brush_preset(&mut self, i: usize) {
+    pub fn pick_brush_preset(&mut self, i: usize) {
         if i >= self.presets.len() {
             return;
         }
@@ -233,8 +516,9 @@ impl SketchApp {
             crate::brush::DabBlend::Paint => Tool::Brush,
         };
         self.crop_rect = None;
-        let g = self.presets[i].group;
-        if let Some(gi) = crate::brush::preset_groups().iter().position(|x| *x == g) {
+        let g = self.presets[i].group.clone();
+        let groups = crate::brush::preset_groups_with(&self.presets);
+        if let Some(gi) = groups.iter().position(|x| x == &g) {
             self.lib_group = gi;
         }
     }
@@ -298,8 +582,9 @@ impl SketchApp {
                             .width(180.0)
                             .selected_text(format!("{} · {}", self.presets[idx].group, self.presets[idx].name))
                             .show_ui(ui, |ui| {
-                                for gi in 0..crate::brush::preset_groups().len() {
-                                    let g = crate::brush::preset_groups()[gi];
+                                let groups = crate::brush::preset_groups_with(&self.presets);
+                                for gi in 0..groups.len() {
+                                    let g = groups[gi].as_str();
                                     ui.label(egui::RichText::new(g).size(10.0).color(MUTED));
                                     for i in 0..self.presets.len() {
                                         if self.presets[i].group != g {
@@ -470,8 +755,9 @@ impl SketchApp {
                                 .width(170.0)
                                 .selected_text(format!("{} · {}", group_name, name))
                                 .show_ui(ui, |ui| {
-                                    for gi in 0..crate::brush::preset_groups().len() {
-                                        let g = crate::brush::preset_groups()[gi];
+                                    let groups = crate::brush::preset_groups_with(&self.presets);
+                                    for gi in 0..groups.len() {
+                                        let g = groups[gi].as_str();
                                         ui.label(egui::RichText::new(g).size(10.0).color(MUTED));
                                         for i in 0..self.presets.len() {
                                             if self.presets[i].group == g
@@ -515,6 +801,7 @@ impl SketchApp {
                     ui.add_space(2.0);
 
                     let mut changed = false;
+                    let mut open_dyn: Option<usize> = None;
                     let mut params = self.presets[idx].params.clone();
                     let global_smin = self.pressure_min_size;
                     let global_amin = self.pressure_min_opacity;
@@ -529,33 +816,83 @@ impl SketchApp {
                                 // ---- 基本：压力 / 笔触 / 笔锋 / 动态 ----
                                 section_title(ui, "压力", "笔压 → 大小 / 不透明度（轻压 = 最轻触时的值）");
                                 egui::Grid::new("g_press").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
-                                    slider_row(ui, "大小（重压）", "重压时的笔尖直径（像素）", &mut params.size, 1.0..=400.0, true, &mut changed);
-                                    let mut light_px = (params.size * light_frac).max(0.1);
-                                    ui.label(egui::RichText::new("大小（轻压）").size(11.0).color(TEXT)).on_hover_text("轻压时的笔尖直径；拖动会改变此画笔的压感范围");
-                                    let r = ui.add(egui::Slider::new(&mut light_px, 0.1..=params.size.max(0.2)).show_value(true).clamp_to_range(true)).on_hover_text("轻压时的笔尖直径（像素）");
-                                    if r.changed() {
-                                        params.pressure_size_min = (light_px / params.size.max(0.1)).clamp(0.02, 1.0);
+                                    if slider_row_ctrl(ui, "大小（重压）", "重压时的笔尖直径（像素）", &mut params.size, 1.0..=400.0, true, &mut changed, &params.dyns.size, "笔刷尺寸") {
+                                        open_dyn = Some(crate::dynamics::CH_SIZE);
+                                    }
+                                    if params.dyns.size.any_on() {
+                                        ui.label(egui::RichText::new("大小（轻压）").size(11.0).color(MUTED)).on_hover_text("已由「笔刷尺寸」控制源设置接管");
+                                        ui.label(egui::RichText::new("由控制源设置接管").size(10.0).color(MUTED));
+                                        ui.end_row();
+                                    } else {
+                                        let mut light_px = (params.size * light_frac).max(0.1);
+                                        ui.label(egui::RichText::new("大小（轻压）").size(11.0).color(TEXT)).on_hover_text("轻压时的笔尖直径；拖动会改变此画笔的压感范围");
+                                        let r = ui.add(egui::Slider::new(&mut light_px, 0.1..=params.size.max(0.2)).show_value(true).clamp_to_range(true)).on_hover_text("轻压时的笔尖直径（像素）");
+                                        if r.changed() {
+                                            params.pressure_size_min = (light_px / params.size.max(0.1)).clamp(0.02, 1.0);
+                                            changed = true;
+                                        }
+                                        ui.end_row();
+                                    }
+                                    if slider_row_ctrl(ui, "不透明度（重压）", "重压时的最大覆盖浓度", &mut params.opacity, 0.01..=1.0, false, &mut changed, &params.dyns.opacity, "不透明度") {
+                                        open_dyn = Some(crate::dynamics::CH_OPACITY);
+                                    }
+                                    if params.dyns.opacity.any_on() {
+                                        ui.label(egui::RichText::new("不透明度（轻压）").size(11.0).color(MUTED)).on_hover_text("已由「不透明度」控制源设置接管");
+                                        ui.label(egui::RichText::new("由控制源设置接管").size(10.0).color(MUTED));
+                                        ui.end_row();
+                                    } else {
+                                        let mut light_a = (params.opacity * alpha_frac).clamp(0.01, 1.0);
+                                        ui.label(egui::RichText::new("不透明度（轻压）").size(11.0).color(TEXT)).on_hover_text("轻压时的覆盖浓度");
+                                        let r = ui.add(egui::Slider::new(&mut light_a, 0.01..=1.0).show_value(true).clamp_to_range(true)).on_hover_text("轻压时的不透明度");
+                                        if r.changed() {
+                                            params.pressure_alpha_min = (light_a / params.opacity.max(0.01)).clamp(0.02, 1.0);
+                                            changed = true;
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    if ui.checkbox(&mut params.screen_size, "以画面尺寸指定").on_hover_text("CSP：尺寸随画布缩放变化，在屏幕上看起来始终一样粗").changed() {
                                         changed = true;
                                     }
-                                    ui.end_row();
-                                    slider_row(ui, "不透明度（重压）", "重压时的最大覆盖浓度", &mut params.opacity, 0.01..=1.0, false, &mut changed);
-                                    let mut light_a = (params.opacity * alpha_frac).clamp(0.01, 1.0);
-                                    ui.label(egui::RichText::new("不透明度（轻压）").size(11.0).color(TEXT)).on_hover_text("轻压时的覆盖浓度");
-                                    let r = ui.add(egui::Slider::new(&mut light_a, 0.01..=1.0).show_value(true).clamp_to_range(true)).on_hover_text("轻压时的不透明度");
-                                    if r.changed() {
-                                        params.pressure_alpha_min = (light_a / params.opacity.max(0.01)).clamp(0.02, 1.0);
+                                    if ui.checkbox(&mut params.min_one_px, "最低 1 像素").on_hover_text("CSP：笔压很轻时也至少保留 1 像素，防止线条断开").changed() {
                                         changed = true;
                                     }
-                                    ui.end_row();
                                 });
                                 section_title(ui, "笔触", "间距 · 流量 · 软硬 · 混色");
                                 egui::Grid::new("g_stroke").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
-                                    slider_row(ui, "间距", "落点间距占笔尖直径的比例（越小越连续）", &mut params.spacing, 0.02..=0.8, true, &mut changed);
-                                    slider_row(ui, "流量", "每个笔尖落点的颜料量，低流量可叠涂", &mut params.flow, 0.01..=1.0, false, &mut changed);
+                                    slider_row(ui, "间距", "落点间距占笔尖直径的比例（越小越连续）", &mut params.spacing, 0.02..=2.0, true, &mut changed);
+                                    if slider_row_ctrl(ui, "笔刷浓度", "CSP 笔刷浓度：每个笔尖落点的颜料量（原「流量」），低浓度可叠涂", &mut params.flow, 0.01..=1.0, false, &mut changed, &params.dyns.density, "笔刷浓度") {
+                                        open_dyn = Some(crate::dynamics::CH_DENSITY);
+                                    }
                                     slider_row(ui, "硬度", "笔尖边缘羽化（1 = 实边）", &mut params.hardness, 0.0..=1.0, false, &mut changed);
-                                    slider_row(ui, "混色", "与画布底色渗合（SAI 混色 / CSP 混色）", &mut params.mix, 0.0..=0.95, false, &mut changed);
+                                    slider_row(ui, "消除锯齿", "CSP 消除锯齿：固定像素宽度的边缘羽化，与笔刷大小无关", &mut params.antialias, 0.0..=1.0, false, &mut changed);
+                                    if slider_row_ctrl(ui, "混色（颜料量）", "CSP 混色 / 颜料量：与画布底色的 RGB 混合比例", &mut params.mix, 0.0..=0.95, false, &mut changed, &params.dyns.mix, "混色") {
+                                        open_dyn = Some(crate::dynamics::CH_MIX);
+                                    }
+                                    slider_row(ui, "颜料浓度", "CSP 颜料浓度：在空白处保持半透明、在已有颜色上正常覆盖", &mut params.mix_density, 0.0..=1.0, false, &mut changed);
                                     if params.blend == crate::brush::DabBlend::Smudge {
                                         slider_row(ui, "涂抹强度", "拖动颜料的力度", &mut params.smear, 0.05..=1.0, false, &mut changed);
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new("笔尖形状").size(11.0).color(TEXT)).on_hover_text("CSP 笔刷前端形状");
+                                    let prev = params.tip_shape;
+                                    egui::ComboBox::from_id_salt("brush_tip_shape")
+                                        .selected_text(match params.tip_shape {
+                                            1 => "方形",
+                                            2 => "毛刷（粗糙边缘）",
+                                            3 => "喷枪（柔边）",
+                                            _ => "圆形",
+                                        })
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut params.tip_shape, 0, "圆形");
+                                            ui.selectable_value(&mut params.tip_shape, 1, "方形");
+                                            ui.selectable_value(&mut params.tip_shape, 2, "毛刷（粗糙边缘）");
+                                            ui.selectable_value(&mut params.tip_shape, 3, "喷枪（柔边）");
+                                        });
+                                    if prev != params.tip_shape {
+                                        changed = true;
                                     }
                                 });
                                 section_title(ui, "笔锋与形状", "起笔收尖 · 收笔收尖 · 扁平笔尖");
@@ -563,30 +900,117 @@ impl SketchApp {
                                     slider_row(ui, "起笔收尖", "落笔时由细到粗的过渡长度", &mut params.taper_in, 0.0..=1.0, false, &mut changed);
                                     slider_row(ui, "收笔收尖", "松笔前沿真实路径平滑收细成尖", &mut params.taper_out, 0.0..=1.0, false, &mut changed);
                                     slider_row(ui, "圆度", "1 = 圆形笔尖，越小越扁（马克笔 / 书法笔）", &mut params.roundness, 0.08..=1.0, false, &mut changed);
-                                    slider_row(ui, "角度（°）", "扁平笔尖的倾斜角", &mut params.angle, -90.0..=90.0, false, &mut changed);
+                                    if slider_row_ctrl(ui, "角度（°）", "扁平笔尖的倾斜角（-180° ~ 180°）", &mut params.angle, -180.0..=180.0, false, &mut changed, &params.dyns.angle, "笔尖角度") {
+                                        open_dyn = Some(crate::dynamics::CH_ANGLE);
+                                    }
                                     slider_row(ui, "角度跟随", "笔尖方向跟随笔画方向旋转（书法 / 排线）", &mut params.angle_follow, 0.0..=1.0, false, &mut changed);
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new("旋转动态").size(10.0).color(MUTED));
+                                        let cur = match params.rotation_motion {
+                                            1 => "随笔画方向",
+                                            2 => "随笔杆倾斜",
+                                            _ => "固定角度",
+                                        };
+                                        egui::ComboBox::from_id_salt("g_rot_motion")
+                                            .width(104.0)
+                                            .selected_text(cur)
+                                            .show_ui(ui, |ui| {
+                                                if ui.selectable_value(&mut params.rotation_motion, 0, "固定角度").changed() {
+                                                    changed = true;
+                                                }
+                                                if ui.selectable_value(&mut params.rotation_motion, 1, "随笔画方向").changed() {
+                                                    changed = true;
+                                                }
+                                                if ui.selectable_value(&mut params.rotation_motion, 2, "随笔杆倾斜").changed() {
+                                                    changed = true;
+                                                }
+                                            });
+                                    });
+                                    slider_row(ui, "倾斜灵敏度", "旋转动态为「随笔杆倾斜」时笔尖偏转的跟随强度（Sketchbook tiltFactor）", &mut params.tilt_factor, 0.25..=4.0, false, &mut changed);
                                 });
                                 section_title(ui, "动态", "随机变化，避免机械感");
                                 egui::Grid::new("g_dyn2").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
                                     slider_row(ui, "尺寸抖动", "每个落点随机缩小", &mut params.size_jitter, 0.0..=1.0, false, &mut changed);
                                     slider_row(ui, "流量抖动", "每个落点的颜料量随机变化", &mut params.flow_jitter, 0.0..=1.0, false, &mut changed);
                                     slider_row(ui, "角度抖动", "扁平笔尖随机旋转", &mut params.angle_jitter, 0.0..=1.0, false, &mut changed);
-                                    slider_row(ui, "散布", "落点偏离笔路径的距离（喷雾 / 点绘）", &mut params.scatter, 0.0..=1.0, false, &mut changed);
+                                    if slider_row_ctrl(ui, "散布", "落点偏离笔路径的距离（喷雾 / 点绘）", &mut params.scatter, 0.0..=1.0, false, &mut changed, &params.dyns.scatter, "散布") {
+                                        open_dyn = Some(crate::dynamics::CH_SCATTER);
+                                    }
                                 });
                             } else {
                                 // ---- 高级：压感强度 / 速度 / 颗粒 / 颜色 / 收尖曲线 / 稳定器 ----
-                                section_title(ui, "压力响应强度", "0 = 此画笔忽略笔压，1 = 完整响应");
+                                let lock_size = params.dyns.size.any_on();
+                                let lock_opacity = params.dyns.opacity.any_on();
+                                let lock_pressure = lock_size || lock_opacity;
+                                section_title(ui, "笔压与曲线", "CSP 笔压曲线：横向 = 输入笔压，纵向 = 输出强度");
+                                if lock_pressure {
+                                    ui.label(
+                                        egui::RichText::new("笔压响应已由「控制源设置」接管 —— 点击基本页「大小（重压）/ 不透明度（重压）」右侧的曲线按钮，可编辑多点笔压曲线与最小值。")
+                                            .size(10.0)
+                                            .color(MUTED),
+                                    );
+                                } else {
+                                    ui.horizontal(|ui| {
+                                        if pressure_curve_widget(ui, &mut params.pressure_curve) {
+                                            changed = true;
+                                        }
+                                        ui.vertical(|ui| {
+                                            ui.label(egui::RichText::new(format!("笔压曲线指数 {:.2}", params.pressure_curve)).size(11.0).color(TEXT));
+                                            ui.label(egui::RichText::new("1.00 = 线性\n< 1 起笔更软（轻压即显）\n> 1 起笔更硬（需重压）").size(9.5).color(MUTED));
+                                            if ui.small_button("重置曲线").clicked() {
+                                                params.pressure_curve = 1.0;
+                                                changed = true;
+                                            }
+                                        });
+                                    });
+                                }
                                 egui::Grid::new("g_adv_press").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
-                                    slider_row(ui, "压力 → 大小", "笔压对直径的影响强度", &mut params.pressure_size, 0.0..=1.0, false, &mut changed);
-                                    slider_row(ui, "压力 → 不透明度", "笔压对浓度的影响强度", &mut params.pressure_opacity, 0.0..=1.0, false, &mut changed);
-                                    slider_row(ui, "压力大小下限", "此画笔轻压时的最小直径比例（0 = 跟随首选项）", &mut params.pressure_size_min, 0.0..=1.0, false, &mut changed);
-                                    slider_row(ui, "压力浓度下限", "此画笔轻压时的最小不透明度比例（0 = 跟随首选项）", &mut params.pressure_alpha_min, 0.0..=1.0, false, &mut changed);
+                                    legacy_slider_row(ui, "压力 → 大小", "笔压对直径的影响强度", &mut params.pressure_size, 0.0..=1.0, false, &mut changed, lock_size);
+                                    legacy_slider_row(ui, "压力 → 不透明度", "笔压对浓度的影响强度", &mut params.pressure_opacity, 0.0..=1.0, false, &mut changed, lock_opacity);
+                                    legacy_slider_row(ui, "压力大小下限", "此画笔轻压时的最小直径比例（0 = 跟随首选项）", &mut params.pressure_size_min, 0.0..=1.0, false, &mut changed, lock_size);
+                                    legacy_slider_row(ui, "压力浓度下限", "此画笔轻压时的最小不透明度比例（0 = 跟随首选项）", &mut params.pressure_alpha_min, 0.0..=1.0, false, &mut changed, lock_opacity);
                                 });
                                 section_title(ui, "速度动态", "CSP 风格速度调制：快速运笔时收细 / 变淡");
                                 egui::Grid::new("g_speed").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
-                                    slider_row(ui, "速度 → 大小", "越快越细（最多 60%）", &mut params.speed_size, 0.0..=1.0, false, &mut changed);
-                                    slider_row(ui, "速度 → 不透明度", "越快越淡（最多 70%）", &mut params.speed_opacity, 0.0..=1.0, false, &mut changed);
+                                    legacy_slider_row(ui, "速度 → 大小", "越快越细（最多 60%）", &mut params.speed_size, 0.0..=1.0, false, &mut changed, lock_size);
+                                    legacy_slider_row(ui, "速度 → 不透明度", "越快越淡（最多 70%）", &mut params.speed_opacity, 0.0..=1.0, false, &mut changed, lock_opacity);
+                                    slider_row(ui, "速度补偿", "CSP 速度值的环境补偿：缩放速度输入（<1 更易达到高速，>1 需更快运笔才判定为高速）", &mut params.speed_scale, 0.25..=4.0, false, &mut changed);
                                     slider_row(ui, "笔迹平滑", "稳定器：手抖修正，越大滞后越明显", &mut params.stabilizer, 0.0..=0.95, false, &mut changed);
+                                });
+                                if ui
+                                    .checkbox(&mut params.density_by_spacing, "依间距调整笔刷浓度")
+                                    .on_hover_text("CSP：落点重叠时不会超出设定的笔刷浓度（关闭时越密越浓）")
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                                section_title(ui, "笔画与散布", "CSP 连续喷绘 · 散布方向");
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .checkbox(&mut params.continuous, "连续喷绘")
+                                        .on_hover_text("CSP：按住笔尖停在原处时持续落点（喷枪式叠加）")
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                    ui.label(egui::RichText::new("散布方向").size(11.0).color(TEXT)).on_hover_text("CSP 散布效果：粒子散开的方向");
+                                    let prev = params.scatter_dir;
+                                    egui::ComboBox::from_id_salt("scatter_dir")
+                                        .selected_text(match params.scatter_dir {
+                                            1 => "水平",
+                                            2 => "垂直",
+                                            3 => "沿笔画方向",
+                                            _ => "随机（圆形）",
+                                        })
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut params.scatter_dir, 0, "随机（圆形）");
+                                            ui.selectable_value(&mut params.scatter_dir, 1, "水平");
+                                            ui.selectable_value(&mut params.scatter_dir, 2, "垂直");
+                                            ui.selectable_value(&mut params.scatter_dir, 3, "沿笔画方向");
+                                        });
+                                    if prev != params.scatter_dir {
+                                        changed = true;
+                                    }
                                 });
                                 section_title(ui, "笔尖质感", "颗粒 · 笔锋曲线");
                                 ui.horizontal(|ui| {
@@ -624,6 +1048,7 @@ impl SketchApp {
                                             1 => "正片叠底",
                                             2 => "滤色",
                                             3 => "叠加",
+                                            4 => "加算（线性减淡）",
                                             _ => "正常",
                                         })
                                         .show_ui(ui, |ui| {
@@ -631,11 +1056,22 @@ impl SketchApp {
                                             ui.selectable_value(&mut params.blend_mode, 1, "正片叠底");
                                             ui.selectable_value(&mut params.blend_mode, 2, "滤色");
                                             ui.selectable_value(&mut params.blend_mode, 3, "叠加");
+                                            ui.selectable_value(&mut params.blend_mode, 4, "加算（线性减淡）");
                                         });
                                     if prev != params.blend_mode {
                                         changed = true;
                                     }
                                     ui.label(egui::RichText::new("落点会与该处已有颜色按此模式合成").size(9.5).color(MUTED));
+                                });
+                                section_title(ui, "颜色变化", "CSP 颜色变化：每个落点随机改变色相 / 饱和度 / 亮度");
+                                egui::Grid::new("g_color_jit").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                                    slider_row(ui, "色相变化", "色相随机偏移（绕色环），适合彩色铅笔 / 水彩颗粒", &mut params.hue_jitter, 0.0..=1.0, false, &mut changed);
+                                    slider_row(ui, "饱和度变化", "饱和度随机增减", &mut params.sat_jitter, 0.0..=1.0, false, &mut changed);
+                                    slider_row(ui, "亮度变化", "亮度随机增减", &mut params.bright_jitter, 0.0..=1.0, false, &mut changed);
+                                });
+                                section_title(ui, "水彩边界", "CSP 水彩边界：沿笔画边缘形成更明显的深色边界");
+                                egui::Grid::new("g_wcedge").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                                    slider_row(ui, "水彩边界强度", "0 = 关闭；越大边缘越深、越明显", &mut params.watercolor_edge, 0.0..=1.0, false, &mut changed);
                                 });
                             }
                             ui.add_space(4.0);
@@ -649,10 +1085,17 @@ impl SketchApp {
                         self.presets[idx].params = params.clamped();
                         self.refresh_preview(ctx, idx);
                     }
+                    if let Some(ch) = open_dyn {
+                        if changed {
+                            self.presets[idx].params = params.clamped();
+                        }
+                        self.open_dyn_editor(ch);
+                    }
                 } else {
                     // ================= 画笔库 =================
                     let mut quick_pick: Option<usize> = None;
-                    let group = crate::brush::preset_groups()[self.lib_group.min(crate::brush::preset_groups().len() - 1)];
+                    let groups = crate::brush::preset_groups_with(&self.presets);
+                    let group = groups[self.lib_group.min(groups.len() - 1)].clone();
                     // header: preview + name + actions
                     ui.horizontal(|ui| {
                         let (pr, _) = ui.allocate_exact_size(Vec2::new(96.0, 62.0), Sense::hover());
@@ -681,8 +1124,8 @@ impl SketchApp {
                     });
                     ui.add_space(3.0);
                     ui.horizontal(|ui| {
-                        for (gi, g) in crate::brush::preset_groups().iter().enumerate() {
-                            if ui.selectable_label(self.lib_group == gi, *g).clicked() {
+                        for (gi, g) in groups.iter().enumerate() {
+                            if ui.selectable_label(self.lib_group == gi, g.as_str()).clicked() {
                                 self.lib_group = gi;
                             }
                         }
@@ -1417,8 +1860,19 @@ impl SketchApp {
 
     fn win_prefs(&mut self, ctx: &egui::Context) {
         let mut open = self.show_prefs;
-        egui::Window::new("首选项").open(&mut open).default_size([430.0, 620.0]).resizable(false).show(ctx, |ui| {
+        if open && self.ring_edit.is_none() {
+            self.ring_slots = crate::ring::normalize_ring_slots(std::mem::take(&mut self.ring_slots));
+            self.ring_edit = Some(self.ring_slots.clone());
+        }
+        egui::Window::new("首选项").open(&mut open).default_size([460.0, 640.0]).resizable(false).show(ctx, |ui| {
+            // Tabs like the original: 常规 / 环形菜单 (the ring menu wheel is fully customisable).
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.prefs_tab, 0, egui::RichText::new("常规").size(13.0).strong());
+                ui.selectable_value(&mut self.prefs_tab, 1, egui::RichText::new("环形菜单").size(13.0).strong());
+            });
+            ui.separator();
             egui::ScrollArea::vertical().max_height(560.0).auto_shrink([false, false]).show(ui, |ui| {
+            if self.prefs_tab == 0 {
             ui.label(egui::RichText::new("工具").size(12.0).strong().color(TEXT));
             ui.add_space(2.0);
             ui.horizontal(|ui| {
@@ -1503,10 +1957,25 @@ impl SketchApp {
                     .size(9.5)
                     .color(MUTED),
             );
+            let tilt_status = match crate::tablet::device_tilt() {
+                Some((tx, ty)) => format!("倾斜：实时（X {:.0}°，Y {:.0}°）", tx, ty),
+                None => "倾斜：未检测到倾斜数据（鼠标 / 无倾斜笔 = 垂直）。".to_string(),
+            };
+            ui.label(egui::RichText::new(tilt_status).size(10.5).color(if crate::tablet::tilt_seen() { ACCENT } else { MUTED }));
+            ui.label(
+                egui::RichText::new("倾斜（CSP 控制源「倾斜」）：Linux 读取 evdev 的 ABS_TILT_X / ABS_TILT_Y；Windows 读取 WM_POINTER 的 tiltX / tiltY（度）。")
+                    .size(9.5)
+                    .color(MUTED),
+            );
             ui.horizontal(|ui| {
                 ui.label("测试压力（鼠标绘制，0 表示关闭）");
                 pchanged |= ui.add(egui::Slider::new(&mut self.sim_pressure, 0.0..=1.0)).changed();
                 ui.label(if self.sim_pressure > 0.001 { format!("{:.0}%", self.sim_pressure * 100.0) } else { "关闭".into() });
+            });
+            ui.horizontal(|ui| {
+                ui.label("测试倾斜（垂直度，0 表示关闭）");
+                pchanged |= ui.add(egui::Slider::new(&mut self.sim_tilt, 0.0..=1.0)).changed();
+                ui.label(if self.sim_tilt > 0.001 { format!("{:.0}% 垂直", self.sim_tilt * 100.0) } else { "关闭".into() });
             });
             if pchanged {
                 self.mark_settings_dirty();
@@ -1613,11 +2082,180 @@ Shift + 拖动：画直线  ·  在画布上点右键：Lagoon 环形菜单  · 
 Ctrl+Z / Ctrl+Y：撤销 / 重做  ·  Ctrl+A 全选  ·  Ctrl+Shift+I 反选  ·  Ctrl+D 取消选择  ·  C：裁剪
 Ctrl+S 保存  ·  Ctrl+Shift+S 导出 PNG  ·  Ctrl+, 首选项  ·  Enter 应用裁剪  ·  Esc 取消
 拖动 ⋮⋮ 握柄 / Lagoon 空心区域可调整组件布局  ·  右键图层和画笔可打开菜单").size(10.0).color(MUTED));
+            } else {
+                self.ui_prefs_ring_tab(ui);
+            }
             });
         });
         if !open {
             self.show_prefs = false;
+            self.ring_edit = None;
         }
+    }
+
+    /// 首选项 ▸ 环形菜单: 8-slot layout selector, icon palette and command list.
+    fn ui_prefs_ring_tab(&mut self, ui: &mut egui::Ui) {
+        self.ring_slots = crate::ring::normalize_ring_slots(std::mem::take(&mut self.ring_slots));
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_prefs = false;
+            self.ring_edit = None;
+            return;
+        }
+        // `ring_sel` lives in ring_edit's companion: reuse the first element of the pair list.
+        // (selected slot index stored in `prefs_ring_sel` below.)
+        let mut sel = self.prefs_ring_sel.min(7);
+        ui.label(
+            egui::RichText::new("环形菜单（Puck 展开环）：在画布上右键 / 长按画笔圆盘、颜色圆盘或 Lagoon 菜单图标，或按触控笔侧键时弹出。点击下方 8 个位置之一选中，再从「图标」与「命令列表」中为它指定外观与功能。")
+                .size(10.0)
+                .color(MUTED),
+        );
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            // ---------- left: 8-position layout selector ----------
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new("选择菜单位置：").size(12.0).strong().color(TEXT));
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(232.0, 232.0), egui::Sense::click());
+                let c = rect.center();
+                let p = ui.painter().clone();
+                p.circle_stroke(c, 86.0, Stroke::new(1.0, Color32::from_rgb(0xC8, 0xCC, 0xD2)));
+                p.circle_filled(c, 16.0, Color32::from_rgb(0xE9, 0xEB, 0xEE));
+                p.circle_stroke(c, 16.0, Stroke::new(1.0, Color32::from_rgb(0xB8, 0xBC, 0xC2)));
+                p.text(c, Align2::CENTER_CENTER, "Puck", FontId::proportional(9.0), MUTED);
+                let mut boxes: Vec<(usize, Rect)> = Vec::new();
+                for i in 0..8 {
+                    let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                    let pos = c + Vec2::new(a.cos(), a.sin()) * 86.0;
+                    let r = Rect::from_center_size(pos, Vec2::splat(42.0));
+                    boxes.push((i, r));
+                }
+                if resp.clicked() {
+                    if let Some(pos) = resp.interact_pointer_pos() {
+                        for (i, r) in &boxes {
+                            if r.contains(pos) {
+                                sel = *i;
+                            }
+                        }
+                    }
+                }
+                for (i, r) in &boxes {
+                    let selected = *i == sel;
+                    let hot = resp.hover_pos().map_or(false, |h| r.contains(h));
+                    let fill = if selected {
+                        Color32::from_rgb(0x3F, 0x8F, 0xD8)
+                    } else if hot {
+                        Color32::from_rgb(0xE6, 0xEE, 0xF7)
+                    } else {
+                        Color32::from_rgb(0xF6, 0xF7, 0xF9)
+                    };
+                    p.rect_filled(r.translate(Vec2::new(0.0, 2.0)), 6.0, Color32::from_black_alpha(30));
+                    p.rect_filled(*r, 6.0, fill);
+                    p.rect_stroke(
+                        *r,
+                        6.0,
+                        Stroke::new(if selected { 2.0 } else { 1.2 }, if selected { Color32::from_rgb(0x1E, 0x5E, 0x9B) } else { Color32::from_rgb(0xA8, 0xAC, 0xB3) }),
+                        StrokeKind::Inside,
+                    );
+                    let slot = &self.ring_slots[*i];
+                    let glyph = crate::ring::slot_glyph(slot);
+                    let ink = if selected { Color32::WHITE } else { Color32::from_rgb(0x2F, 0x33, 0x3A) };
+                    let fs = if glyph.chars().count() > 2 { 11.0 } else { 17.0 };
+                    p.text(r.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(fs), ink);
+                    p.text(
+                        r.right_top() + Vec2::new(-4.0, 2.0),
+                        Align2::RIGHT_TOP,
+                        format!("{}", i + 1),
+                        FontId::proportional(8.0),
+                        ink.gamma_multiply(0.75),
+                    );
+                }
+            });
+            ui.add_space(10.0);
+            // ---------- right: icon palette + selected slot info ----------
+            ui.vertical(|ui| {
+                let slot = self.ring_slots[sel].clone();
+                ui.label(egui::RichText::new(format!("位置 {}：{}", sel + 1, crate::ring::slot_short(&slot))).size(12.0).strong().color(TEXT));
+                ui.horizontal(|ui| {
+                    if ui.button("清除此位置").clicked() {
+                        self.ring_slots[sel] = crate::ring::RingSlot::default();
+                        self.mark_settings_dirty();
+                    }
+                    if ui.button("执行测试").on_hover_text("立即运行这个位置绑定的命令").clicked() {
+                        let cmd = self.ring_slots[sel].cmd.clone();
+                        self.run_ring_cmd(ui.ctx(), &cmd);
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("图标").size(12.0).strong().color(TEXT));
+                egui::ScrollArea::vertical()
+                    .id_salt("ring_icons_scroll")
+                    .max_height(110.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for ic in crate::ring::RING_ICONS {
+                                let selected = self.ring_slots[sel].icon == ic.id;
+                                let btn = egui::Button::new(
+                                    egui::RichText::new(ic.glyph).size(16.0).color(if selected { Color32::WHITE } else { TEXT }),
+                                )
+                                .fill(if selected { Color32::from_rgb(0x3F, 0x8F, 0xD8) } else { Color32::from_rgb(0xF2, 0xF3, 0xF5) })
+                                .min_size(Vec2::new(28.0, 26.0));
+                                if ui.add(btn).on_hover_text(ic.name).clicked() {
+                                    self.ring_slots[sel].icon = ic.id.to_string();
+                                    self.mark_settings_dirty();
+                                }
+                            }
+                        });
+                    });
+            });
+        });
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("命令列表（点击绑定到选中的位置）").size(12.0).strong().color(TEXT));
+        egui::ScrollArea::vertical()
+            .id_salt("ring_cmds_scroll")
+            .max_height(190.0)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for g in crate::ring::RING_GROUPS {
+                    ui.label(egui::RichText::new(format!("▾ {g}")).size(10.5).color(MUTED));
+                    for c in crate::ring::RING_CMDS.iter().filter(|c| c.group == *g) {
+                        let selected = self.ring_slots[sel].cmd == c.id;
+                        let text = if c.key.is_empty() { c.label.to_string() } else { format!("{}    {}", c.label, c.key) };
+                        if ui.selectable_label(selected, egui::RichText::new(text).size(11.5)).clicked() {
+                            let cur_icon = self.ring_slots[sel].icon.clone();
+                            let prev_default = crate::ring::cmd_def(&self.ring_slots[sel].cmd).map(|p| p.icon).unwrap_or("none");
+                            self.ring_slots[sel].cmd = c.id.to_string();
+                            // A freshly bound command adopts its own icon unless the user has
+                            // already picked a distinct custom icon for this slot.
+                            if cur_icon == "none" || cur_icon.is_empty() || cur_icon == prev_default {
+                                self.ring_slots[sel].icon = c.icon.to_string();
+                            }
+                            self.mark_settings_dirty();
+                        }
+                    }
+                }
+            });
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button("重置").on_hover_text("恢复出厂环形菜单布局").clicked() {
+                self.ring_slots = crate::ring::default_ring_slots();
+                self.mark_settings_dirty();
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("确定").clicked() {
+                    self.ring_slots = crate::ring::normalize_ring_slots(std::mem::take(&mut self.ring_slots));
+                    self.ring_edit = None;
+                    self.show_prefs = false;
+                    self.mark_settings_dirty();
+                }
+                if ui.button("取消").clicked() {
+                    if let Some(prev) = self.ring_edit.take() {
+                        self.ring_slots = prev;
+                    }
+                    self.show_prefs = false;
+                }
+            });
+        });
+        self.prefs_ring_sel = sel;
     }
 
     // ---------------- Image Size / Canvas Size dialog ----------------
@@ -1812,6 +2450,177 @@ Ctrl+S 保存  ·  Ctrl+Shift+S 导出 PNG  ·  Ctrl+, 首选项  ·  Enter 应�
     }
 
     // ---------------- Stylus Responsiveness ----------------
+
+    // ---------------- round-14: CSP 控制源设置 dialog ----------------
+
+    fn win_dyn_editor(&mut self, ctx: &egui::Context) {
+        let Some(mut ed) = self.dyn_edit.clone() else { return };
+        use crate::dynamics::{CH_COUNT, CH_DESC, CH_NAMES, Curve, DynChannel, SRC_COUNT, SRC_HAS_MAX, SRC_MAX_LIMIT, SRC_NAMES};
+        if ed.preset >= self.presets.len() {
+            self.dyn_edit = None;
+            return;
+        }
+        let brush_name = self.presets[ed.preset].name.clone();
+        let chan = ed.chan.min(CH_COUNT - 1);
+        let mut open = true;
+        let mut apply = false;
+        let mut cancel = false;
+        let title = format!("{} 控制源设置", CH_NAMES[chan]);
+        egui::Window::new(title)
+            .id(egui::Id::new("sc_dyn_editor"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            // Fixed (non-movable): adding / dragging curve points must never drag the dialog.
+            .movable(false)
+            .default_width(744.0)
+            .show(ctx, |ui| {
+                ui.set_width(744.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("控制 {} 的输入", CH_NAMES[chan])).size(12.5).strong().color(TEXT));
+                    ui.label(egui::RichText::new(format!("· {}", brush_name)).size(10.0).color(MUTED));
+                });
+                ui.label(egui::RichText::new(CH_DESC[chan]).size(10.0).color(MUTED));
+                ui.add_space(6.0);
+
+                let drag = &mut ed.drag;
+                let ch: &mut DynChannel = ed.all.channel_mut(chan);
+
+                // ---- input rows: checkbox · name · 最小值 · 最大值 ----
+                egui::Grid::new("dyn_src_grid").num_columns(4).spacing([12.0, 6.0]).show(ui, |ui| {
+                    for s in 0..SRC_COUNT {
+                        let mut on = ch.on[s];
+                        if ui.checkbox(&mut on, "").on_hover_text("启用此控制源").changed() {
+                            ch.on[s] = on;
+                        }
+                        ui.label(
+                            egui::RichText::new(format!("{}  {}", SRC_GLYPHS[s], SRC_NAMES[s]))
+                                .size(11.5)
+                                .color(if ch.on[s] { TEXT } else { MUTED }),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("最小值").size(10.0).color(if ch.on[s] { TEXT } else { MUTED }));
+                            ui.add_enabled(
+                                ch.on[s],
+                                egui::Slider::new(&mut ch.min[s], 0.0..=1.0)
+                                    .show_value(true)
+                                    .clamp_to_range(true)
+                                    .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                            )
+                            .on_hover_text("输入最小时输出的百分比（CSP：笔刷尺寸 100、最小值 50 → 无笔压时尺寸 50）");
+                        });
+                        if SRC_HAS_MAX[s] {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("最大值").size(10.0).color(if ch.on[s] { TEXT } else { MUTED }));
+                                ui.add_enabled(
+                                    ch.on[s],
+                                    egui::Slider::new(&mut ch.max[s], 0.0..=SRC_MAX_LIMIT[s])
+                                        .show_value(true)
+                                        .clamp_to_range(true)
+                                        .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                                )
+                                .on_hover_text("输入最大时输出的百分比；倾斜 / 速度可超过 100%（CSP 中倾斜最大可让笔刷尺寸大于设定值）");
+                            });
+                        } else {
+                            ui.label(egui::RichText::new("").size(10.0));
+                        }
+                        ui.end_row();
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("多个控制源同时勾选时，各源按乘积叠加。随机源在每个落点取新的随机值。")
+                        .size(9.5)
+                        .color(MUTED),
+                );
+                ui.add_space(6.0);
+                ui.separator();
+
+                // ---- the three response graphs ----
+                ui.horizontal(|ui| {
+                    for s in 0..3 {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("{}设置", SRC_NAMES[s]))
+                                    .size(11.5)
+                                    .strong()
+                                    .color(if ch.on[s] { TEXT } else { MUTED }),
+                            );
+                            dyn_curve_graph(ui, s, &mut ch.curve[s], ch.on[s], drag, Vec2::new(230.0, 196.0));
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add_enabled(ch.on[s], egui::Button::new(egui::RichText::new("还原直线").size(10.0)))
+                                    .on_hover_text("将此曲线恢复为 (0%,0%) → (100%,100%) 的直线")
+                                    .clicked()
+                                {
+                                    ch.curve[s] = Curve::linear();
+                                }
+                                if s == crate::dynamics::SRC_SPEED {
+                                    if ui
+                                        .add_enabled(ch.on[s], egui::Button::new(egui::RichText::new("左上→右下").size(10.0)))
+                                        .on_hover_text("常用速度曲线：静止 100% → 高速 0%（越快越细 / 越淡）")
+                                        .clicked()
+                                    {
+                                        ch.curve[s] = Curve::line(1.0, 0.0);
+                                        if ch.min[s] < 0.05 {
+                                            ch.min[s] = 0.35;
+                                        }
+                                    }
+                                }
+                                if s == crate::dynamics::SRC_TILT {
+                                    if ui
+                                        .add_enabled(ch.on[s], egui::Button::new(egui::RichText::new("水平→粗").size(10.0)))
+                                        .on_hover_text("常用倾斜设置：水平 200% → 垂直 100%（笔越平越粗）；同时把最小/最大值设为 100% / 200%")
+                                        .clicked()
+                                    {
+                                        ch.curve[s] = Curve::line(1.0, 0.0);
+                                        ch.min[s] = 1.0;
+                                        ch.max[s] = 2.0;
+                                    }
+                                }
+                            });
+                        });
+                    }
+                });
+                ui.label(
+                    egui::RichText::new("图表：点击空白添加控制点（最多 16 个）· 拖动移动 · 拖出图表外删除；端点固定在 0% / 100%。未勾选的输入为灰色，无法编辑。")
+                        .size(9.5)
+                        .color(MUTED),
+                );
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new("确定").color(Color32::WHITE)).fill(ACCENT))
+                        .clicked()
+                    {
+                        apply = true;
+                    }
+                    if ui.button("取消").clicked() {
+                        cancel = true;
+                    }
+                    if ui
+                        .button("全部还原为初始值")
+                        .on_hover_text("清除此参数的所有控制源，恢复为无绑定（笔刷回到手动设置）")
+                        .clicked()
+                    {
+                        *ch = DynChannel::default();
+                        *drag = None;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new("CSP「影响源 / 动态设置」").size(9.5).color(MUTED));
+                    });
+                });
+            });
+        if apply {
+            self.dyn_edit = Some(ed);
+            self.apply_dyn_editor(ctx);
+        } else if cancel || !open {
+            self.dyn_edit = None;
+            self.toast(ctx, "已取消控制源设置");
+        } else {
+            self.dyn_edit = Some(ed);
+        }
+    }
 
     fn win_stylus(&mut self, ctx: &egui::Context) {
         if !self.show_stylus {
