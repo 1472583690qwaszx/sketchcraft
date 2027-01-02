@@ -152,7 +152,9 @@ jobs:
             -dname "CN=Sketchcraft CI, O=Sketchcraft, C=CN"
           export CARGO_APK_RELEASE_KEYSTORE="$RUNNER_TEMP/sketchcraft-ci.keystore"
           export CARGO_APK_RELEASE_KEYSTORE_PASSWORD=sketchcraft123
-          cargo apk build --release --locked --lib
+          # NOTE: cargo-apk 0.11 rejects `--locked` / `--lib` is accepted but --locked is not;
+          # Cargo.lock is respected by default for the app crate (no network deps change).
+          cargo apk build --release --lib
 
       - name: Package
         run: |

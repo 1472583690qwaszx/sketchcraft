@@ -3078,6 +3078,7 @@ fn brush_store_base64_and_corrupt_files_are_safe() {
             group: crate::brush::IMPORTED_GROUP.into(),
             params: crate::brush::BrushParams::default(),
             stamp: Some(crate::brushstore::StoredStamp { w: 5, h: 5, data: "AAAA".into() }),
+            source_id: String::new(),
         }],
         overrides: vec![],
         deleted: vec![],
@@ -3106,4 +3107,185 @@ fn brush_params_serde_tolerates_missing_fields() {
     assert_eq!(partial.scatter_dir, 3);
     assert_eq!(partial.opacity, BrushParams::default().opacity);
     assert_eq!(partial.dyns, BrushParams::default().dyns);
+}
+
+// ---------------------------------------------------------------------------
+// round-20: Sketchbook scattered shape airbrush (Custom 10569) + re-import by source id
+// ---------------------------------------------------------------------------
+
+#[test]
+fn skbrushes_scattered_shape_airbrush_maps_stamp_edge() {
+    let xml = r#"<?xml version="1.0"?>
+<brushPresets version="2.0">
+  <group name="G" displayName="T">
+    <brush name="Custom 10569">
+      <strokeParameters spacingBias="0.2" profile="airbrush" hardness="0.1" stampBlendStyle="normal" tiltType="2" rotateToStroke="false"/>
+      <brushParameters minRadius="14.5" maxRadius="35.9" minOpacity="0.01" maxOpacity="1.0" squish="1.0"/>
+      <mediaType value="custom" cmdId="10569"/>
+      <personalized name="自定义画笔" icon="palette_custombrush"/>
+      <customBrush type="shape" textureImageType="shape" name="Paintbrush 2.tif" hardnessEdge="true"/>
+    </brush>
+    <brush name="Hair">
+      <strokeParameters spacingBias="0.1" profile="airbrush" hardness="0.0" stampBlendStyle="smudge"/>
+      <brushParameters minRadius="40.0" maxRadius="40.0" maxOpacity="1.0"/>
+      <mediaType value="Smudge" cmdId="797"/>
+      <personalized name="" icon="Hair"/>
+      <customBrush type="shape" textureImageType="shape" name="web.tif" hardnessEdge="true"/>
+    </brush>
+    <brush name="Custom 10011">
+      <strokeParameters spacingBias="0.3" profile="airbrush" hardness="0.1" stampBlendStyle="normal"/>
+      <brushParameters minRadius="10.0" maxRadius="20.0" maxOpacity="1.0"/>
+      <mediaType value="custom" cmdId="10011"/>
+      <personalized name="纹理喷枪" icon="i"/>
+      <customBrush type="shape" textureImageType="texture" name="designer 13.tif"/>
+    </brush>
+    <brush name="Hard Shape">
+      <strokeParameters spacingBias="0.3" profile="airbrush" hardness="1.0" stampBlendStyle="normal"/>
+      <brushParameters minRadius="10.0" maxRadius="20.0" maxOpacity="1.0"/>
+      <mediaType value="custom"/>
+      <personalized name="硬边形状" icon="i"/>
+      <customBrush type="shape" textureImageType="shape" name="h.tif" hardnessEdge="true"/>
+    </brush>
+  </group>
+</brushPresets>"#;
+    let metas = crate::skbrushes::parse_pack_xml(xml);
+    assert_eq!(metas.len(), 4);
+    // XML raw name doubles as the re-import key while the display name stays personalized.
+    assert_eq!(metas[0].xml_name, "Custom 10569");
+    assert_eq!(metas[0].name, "自定义画笔");
+    assert_eq!(metas[0].texture_image_type, "shape");
+    assert!(metas[0].hardness_edge);
+    let p0 = crate::skbrushes::params_from_meta(&metas[0]);
+    assert_eq!(p0.stamp_edge, 1, "scattered shape airbrush wears a soft disc edge");
+    assert!((p0.size - 71.8).abs() < 0.05, "size={}", p0.size);
+    assert!((p0.hardness - 0.1).abs() < 1e-3);
+    assert!((p0.spacing - 0.2 * 0.175).abs() < 1e-4);
+    assert_eq!(p0.blend, DabBlend::Paint);
+    // Smudge shape tips (Hair) keep the raw stamp sampling path.
+    let p1 = crate::skbrushes::params_from_meta(&metas[1]);
+    assert_eq!(p1.stamp_edge, 0);
+    assert_eq!(p1.blend, DabBlend::Smudge);
+    // Texture tips (designer 13.tif) modulate density only — untouched (round-18 alignment).
+    let p2 = crate::skbrushes::params_from_meta(&metas[2]);
+    assert_eq!(p2.stamp_edge, 0);
+    // A hard (hardness 1.0) shape tip has no soft edge to apply.
+    let p3 = crate::skbrushes::params_from_meta(&metas[3]);
+    assert_eq!(p3.stamp_edge, 0);
+}
+
+#[test]
+fn skbrushes_same_display_name_keeps_distinct_source_ids() {
+    use std::io::Write;
+    let path = tmp_path(&format!("skc_dup_{}.skbrushes", std::process::id()));
+    {
+        let f = std::fs::File::create(&path).unwrap();
+        let mut zw = zip::ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("pack.xml", opts).unwrap();
+        let xml = r#"<brushPresets version="2.0"><group name="G" displayName="Basic">
+<brush name="Custom 10574"><strokeParameters spacingBias="0.1" profile="sharp" hardness="1.0" stampBlendStyle="smudge"/><brushParameters minRadius="26.0" maxRadius="34.87" minOpacity="1.0" maxOpacity="1.0"/><mediaType value="custom" cmdId="10574"/><personalized name="自定义画笔" icon="palette_custombrush"/><customBrush type="shape" textureImageType="shape" name="dot.png" hardnessEdge="true"/></brush>
+<brush name="Custom 10569"><strokeParameters spacingBias="0.2" profile="airbrush" hardness="0.1" stampBlendStyle="normal"/><brushParameters minRadius="14.5" maxRadius="35.94" minOpacity="0.01" maxOpacity="1.0"/><mediaType value="custom" cmdId="10569"/><personalized name="自定义画笔" icon="palette_custombrush"/><customBrush type="shape" textureImageType="shape" name="dot.png" hardnessEdge="true"/></brush>
+</group></brushPresets>"#;
+        zw.write_all(xml.as_bytes()).unwrap();
+        let img = image::RgbaImage::from_fn(8, 8, |x, y| {
+            let on = (1..7).contains(&x) && (1..7).contains(&y);
+            image::Rgba([255, 255, 255, if on { 255 } else { 0 }])
+        });
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        zw.start_file("dot.png", opts).unwrap();
+        zw.write_all(&png).unwrap();
+        zw.finish().unwrap();
+    }
+    let list = crate::skbrushes::import_file(&path).unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].name, "自定义画笔");
+    assert_eq!(list[1].name, "自定义画笔");
+    // Same display name, but the XML raw names keep them apart for re-import.
+    assert_eq!(list[0].source_id, "Custom 10574");
+    assert_eq!(list[1].source_id, "Custom 10569");
+    assert_eq!(list[0].params.blend, DabBlend::Smudge);
+    assert_eq!(list[1].params.blend, DabBlend::Paint);
+    assert_eq!(list[0].params.stamp_edge, 0);
+    assert_eq!(list[1].params.stamp_edge, 1);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn reimport_pos_matches_by_source_id_not_display_name() {
+    use crate::brush::BrushPreset;
+    let mk = |name: &str, group: &str, src: &str| {
+        let mut p = BrushPreset::new(name, group, BrushParams::default());
+        p.builtin = false;
+        p.source_id = src.to_string();
+        p
+    };
+    // Library state after round-19: two same-named brushes sitting side by side.
+    let presets = vec![
+        mk("自定义画笔", "基本", "Custom 10574"),
+        mk("自定义画笔 (2)", "基本", "Custom 10569"),
+        mk("旧笔刷", "基本", ""),
+    ];
+    let find = |src: &str, name: &str| crate::app::SketchApp::reimport_pos(&presets, "基本", src, name);
+    assert_eq!(find("Custom 10574", "自定义画笔"), Some(0), "smudge brush updates itself");
+    assert_eq!(find("Custom 10569", "自定义画笔"), Some(1), "airbrush brush updates itself, not the first 自定义画笔");
+    // Legacy entries (saved before source ids existed) still update by display name…
+    assert_eq!(find("Custom 99999", "旧笔刷"), Some(2));
+    // …but an unknown brush never overwrites a named sibling that already has a source id,
+    // and never crosses groups.
+    assert_eq!(find("Custom 99999", "自定义画笔"), None);
+    assert_eq!(crate::app::SketchApp::reimport_pos(&presets, "别的组", "Custom 10569", "自定义画笔"), None);
+}
+
+#[test]
+fn brush_store_preserves_source_id() {
+    use crate::brush::{BrushPreset, BrushParams};
+    let mut p = BrushPreset::new("自定义画笔", "基本", BrushParams { size: 71.88, ..BrushParams::default() });
+    p.builtin = false;
+    p.source_id = "Custom 10569".into();
+    let store = crate::brushstore::capture(&[p]);
+    assert_eq!(store.user.len(), 1);
+    assert_eq!(store.user[0].source_id, "Custom 10569");
+    let mut fresh = crate::brush::default_presets();
+    assert_eq!(crate::brushstore::apply(&store, &mut fresh), 1);
+    let restored = fresh.iter().find(|p| p.name == "自定义画笔").expect("preset restored");
+    assert_eq!(restored.source_id, "Custom 10569");
+    // Older brushes.json files have no `source_id`: deserialising must default it to empty.
+    let mut v = serde_json::to_value(&store).unwrap();
+    v["user"][0].as_object_mut().unwrap().remove("source_id");
+    let legacy: crate::brushstore::BrushStore = serde_json::from_value(v).unwrap();
+    assert_eq!(legacy.user[0].source_id, "");
+}
+
+#[test]
+fn stamp_edge_soft_disc_dab_uses_mean_coverage_and_soft_falloff() {
+    use crate::brush::{BrushParams, StampTex};
+    let w = 96usize;
+    let h = 96usize;
+    // 16x16 stamp, 38 of 256 texels opaque -> mean coverage 0.148 (must be > 4 px wide to
+    // trigger the stamp_edge path; mean × 4.5 at the centre stays below 1 so the dab is not
+    // saturated).
+    let data: Vec<u8> = (0..16 * 16).map(|i| if i < 38 { 255 } else { 0 }).collect();
+    let stamp = StampTex::from_coverage(16, 16, data);
+    assert!((stamp.mean_cov() - 38.0 / 256.0).abs() < 1e-3, "mean_cov={}", stamp.mean_cov());
+    // The mip chain is still built and sample_lod(…, 0.0) equals the point sample.
+    assert!(stamp.sample_lod(0.2, 0.2, 0.0) == stamp.sample(0.2, 0.2));
+    let params = BrushParams { size: 60.0, flow: 1.0, opacity: 1.0, spacing: 0.2, hardness: 0.1, stamp_edge: 1, ..Default::default() };
+    let ctx = crate::brush::DabCtx { w, h, selection: None, symmetry: false };
+    let mut layer = Layer::new("L", w, h);
+    let mut st = Stroke::new(&params, [0, 0, 0], 1.0, 3, false);
+    st.set_stamp(Some(std::sync::Arc::new(stamp)));
+    st.begin(&mut layer, &ctx, 48.0, 48.0);
+    let a = |x: usize, y: usize| layer.px[(y * w + x) * 4 + 3] as f32 / 255.0;
+    let center = a(48, 48);
+    let half = a(48 + 15, 48); // d ≈ 0.5
+    let rim = a(48 + 27, 48); // d ≈ 0.9
+    let outside = a(48 + 33, 48); // d ≈ 1.1
+    // Single dab: alpha = mean coverage × 2.5 gain × f(d), f(0)≈1.8, f(0.5)≈0.40, f(0.9)≈0.087
+    // -> 0.148 × 4.5 ≈ 0.67 at the centre, 0.148 at d=0.5 and 0.032 at d=0.9.
+    assert!((center - 0.67).abs() < 0.06, "center={center}");
+    assert!(half > 0.09 && half < 0.22, "d=0.5 should be ~0.15, got {half}");
+    assert!(rim > 0.008 && rim < 0.07, "d=0.9 should be ~0.032, got {rim}");
+    assert!(center > half && half > rim, "soft falloff must be monotonic");
+    assert_eq!(outside, 0.0, "coverage is clipped at d > 1");
 }

@@ -39,6 +39,10 @@ pub struct ImportedBrush {
     pub group: String,
     pub params: BrushParams,
     pub stamp: Option<Arc<StampTex>>,
+    /// 来源标识（`.skbrushes` 为 XML 里 `<brush name="...">` 的原始名，如 `Custom 10569`）。
+    /// 同一包里可能有多个同名笔刷（基本包有两支「自定义画笔」），重新导入时用它来定位
+    /// 应当原地更新的那一条，而不是按显示名误伤同名兄弟。
+    pub source_id: String,
     /// True when the source tool type has no exact equivalent here (all Sketchbook media types
     /// now have a dedicated implementation, so this is kept at `false` for forward compatibility).
     pub approximated: bool,
@@ -47,6 +51,8 @@ pub struct ImportedBrush {
 #[derive(Default, Debug, Clone)]
 pub struct Meta {
     pub name: String,
+    /// XML `<brush name="...">` 原始名（`Custom 10569` 等），用作重导入定位键。
+    pub xml_name: String,
     pub group: String,
     pub media: String,
     /// `strokeParameters stampBlendStyle` — "normal", "smudge" or "eraser". This is what marks
@@ -84,6 +90,11 @@ pub struct Meta {
     pub dilution: f32,
     pub paper: bool,
     pub auto_clean_tip: bool,
+    /// `<customBrush textureImageType="shape|texture">` — 图案是笔尖形状（受 软边/硬度边缘
+    /// 约束）还是纹理（只调制浓度、不改变笔尖轮廓）。
+    pub texture_image_type: String,
+    /// `<customBrush hardnessEdge="true">` — 笔尖形状是否带硬度软边。
+    pub hardness_edge: bool,
 }
 
 fn unescape(s: &str) -> String {
@@ -149,6 +160,8 @@ fn parse_brush(block: &str, group: &str) -> Meta {
     let cb_type = cb.and_then(|t| attr(t, "type")).unwrap_or_else(|| "off".to_string());
     let stamp_name = cb.and_then(|t| attr(t, "name")).unwrap_or_default();
     let stamp_enabled = cb_type.to_lowercase() != "off" && !stamp_name.is_empty();
+    let texture_image_type = cb.and_then(|t| attr(t, "textureImageType")).unwrap_or_default().to_lowercase();
+    let hardness_edge = bval(cb, "hardnessEdge", false);
 
     let pt = find_tag(block, "paperTexture");
     let paper = bval(pt, "paperTextureEnabled", false);
@@ -167,6 +180,7 @@ fn parse_brush(block: &str, group: &str) -> Meta {
 
     Meta {
         name,
+        xml_name: raw_name.trim().to_string(),
         group: group.to_string(),
         media,
         stamp_blend,
@@ -202,6 +216,8 @@ fn parse_brush(block: &str, group: &str) -> Meta {
         dilution: fnum(bp, "dilution", 0.0),
         paper,
         auto_clean_tip: bval(sp, "autoCleanStrokeTip", false),
+        texture_image_type,
+        hardness_edge,
     }
 }
 
@@ -385,6 +401,24 @@ pub fn params_from_meta(m: &Meta) -> BrushParams {
         continuous: m.use_stroke_timer,
         rotation_motion,
         tilt_factor: m.tilt_factor.clamp(0.25, 4.0),
+        // 笔尖图案软边 (round-20): Sketchbook 把图案分为 shape（笔尖形状，仍受 软边/硬度边缘
+        // 约束）与 texture（纹理，只调制浓度）。散点形状笔尖（Custom 10569「自定义画笔」
+        // profile=airbrush、hardness 0.1、textureImageType=shape、hardnessEdge=true）在原版里
+        // 是「图案覆盖率 × 软边衰减」：实测原版整线径向 α 由中心 0.99 平滑降到 r=0.9 处
+        // 约 0.13 — 直接取图案会因 dabs 重叠把整条线填成硬边实心块。texture 型（Custom 10011
+        // …）不受影响。其它 profile 的 shape 笔尖（Heavy Flat / Design Pencil 等）保持原样，
+        // 避免破坏 round-18 已逐支对齐的结果。
+        stamp_edge: if m.stamp_enabled
+            && profile_l == "airbrush"
+            && m.stamp_blend != "smudge"
+            && m.stamp_blend != "eraser"
+            && (m.texture_image_type == "shape" || m.hardness_edge)
+            && m.hardness < 0.995
+        {
+            1
+        } else {
+            0
+        },
         // Wet media: a clearly positive wetness maps to our watercolour rim approximation.
         watercolor_edge: if m.wetness > 0.2 { (m.wetness * 0.5).clamp(0.0, 1.0) } else { 0.0 },
         ..BrushParams::default()
@@ -495,6 +529,7 @@ pub fn import_file(path: &Path) -> Result<Vec<ImportedBrush>, String> {
             group: m.group.clone(),
             params: params_from_meta(&m),
             stamp,
+            source_id: m.xml_name.clone(),
             approximated: is_approximated_media(&m),
         });
     }

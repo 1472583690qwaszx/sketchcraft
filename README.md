@@ -14,7 +14,7 @@
 cargo build --release
 ./target/release/sketchcraft                 # 正常启动（默认 1280×860 窗口）
 ./target/release/sketchcraft --screenshot out.png   # 约 120 帧后保存窗口 PNG 并退出，不抢焦点
-cargo test --release                          # 114 项内核测试
+cargo test --release                          # 119 项内核测试
 
 # Windows（在 Linux 上交叉编译，需要 gcc-mingw-w64-x86-64）
 rustup target add x86_64-pc-windows-gnu
@@ -573,3 +573,32 @@ cargo apk build --release --lib
 - 沙箱中没有 Android 真机/KVM 模拟器，**仅验证了交叉编译、APK 打包、签名与导出符号**，尚未在设备上启动运行。
 - 界面沿用 1280 宽的桌面浮动布局（工具栏、面板、Puck 坐标），手机竖屏下不会自动重排；`Ctrl+…` 快捷键与自绘文件对话框的键盘输入需要外接键盘/软键盘，触屏体验仍待专门适配。
 - CI 产生的 APK 用临时自签名证书；后续版本要覆盖安装需同一证书（可在仓库 Secrets 中配置自己的 keystore 并注入 `CARGO_APK_RELEASE_KEYSTORE` / `_PASSWORD`）。
+
+## round-20：「自定义画笔」与原版效果不同（同名笔刷重导入 + 散点形状笔尖软边）
+
+### 现象与根因
+
+- 用户反馈：`基本.skbrushes` 里的「自定义画笔」在原版 Sketchbook Pro 是深色浓实的软边粗线，在 Sketchcraft 里是带散点颗粒的浅色烟状笔触。
+- **根因 1（重导入按显示名匹配）**：基本包里有**两支同名「自定义画笔」**——`Custom 10574`（smudge 涂抹，`8EF4…tif`）与 `Custom 10569`（airbrush 散点形状，`Paintbrush 2.tif`）。round-18 的「同名同组原地更新」按显示名定位：首次导入得到「自定义画笔」+「自定义画笔 (2)」；再次导入时 Custom 10569 也按名字命中第一支，把涂抹笔覆盖成散点喷枪参数。
+- **根因 2（散点形状笔尖未抹平）**：`Custom 10569` 的 `textureImageType=shape` 笔尖（1024×1024 散点图，均值覆盖率 0.1025）在 Sketchcraft 逐纹素双线性采样，画到 ~72 px 直径时每个屏幕像素只读到几个纹素 → 颗粒状、边缘毛躁、中心饱和不足；原版是把图案在直径上抹平的平滑浓实软边圆盘。
+
+### 代码改动
+
+- **`src/skbrushes.rs`**：`Meta` 新增 `xml_name`（`<brush name>` 原始名）、`texture_image_type`、`hardness_edge`；`ImportedBrush.source_id` 写入 `xml_name`；`params_from_meta` 计算 `stamp_edge`：仅当 `profile=airbrush`、非 smudge/eraser、`textureImageType=shape`（或 `hardnessEdge=true`）且 `hardness<0.995` 时置 1（Hair 涂抹、`texture` 型 Custom 10011、hardness 1.0 保持 0，不回归 round-18）。
+- **`src/brush.rs`**：`BrushParams.stamp_edge`；`StampTex` 记录 `mean_cov()`（保留 2× box-filter mip 链 / `sample_lod`）；`single_dab` 在 `stamp_edge==1` 时取 `cov = min(mean_cov × 2.5, 1) × f(d)`，`f(d) = 0.06 + 0.94·(1-d)^1.55·(1 + 0.85·(1-d)^4)`。原版实测：单 dab 中心 α≈0.64、整线径向 α 0.99/0.75@0.4/0.62@0.5/0.49@0.6/0.30@0.8/0.22@0.9/0.13@0.95、线宽 68 px。
+- **`src/brushstore.rs`**：`StoredPreset.source_id`（`#[serde(default)]`，旧 `brushes.json` 兼容为空）。
+- **`src/app.rs`**：`SketchApp::reimport_pos`（pub(crate)）按 `(group, source_id)` 定位重导入目标，仅旧数据（`source_id` 空）回退同名同组匹配；新导入笔刷写入 `source_id`。
+- **`src/tests.rs`**：新增 5 项测试（shape airbrush 映射与排除条款、同名 zip 两个 `source_id`、`reimport_pos` 精确匹配、`source_id` 持久化与旧 JSON 兼容、`stamp_edge` 单 dab 软衰减曲线）。
+- **`ci/build.yml`**：`cargo apk build --release --locked --lib` → `cargo apk build --release --lib`（cargo-apk 0.11 不接受 `--locked`）。
+
+### 实测与构建（2026-01-02）
+
+- `cargo test --release`：**119 passed / 0 failed**；`app/src` 共 **24,627 行**。
+- Sketchcraft（Xvfb :96，基本包 dump 后「自定义画笔 (2)」size 71.88 / spacing 0.035 / hardness 0.1 / stamp_edge 1）：整线最大 α 0.87；径向 α（d：实测 vs 原版）：0.22→0.83 vs 0.88、0.33→0.79 vs 0.82、0.45→0.71 vs 0.75、0.56→0.60 vs 0.62、0.67→0.45 vs 0.49、0.78→0.30 vs 0.30、0.89→0.14 vs 0.22；线宽 ~68 px（原版 68 px），无散点颗粒。
+- 对照图：`checks/round-20/00-compare-original-vs-sketchcraft.png`；库列表（两支「自定义画笔」并存）：`03-sketchcraft-library-two-custom-brushes.png`。
+- Linux 桌面 `15,888,512 B`、契约 1280×860 / 2957 色（`contract-linux.png`）；Windows `18,631,680 B`、Wine 12 契约 1280×860 / 2949 色（`contract-windows-wine.png`）；Android APK `19,141,124 B`（三 ABI，签名证书 SHA-256 `451baf7b…55bd` 不变）。
+
+### 旧笔刷库处理
+
+- round-19 及以前保存的 `brushes.json` 中，两支「自定义画笔」已按名覆盖成同一散点参数且 `source_id` 为空。重新导入 `基本.skbrushes` 后：`自定义画笔` 恢复为 Custom 10574 涂抹版；旧「自定义画笔 (2)」无 `source_id` 且名字不匹配，会新增「自定义画笔 (3)」（散点喷枪版）——删除旧的「自定义画笔 (2)」即可（或直接删 `brushes.json` 后重新导入一次，最干净）。
+- 仍存差异：中心 α 0.87 vs 原版 0.99、r=0.89 处 0.14 vs 0.22；其余逐点贴合。

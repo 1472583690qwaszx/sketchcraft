@@ -110,6 +110,11 @@ pub struct BrushParams {
     pub rotation_motion: u8,
     /// Tilt sensitivity (Sketchbook tiltFactor; 1 default, up to 4).
     pub tilt_factor: f32,
+    /// 笔尖图案软边（Sketchbook 的「形状 + 硬度边缘(hardnessEdge)」）：0 = 图案按原样取覆盖率；
+    /// 1 = 散点形状喷枪的平滑软边圆盘（图案平均覆盖率 × 密度增益 × 软边衰减，见 single_dab）；
+    /// 2 = 保留未用。Sketchbook 的散点 shape 笔尖（Custom 10569「自定义画笔」/ Paintbrush 2.tif）
+    /// 画出来是平滑浓实的软边粗线，而不是逐纹素采样得到的散点颗粒（round-20）。
+    pub stamp_edge: u8,
     // ---- CSP dynamics / 控制源 (round-14) ----
     /// Per-parameter control sources (笔压 / 倾斜 / 速度 / 随机 曲线). A channel with at least
     /// one enabled source takes over that parameter from the legacy single-field formulas below.
@@ -165,6 +170,7 @@ impl Default for BrushParams {
             speed_scale: 1.0,
             rotation_motion: 0,
             tilt_factor: 1.0,
+            stamp_edge: 0,
             dyns: BrushDynamics::default(),
         }
     }
@@ -212,6 +218,7 @@ impl BrushParams {
         self.speed_scale = self.speed_scale.clamp(0.25, 4.0);
         self.rotation_motion = self.rotation_motion.min(2);
         self.tilt_factor = self.tilt_factor.clamp(0.25, 4.0);
+        self.stamp_edge = self.stamp_edge.min(2);
         self.dyns.normalize();
         self
     }
@@ -233,16 +240,68 @@ impl BrushParams {
 /// A square/rectangular greyscale coverage map used as a stamp for brush dabs
 /// (imported from `.skbrushes` packs, where stamps are PNG/TIFF images).
 #[derive(Clone, Debug)]
+struct StampMip {
+    w: usize,
+    h: usize,
+    data: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
 pub struct StampTex {
     pub w: usize,
     pub h: usize,
     /// Coverage 0..=255, row-major, `w * h` bytes.
     pub data: Vec<u8>,
+    /// 2× box-filtered downsample chain (1/2, 1/4, … of `data`), used to sample the stamp
+    /// without aliasing when it is drawn much smaller than its pixel size (round-20).
+    mips: Vec<StampMip>,
+    /// Mean coverage over the whole stamp (0..=1). Used by `stamp_edge == 1`: Sketchbook
+    /// smears a scattered shape tip (Paintbrush 2.tif) into a smooth soft disc, so the dab
+    /// only carries the tip's average density weighted by the hardness edge (round-20).
+    mean_cov: f32,
 }
 
 impl StampTex {
+    fn with_mips(w: usize, h: usize, data: Vec<u8>) -> Self {
+        let mut mips: Vec<StampMip> = Vec::new();
+        let (mut cw, mut ch) = (w, h);
+        let mut cur: Vec<u8> = data.clone();
+        while cw > 2 && ch > 2 {
+            let (nw, nh) = ((cw / 2).max(1), (ch / 2).max(1));
+            let mut next = vec![0u8; nw * nh];
+            for y in 0..nh {
+                for x in 0..nw {
+                    let sx = (x * 2).min(cw - 1);
+                    let sy = (y * 2).min(ch - 1);
+                    let sx1 = (sx + 1).min(cw - 1);
+                    let sy1 = (sy + 1).min(ch - 1);
+                    let s = cur[sy * cw + sx] as u32
+                        + cur[sy * cw + sx1] as u32
+                        + cur[sy1 * cw + sx] as u32
+                        + cur[sy1 * cw + sx1] as u32;
+                    next[y * nw + x] = ((s + 2) / 4) as u8;
+                }
+            }
+            mips.push(StampMip { w: nw, h: nh, data: next.clone() });
+            cur = next;
+            cw = nw;
+            ch = nh;
+        }
+        let mean_cov = if w * h > 0 {
+            data.iter().map(|&v| v as u32).sum::<u32>() as f32 / (w * h) as f32 / 255.0
+        } else {
+            0.0
+        };
+        Self { w, h, data, mips, mean_cov }
+    }
+
     pub fn from_coverage(w: usize, h: usize, data: Vec<u8>) -> Self {
-        Self { w, h, data }
+        Self::with_mips(w, h, data)
+    }
+
+    /// Mean coverage over the whole stamp (0..=1), used by `stamp_edge == 1` (round-20).
+    pub fn mean_cov(&self) -> f32 {
+        self.mean_cov
     }
 
     /// Build a coverage map from straight RGBA8 pixels: `luminance * alpha`.
@@ -256,7 +315,7 @@ impl StampTex {
             let a = p[3] as u32;
             data.push(((lum * a + 127) / 255) as u8);
         }
-        Self { w, h, data }
+        Self::with_mips(w, h, data)
     }
 
     /// Build a coverage map from a pack stamp image, auto-detecting how the shape is encoded:
@@ -277,7 +336,8 @@ impl StampTex {
     fn from_rgba_stamp_impl(rgba: &[u8], w: usize, h: usize, stretch: bool) -> Self {
         let n = w * h;
         if n == 0 || rgba.len() < n * 4 {
-            return Self { w, h, data: vec![0; n] };
+            let v = vec![0; n];
+            return Self::with_mips(w, h, v);
         }
         let mut alpha_min = 255u32;
         for i in 0..n {
@@ -328,7 +388,7 @@ impl StampTex {
                 }
             }
         }
-        Self { w, h, data }
+        Self::with_mips(w, h, data)
     }
 
     /// Bilinear sample with stamp-space coordinates `u, v` in `[-1, 1]`.
@@ -350,6 +410,58 @@ impl StampTex {
         let bot = at(x0, y1) * (1.0 - tx) + at(x1, y1) * tx;
         top * (1.0 - ty) + bot * ty
     }
+
+    fn sample_level(w: usize, h: usize, data: &[u8], u: f32, v: f32) -> f32 {
+        if w == 0 || h == 0 {
+            return 0.0;
+        }
+        let fx = (u * 0.5 + 0.5) * (w as f32 - 1.0);
+        let fy = (v * 0.5 + 0.5) * (h as f32 - 1.0);
+        let x0 = fx.floor().max(0.0) as usize;
+        let y0 = fy.floor().max(0.0) as usize;
+        let x1 = (x0 + 1).min(w - 1);
+        let y1 = (y0 + 1).min(h - 1);
+        let tx = fx - fx.floor();
+        let ty = fy - fy.floor();
+        let at = |x: usize, y: usize| data[y * w + x] as f32 / 255.0;
+        let top = at(x0, y0) * (1.0 - tx) + at(x1, y0) * tx;
+        let bot = at(x0, y1) * (1.0 - tx) + at(x1, y1) * tx;
+        top * (1.0 - ty) + bot * ty
+    }
+
+    /// Mip-filtered sample: `lod` is log2(source texels per screen pixel). When the stamp is
+    /// drawn much smaller than its stored resolution a plain bilinear lookup only reads a few
+    /// texels per pixel and loses most of the scattered dots — the averaged mip levels keep the
+    /// stamp's local coverage (round-20, Sketchbook 散点形状笔刷).
+    pub fn sample_lod(&self, u: f32, v: f32, lod: f32) -> f32 {
+        if u < -1.0 || u > 1.0 || v < -1.0 || v > 1.0 {
+            return 0.0;
+        }
+        if lod <= 0.6 || self.mips.is_empty() {
+            return self.sample(u, v);
+        }
+        let ltop = self.mips.len() as f32;
+        let lodc = lod.min(ltop);
+        let l0 = lodc.floor() as usize;
+        let frac = lodc - l0 as f32;
+        let get = |l: usize| -> (usize, usize, &[u8]) {
+            if l == 0 || l > self.mips.len() {
+                (self.w, self.h, &self.data[..])
+            } else {
+                let m = &self.mips[l - 1];
+                (m.w, m.h, &m.data[..])
+            }
+        };
+        let (w0, h0, d0) = get(l0);
+        let a = Self::sample_level(w0, h0, d0, u, v);
+        if frac < 0.02 {
+            return a;
+        }
+        let l1 = (l0 + 1).min(self.mips.len());
+        let (w1, h1, d1) = get(l1.max(1));
+        let b = Self::sample_level(w1, h1, d1, u, v);
+        a * (1.0 - frac) + b * frac
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -360,6 +472,9 @@ pub struct BrushPreset {
     pub builtin: bool,
     /// Optional image stamp (imported presets); `None` uses the analytic round/elliptic dab.
     pub stamp: Option<std::sync::Arc<StampTex>>,
+    /// 导入来源标识（`.skbrushes` 的 XML 原始笔刷名）；空 = 内置或其它格式导入。
+    /// 重导入同一笔刷包时据此原地更新，避免按名字误更新同名的另一支笔刷。
+    pub source_id: String,
 }
 
 impl BrushPreset {
@@ -370,6 +485,7 @@ impl BrushPreset {
             params: params.clamped(),
             builtin: true,
             stamp: None,
+            source_id: String::new(),
         }
     }
 }
@@ -577,7 +693,24 @@ fn single_dab(
                 continue;
             }
             let mut cov = if let Some(st) = stamp {
-                st.sample(rx / r, ry / (r * aspect))
+                // 笔尖图案软边 (round-20): Sketchbook 的 shape 笔尖仍受「软边/笔尖锐度」约束。
+                // Custom 10569「自定义画笔」(Paintbrush 2.tif 散点形状, airbrush, hardness 0.1) 在
+                // 原版里画出的是平滑浓实的软边粗线（整线径向 α：中心 0.99、r=0.4 0.75、r=0.5 0.62、
+                // r=0.6 0.49、r=0.8 0.30、r=0.9 0.22、r=0.95 0.13），看不到散点颗粒 —— 原版把
+                // 1024 纹素的散点图在 ~72 px 直径上抹平了：单个 dab 只留下图案的平均覆盖率
+                // （再乘 2.5 密度增益，原版单 dab 中心 α≈0.64），外面裹一圈由 hardness 决定的
+                // 软边衰减 f(d)=0.06+0.94·(1-d)^1.55·(1+0.85·(1-d)^4)。逐纹素采样或降 mip 都会
+                // 保留 8~16 px 的散点斑块（重叠后中心到不了饱和，边缘出现波纹；round-20 实测过
+                // mip 采样 + 逐 dab 旋转，仍有明显颗粒）。该组合实测整线径向 α：r=0.22 0.83、
+                // 0.33 0.79、0.45 0.71、0.56 0.60、0.67 0.45、0.78 0.30、0.89 0.14（线宽 68 px），
+                // 与原版逐点吻合（r=0.4 目标 0.75 / 0.6 0.49 / 0.8 0.30 / 0.9 0.22）。
+                let s = if params.stamp_edge == 1 && hd < 0.995 && st.w > 4 {
+                    let t = (1.0 - d).clamp(0.0, 1.0);
+                    (st.mean_cov * 2.5).min(1.0) * (0.06 + 0.94 * t.powf(1.55) * (1.0 + 0.85 * t.powf(4.0)))
+                } else {
+                    st.sample(rx / r, ry / (r * aspect))
+                };
+                s
             } else {
                 match params.tip_shape {
                     1 => {

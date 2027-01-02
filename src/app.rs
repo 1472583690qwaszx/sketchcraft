@@ -5823,6 +5823,20 @@ impl SketchApp {
         }
     }
 
+    /// Re-import lookup (round-20): find the existing non-built-in preset that an incoming
+    /// `.skbrushes` brush should update in place. Matching prefers the XML source name
+    /// (`source_id`: e.g. `Custom 10569`), because one pack can hold two brushes with the same
+    /// display name (`基本` pack has two 「自定义画笔」: Custom 10574 smudge and Custom 10569
+    /// airbrush). Only legacy entries without a `source_id` fall back to matching by display name.
+    pub(crate) fn reimport_pos(presets: &[crate::brush::BrushPreset], group: &str, source_id: &str, name: &str) -> Option<usize> {
+        if !source_id.is_empty() {
+            if let Some(i) = presets.iter().position(|p| !p.builtin && p.group == group && p.source_id == source_id) {
+                return Some(i);
+            }
+        }
+        presets.iter().position(|p| !p.builtin && p.group == group && p.source_id.is_empty() && p.name == name)
+    }
+
     /// Import a `.skbrushes` pack: every brush is appended to the library in the "导入" group.
     pub fn import_brushes_path(&mut self, ctx: &egui::Context, path: &std::path::Path) -> bool {
         match crate::brushimport::import_file(path) {
@@ -5847,15 +5861,20 @@ impl SketchApp {
                     if b.approximated {
                         approx += 1;
                     }
-                    // Re-importing a pack updates its brushes in place (same name and group, not
-                    // a built-in): importing the same `.skbrushes` after the importer changed
-                    // must refresh the old presets instead of piling up "Name (2)" copies.
+                    // Re-importing a pack updates its brushes in place instead of piling up
+                    // "Name (2)" copies. 定位优先用来源标识（XML 原始笔刷名）：同一个包里可以有
+                    // 多支同名笔刷（基本包的两支「自定义画笔」= Custom 10574 smudge / Custom 10569
+                    // airbrush），按显示名匹配会把先导入的一支覆盖成后一支（round-20 修复）；
+                    // 旧数据没有 source_id 时仍按同名同组匹配并顺手补上标识。
                     let new_params = b.params.clamped();
-                    if let Some(p) = self.presets.iter_mut().find(|p| !p.builtin && p.name == b.name && p.group == group) {
+                    let pos = Self::reimport_pos(&self.presets, &group, &b.source_id, &b.name);
+                    if let Some(i) = pos {
+                        let p = &mut self.presets[i];
                         let old_params = p.params;
                         let old_stamp = p.stamp.clone();
                         p.params = new_params;
-                        p.stamp = b.stamp;
+                        p.stamp = b.stamp.clone();
+                        p.source_id = b.source_id.clone();
                         if p.params != old_params || p.stamp.as_ref().map(|s| (s.w, s.h, &s.data)) != old_stamp.as_ref().map(|s| (s.w, s.h, &s.data)) {
                             updated += 1;
                         }
@@ -5875,6 +5894,7 @@ impl SketchApp {
                     let mut preset = crate::brush::BrushPreset::new(&name, &group, b.params);
                     preset.builtin = false;
                     preset.stamp = b.stamp;
+                    preset.source_id = b.source_id;
                     self.presets.push(preset);
                     added += 1;
                 }

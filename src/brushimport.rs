@@ -132,6 +132,7 @@ pub fn import_abr_bytes(bytes: &[u8], stem: &str) -> Result<Vec<ImportedBrush>, 
                 group: crate::brush::IMPORTED_GROUP.to_string(),
                 params: stamp_params(size, 0.14, 0.85),
                 stamp: Some(limit_stamp(tex)),
+                source_id: String::new(),
                 approximated: false,
             }
         })
@@ -269,6 +270,7 @@ pub fn import_sut_bytes(bytes: &[u8], stem: &str) -> Result<Vec<ImportedBrush>, 
         group: crate::brush::IMPORTED_GROUP.to_string(),
         params: stamp_params(size, 0.14, 0.85),
         stamp: Some(limit_stamp(tex)),
+        source_id: String::new(),
         approximated: false,
     }])
 }
@@ -306,6 +308,7 @@ pub fn import_gbr_bytes(bytes: &[u8], stem: &str) -> Result<Vec<ImportedBrush>, 
         group: crate::brush::IMPORTED_GROUP.to_string(),
         params: stamp_params(tex.w.max(tex.h) as f32, spacing, 0.85),
         stamp: Some(limit_stamp(tex)),
+        source_id: String::new(),
         approximated: false,
     }])
 }
@@ -329,6 +332,7 @@ fn import_image_tip(path: &Path) -> Result<Vec<ImportedBrush>, String> {
         group: crate::brush::IMPORTED_GROUP.to_string(),
         params: stamp_params(tex.w.max(tex.h) as f32 * 0.5, 0.14, 0.85),
         stamp: Some(limit_stamp(tex)),
+        source_id: String::new(),
         approximated: false,
     }])
 }

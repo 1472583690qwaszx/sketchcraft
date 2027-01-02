@@ -39,6 +39,9 @@ pub struct StoredPreset {
     pub params: BrushParams,
     #[serde(default)]
     pub stamp: Option<StoredStamp>,
+    /// 导入来源标识（XML 原始笔刷名）；旧数据为空。
+    #[serde(default)]
+    pub source_id: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -180,6 +183,7 @@ fn stored_from_preset(p: &BrushPreset) -> StoredPreset {
         group: p.group.clone(),
         params: p.params,
         stamp: p.stamp.as_ref().map(stamp_to_stored),
+        source_id: p.source_id.clone(),
     }
 }
 
@@ -246,6 +250,7 @@ pub fn apply(store: &BrushStore, presets: &mut Vec<BrushPreset>) -> usize {
         let mut p = BrushPreset::new(&name, &group, u.params);
         p.builtin = false;
         p.stamp = u.stamp.as_ref().and_then(stamp_from_stored);
+        p.source_id = u.source_id.clone();
         presets.push(p);
         restored += 1;
     }
